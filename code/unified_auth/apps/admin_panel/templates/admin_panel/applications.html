@@ -15,6 +15,7 @@
   .muted { color: var(--el-text-color-secondary); font-size: 12px; }
   .form-hint { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
   .form-hint.warning { color: var(--el-color-warning); }
+  .app-key { font-family: monospace; }
 </style>
 {% endblock %}
 
@@ -40,8 +41,12 @@
     :tools="{ add: true, refresh: true }" height="fix"
     @add="openCreate">
     <el-table-column prop="name" label="应用名称" min-width="140" show-overflow-tooltip ></el-table-column>
-    <el-table-column prop="app_key" label="App Key" min-width="200" show-overflow-tooltip>
-      <template #default="{ row }"><span style="font-family: monospace">[[ row.app_key ]]</span></template>
+    <el-table-column prop="app_key" label="App Key" min-width="210">
+      <template #default="{ row }">
+        <span class="app-key">[[ maskAppKey(row.app_key) ]]</span>
+        <el-button link type="primary" size="small" style="margin-left: 6px"
+          @click="onCopyAppKey(row)">复制</el-button>
+      </template>
     </el-table-column>
     <el-table-column label="默认用户类型" min-width="130">
       <template #default="{ row }">
@@ -81,21 +86,14 @@
     <el-table-column label="创建时间" width="150">
       <template #default="{ row }">[[ fmtTime(row.created_at) ]]</template>
     </el-table-column>
-    <el-table-column label="操作" width="130" align="center" fixed="right">
+    <el-table-column label="操作" width="300" align="center" fixed="right">
       <template #default="{ row }">
         <el-button-group size="small">
           <el-button type="primary" @click="onRowAction({ command: 'edit', row: row })">编辑</el-button>
-          <el-dropdown trigger="click" @command="function(cmd) { onRowAction({ command: cmd, row: row }) }">
-            <el-button>更多</el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="secret">密钥</el-dropdown-item>
-                <el-dropdown-item command="diagnosis">准入诊断</el-dropdown-item>
-                <el-dropdown-item command="perms">权限</el-dropdown-item>
-                <el-dropdown-item command="stats">统计</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+          <el-button @click="onRowAction({ command: 'secret', row: row })">密钥</el-button>
+          <el-button @click="onRowAction({ command: 'diagnosis', row: row })">准入诊断</el-button>
+          <el-button @click="onRowAction({ command: 'perms', row: row })">权限</el-button>
+          <el-button @click="onRowAction({ command: 'stats', row: row })">统计</el-button>
         </el-button-group>
       </template>
     </el-table-column>
@@ -104,7 +102,7 @@
 </div>
 
 <!-- 新增 / 编辑应用 -->
-<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增应用' : '编辑应用'" size="520px" destroy-on-close>
+<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增应用' : '编辑应用'" size="720px" destroy-on-close>
   <wd-data-form v-if="drawerVisible" size="default" :mode="formMode"
     :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
     :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
@@ -470,6 +468,32 @@ AdminUI.start('/admin-panel/applications/', {
       }
     },
 
+    /* ---------- AppKey 脱敏与复制 ---------- */
+    maskAppKey: function (key) {
+      if (!key) return '-';
+      if (key.length <= 12) return key.slice(0, 4) + '****';
+      return key.slice(0, 6) + '****' + key.slice(-6);
+    },
+    copyText: function (text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          ElementPlus.ElMessage.success('已复制');
+        });
+      } else {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        ElementPlus.ElMessage.success('已复制');
+      }
+    },
+    onCopyAppKey: function (row) {
+      if (!row || !row.app_key) return;
+      this.copyText(row.app_key);
+    },
+
     /* ---------- 密钥 ---------- */
     openSecret: function (row) {
       this.secretApp = row;
@@ -486,20 +510,7 @@ AdminUI.start('/admin-panel/applications/', {
     },
     onCopySecret: function () {
       if (!this.secretInfo) return;
-      var text = this.secretInfo.app_secret;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          ElementPlus.ElMessage.success('已复制');
-        });
-      } else {
-        var ta = document.createElement('textarea');
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        ElementPlus.ElMessage.success('已复制');
-      }
+      this.copyText(this.secretInfo.app_secret);
     },
     onRegenerateSecret: function () {
       var self = this;

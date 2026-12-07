@@ -209,6 +209,11 @@ def permissions():
         ("user:profile:update", "修改用户资料", "PUT", "/api/v1/open/users/me/profile", "user"),
         ("user:profile:read_app", "读取用户资料(应用级)", "GET", "/api/v1/open/users/:id/profile", "user"),
         ("user:profile:update_app", "修改用户资料(应用级)", "PUT", "/api/v1/open/users/:id/profile", "user"),
+        ("department:read", "读取部门列表", "GET", "/api/v1/open/departments", "department"),
+        ("department:read_detail", "读取部门详情", "GET", "/api/v1/open/departments/:id", "department"),
+        ("department:create", "创建部门", "POST", "/api/v1/open/departments", "department"),
+        ("department:update", "修改部门", "PUT", "/api/v1/open/departments/:id", "department"),
+        ("department:delete", "删除部门", "DELETE", "/api/v1/open/departments/:id", "department"),
         ("wechat:access_token", "获取微信AccessToken", "GET", "/api/v1/open/wechat/access_token", "wechat"),
         ("wechat:phone", "获取微信用户手机号", "POST", "/api/v1/open/wechat/phone", "wechat"),
     ]

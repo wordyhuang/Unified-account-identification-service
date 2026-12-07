@@ -16,6 +16,11 @@ PERMISSIONS = [
     {"code": "user:profile:update", "name": "修改用户资料", "description": "通过用户Token更新用户的个人资料信息", "method": "PUT", "path": "/api/v1/open/users/me/profile", "category": "user"},
     {"code": "user:profile:read_app", "name": "读取用户资料(应用级)", "description": "应用按user_id读取指定用户的完整资料信息，无需用户Token", "method": "GET", "path": "/api/v1/open/users/:id/profile", "category": "user"},
     {"code": "user:profile:update_app", "name": "修改用户资料(应用级)", "description": "应用按user_id更新指定用户的个人资料信息，无需用户Token", "method": "PUT", "path": "/api/v1/open/users/:id/profile", "category": "user"},
+    {"code": "department:read", "name": "读取部门列表", "description": "查询当前租户下的部门列表", "method": "GET", "path": "/api/v1/open/departments", "category": "department"},
+    {"code": "department:read_detail", "name": "读取部门详情", "description": "获取单个部门的详细信息", "method": "GET", "path": "/api/v1/open/departments/:id", "category": "department"},
+    {"code": "department:create", "name": "创建部门", "description": "在当前租户下创建新的部门", "method": "POST", "path": "/api/v1/open/departments", "category": "department"},
+    {"code": "department:update", "name": "修改部门", "description": "更新部门名称、编码、上级部门与排序", "method": "PUT", "path": "/api/v1/open/departments/:id", "category": "department"},
+    {"code": "department:delete", "name": "删除部门", "description": "删除部门（存在子部门时禁止删除）", "method": "DELETE", "path": "/api/v1/open/departments/:id", "category": "department"},
     {"code": "wechat:access_token", "name": "获取微信AccessToken", "description": "获取微信小程序的接口调用凭证access_token，系统自动按AppID缓存", "method": "GET", "path": "/api/v1/open/wechat/access_token", "category": "wechat"},
     {"code": "wechat:phone", "name": "获取微信用户手机号", "description": "通过微信小程序临时code获取用户的真实手机号码", "method": "POST", "path": "/api/v1/open/wechat/phone", "category": "wechat"},
 ]

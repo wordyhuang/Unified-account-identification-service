@@ -1,8 +1,8 @@
 # Memory - 统一账号识别服务
 
 > 创建时间: 2026-09-22 17:30:00
-> 最后修改: 2026-11-27 12:00:00
-> 版本: V_1.12
+> 最后修改: 2026-12-05 14:00:00
+> 版本: V_1.14
 > 适用对象: 本项目所有智能体
 > 核心目标: 记录项目核心状态、踩坑经验、可复用流程与规则
 > 文档描述: 智能体常记忆，含 [vault] 项目状态 / [rule] 规则 / [skill] 流程 / [eval] 失败案例 / [hooks] 校验手段
@@ -87,3 +87,5 @@
 - V_1.10（2026-11-27）：菜单两级合并。①用户管理页（users.html）合并用户组管理为第二个 tab（el-tab-pane lazy + `:active` 懒加载），原 user_groups 的抽屉/成员管理 JS 合并进同一 Vue app（重名变量与方法加 group 前缀：groupDrawerVisible/groupForm/groupFormRules/openGroupCreate/saveGroupForm/onGroupDelete，grid ref 拆为 groupGridRef）；「登录测试」按钮置于用户 tab toolbar 新增按钮右侧（禁用内置 tools.add 自绘新增+登录测试按钮，因库 toolbar slot 渲染在内置新增之前），点击打开 el-drawer（560px）承载原登录测试表单与 token 结果，合并其 JS（testUsername/testPassword/testResult/onTest/onCopy）。②角色管理页（roles.html）改名「角色与标签管理」并合并标签管理为第二个 tab，标签侧加 tag 前缀（tagDrawerVisible/tagFormMode/tagFormRules/openTagCreate/onTagRowAction/onTagDelete，tagGridRef）。③config/urls.py 删 tags//user-groups//login-test/ 三条页面路由，common.js 菜单删「标签管理」「用户组管理」「登录测试」三项并将「角色管理」改名「角色与标签管理」，删除旧模板 user_groups.html / tags.html / login_test.html（旧路由 404，API 全部保留）。验证：Playwright 22/22 PASS（模拟租户 1，tab 结构/表格加载/登录测试完整链路含 API 造数与清理/drawer 冒烟/菜单断言/无 JS 错误）。
 - V_1.11（2026-11-27）：用户组成员管理 drawer 由 el-select 多选搜索改为带复选框的 WdDataGrid（dataSource 本地全量 + row-key/selection-key=id 自动回显勾选 + 本地关键词筛选 + 勾选/取消勾选自动 PUT 保存（400ms debounce，失败回滚重载），删除原「保存成员」按钮与 searchUsers/mergeUserOptions/userLabel，drawer 加宽至 640px）。范式与分页模式的跨页选中误移除问题见 [skill] 新增条目；Playwright 多 drawer 定位坑见 [eval] 新增条目。验证：Playwright 15/15 PASS（回显数=成员数/勾选即 PUT 且 member_count+1/取消勾选还原/筛选后行数变化且勾选保持/清空恢复/重开回显/无 JS 错误），脚本保留 temp/pw_verify_member_grid.py。
 - V_1.12（2026-11-27）：修复 tab 页 DataGrid 首屏高度不占满问题。根因：合并页改造后 `grid-panel` 位于 el-tab-pane 内隔两层，base.html 原 `.page-flex > .grid-panel` 直接子级选择器不命中 → wd-panel 高度 auto → `height="fix"` 首算取内容高度（首屏不占满，点击 tab 切换后重算才正常）；用户 tab 表格 466 vs 用户组 566 的差异为搜索面板占位（~100px），属预期非 bug。修复：base.html 将 el-tabs/el-tabs__content/el-tab-pane 中间层接入 flex 高度链，`.grid-panel` 选择器改后代形式（详见 [skill] height="fix" 条目 tab 页扩展）。验证：Playwright 13/13 PASS（users 首屏/用户组/切回用户 + roles 首屏/标签/切回角色，panel 底边=pane 底边=page-flex 底边 851 全对齐 + 表格高度符合 fix=gbody−126 公式 + applications 对照 diff=126 + 无 JS 错误），脚本保留 temp/pw_verify_tab_height.py。
+- V_1.13（2026-12-05）：应用管理页（applications.html）两项 UI 优化。①AppKey 列脱敏展示（`maskAppKey`：首 6 + `****` + 末 6，≤12 字符时首 4 + `****`），后加「复制」link 按钮（`onCopyAppKey` 复制完整 app_key，`copyText` 为 clipboard API + textarea 兜底，`onCopySecret` 同步复用）；②操作列取消「更多」el-dropdown，全部 5 个按钮（编辑/密钥/准入诊断/权限/统计）以 el-button-group 平铺，列宽 130 → 300。验证：Playwright 8/8 PASS（脱敏格式/复制按钮/点击后剪贴板=完整 key/成功提示/5 按钮全展示/无 dropdown/按钮均落在操作列内/无 JS 错误），脚本保留 temp/pw_verify_appkey_actions.py。经验：Playwright 测剪贴板需 `browser.new_context(permissions=['clipboard-read','clipboard-write'])`，且 impersonate 后跳转有异步竞态，goto 前加 ~800ms 等待。
+- V_1.14（2026-12-05）：应用管理页新增/编辑抽屉宽度 520px → 720px（`el-drawer size="720px"`，新增与编辑共用）。验证：Playwright 实测抽屉宽 720px、表单正常渲染、无 JS 错误，脚本 temp/pw_verify_drawer_width.py。

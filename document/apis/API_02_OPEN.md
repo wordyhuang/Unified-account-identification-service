@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-11-26 16:30:00
-> **当前版本**: V_1.1
+> **最后修改时间**: 2026-12-05 10:00:00
+> **当前版本**: V_1.2
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者
 > **核心目标**: 提供 `/api/v1/open/*` 全部开放接口的完整定义、签名算法与权限码清单
-> **文档简略描述**: V_1.1 补充租户约束：终端用户 Token 必须与应用所属租户一致
+> **文档简略描述**: V_1.2 新增部门管理开放接口与对应权限码
 
 ---
 
@@ -61,6 +61,11 @@ signature = HMAC_SHA256(app_secret, string_to_sign)  # Hex
 | `permission:check`    | 检查用户权限          |
 | `user:profile:read`  | 按 token 读用户资料    |
 | `user:profile:update`| 按 token 改用户资料     |
+| `department:read`     | 查询部门列表            |
+| `department:read_detail` | 查询部门详情         |
+| `department:create`   | 创建部门             |
+| `department:update`   | 修改部门             |
+| `department:delete`   | 删除部门             |
 | `wechat:access_token` | 获取微信 access_token |
 | `wechat:phone`        | 获取微信用户手机号       |
 
@@ -137,6 +142,34 @@ signature = HMAC_SHA256(app_secret, string_to_sign)  # Hex
 - 权限码: `wechat:phone`
 - 入参: `{ "access_token": "eyJ...", "code": "wx_phone_code" }`
 
+### 3.12 部门列表 `GET /api/v1/open/departments`
+
+- 权限码: `department:read`
+- 出参: `{ "departments": [...], "total": 12 }`
+- 仅返回应用所属租户下的部门。
+
+### 3.13 创建部门 `POST /api/v1/open/departments`
+
+- 权限码: `department:create`
+- 入参: `{ "name": "研发部", "code": "RD", "parent_id": 1, "sort_order": 0 }`
+- `name` 必填且在同一租户内唯一；`parent_id` 必须属于同一租户。
+
+### 3.14 部门详情 `GET /api/v1/open/departments/<id>`
+
+- 权限码: `department:read_detail`
+- 跨租户部门按不存在处理，返回 404 `-10602`。
+
+### 3.15 修改部门 `PUT /api/v1/open/departments/<id>`
+
+- 权限码: `department:update`
+- 入参: `{ "name": "...", "code": "...", "parent_id": <id|null>, "sort_order": 0 }`
+- 传 `parent_id: null` 表示清除上级部门；不允许将自身设为上级。
+
+### 3.16 删除部门 `DELETE /api/v1/open/departments/<id>`
+
+- 权限码: `department:delete`
+- 存在子部门时返回 400；删除成功后该部门下用户的 `dept_id` 置空。
+
 ---
 
 ## 4. 轮询缓存指引
@@ -170,3 +203,4 @@ signature = HMAC_SHA256(app_secret, string_to_sign)  # Hex
 | ----- | ---------- | --------------------------------- |
 | V_1.0 | 2026-10-17 | 从原合订版 `gateway_openapi_documentation_v2.md` 拆出独立子文档 |
 | V_1.1 | 2026-11-26 | 补充租户约束：用户 Token 必须与应用所属租户一致，跨租户按无效处理 |
+| V_1.2 | 2026-12-05 | 新增部门管理开放接口 `GET/POST/PUT/DELETE /api/v1/open/departments` 及 `department:*` 权限码 |

@@ -14,6 +14,7 @@ from apps.rbac.models import UserRole, RolePermission, Role
 from .serializers import (
     VerifyTokenSerializer, AppTokenSerializer, CreateUserSerializer, UpdateUserSerializer,
     StatusUpdateSerializer, CheckPermissionSerializer,
+    CreateDepartmentSerializer, UpdateDepartmentSerializer,
     WeChatPhoneSerializer, WeChatTokenSerializer,
     ProfileByTokenSerializer, UpdateProfileByTokenSerializer,
     UpdateUserProfileAppSerializer,
@@ -282,6 +283,102 @@ def update_user_status(request, user_id):
     return Response(success({
         "user_id": user.id, "user_uuid": str(user.uuid), "status": user.status
     }))
+
+
+def _department_serialize(dept):
+    return {
+        "id": dept.id, "uuid": str(dept.uuid), "tenant_id": dept.tenant_id,
+        "name": dept.name, "code": dept.code,
+        "parent_id": dept.parent_id, "sort_order": dept.sort_order,
+        "created_at": dept.created_at.isoformat() if dept.created_at else None,
+    }
+
+
+@api_view(["GET", "POST"])
+def departments_view(request):
+    if request.method == "GET":
+        depts = Department.objects.filter(tenant_id=request.tenant_id).order_by("sort_order", "name")
+        return Response(success({
+            "departments": [_department_serialize(d) for d in depts],
+            "total": len(depts),
+        }))
+
+    ser = CreateDepartmentSerializer(data=request.data)
+    if not ser.is_valid():
+        return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
+
+    data = ser.validated_data
+    if Department.objects.filter(tenant_id=request.tenant_id, name=data["name"]).exists():
+        return Response(error(ErrorCode.PARAM_INVALID, message="部门名称已存在"), status=400)
+
+    parent = None
+    if data.get("parent_id"):
+        try:
+            parent = Department.objects.get(id=data["parent_id"], tenant_id=request.tenant_id)
+        except Department.DoesNotExist:
+            return Response(error(ErrorCode.PARAM_INVALID, message="上级部门不存在"), status=400)
+
+    dept = Department.objects.create(
+        tenant_id=request.tenant_id,
+        name=data["name"],
+        code=data.get("code") or None,
+        parent=parent,
+        sort_order=data.get("sort_order", 0),
+    )
+    return Response(success(_department_serialize(dept)), status=201)
+
+
+@api_view(["GET", "PUT", "DELETE"])
+def department_detail_view(request, dept_id):
+    try:
+        dept = Department.objects.get(id=dept_id, tenant_id=request.tenant_id)
+    except Department.DoesNotExist:
+        return Response(error(ErrorCode.PARAM_INVALID, message="部门不存在"), status=404)
+
+    if request.method == "GET":
+        return Response(success(_department_serialize(dept)))
+
+    if request.method == "DELETE":
+        if dept.children.exists():
+            return Response(error(ErrorCode.PARAM_INVALID, message="该部门下有子部门，无法删除"), status=400)
+        User.objects.filter(dept=dept).update(dept=None)
+        dept.delete()
+        return Response(success())
+
+    ser = UpdateDepartmentSerializer(data=request.data)
+    if not ser.is_valid():
+        return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
+
+    data = ser.validated_data
+    if "name" in data and data["name"]:
+        if Department.objects.filter(
+            tenant_id=request.tenant_id, name=data["name"]
+        ).exclude(id=dept.id).exists():
+            return Response(error(ErrorCode.PARAM_INVALID, message="部门名称已存在"), status=400)
+        dept.name = data["name"]
+    if "code" in data:
+        dept.code = data["code"] or None
+    if "sort_order" in data:
+        dept.sort_order = data["sort_order"]
+    if "parent_id" in data:
+        if data["parent_id"] == dept.id:
+            return Response(error(ErrorCode.PARAM_INVALID, message="部门不能将自身设为上级"), status=400)
+        if data["parent_id"] is not None:
+            try:
+                parent = Department.objects.get(id=data["parent_id"], tenant_id=request.tenant_id)
+            except Department.DoesNotExist:
+                return Response(error(ErrorCode.PARAM_INVALID, message="上级部门不存在"), status=400)
+            # 禁止把部门挂到自己的子孙部门下，避免形成环
+            ancestor = parent
+            while ancestor is not None:
+                if ancestor.id == dept.id:
+                    return Response(error(ErrorCode.PARAM_INVALID, message="上级部门不能是当前部门的下级"), status=400)
+                ancestor = ancestor.parent
+            dept.parent = parent
+        else:
+            dept.parent = None
+    dept.save()
+    return Response(success(_department_serialize(dept)))
 
 
 @api_view(["POST"])

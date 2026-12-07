@@ -36,6 +36,20 @@ class StatusUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=[0, 1])
 
 
+class CreateDepartmentSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=128)
+    code = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
+    parent_id = serializers.IntegerField(required=False, allow_null=True)
+    sort_order = serializers.IntegerField(required=False, default=0)
+
+
+class UpdateDepartmentSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=128, required=False)
+    code = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
+    parent_id = serializers.IntegerField(required=False, allow_null=True)
+    sort_order = serializers.IntegerField(required=False)
+
+
 class CheckPermissionSerializer(serializers.Serializer):
     user_id = serializers.IntegerField()
     permission_code = serializers.CharField(max_length=64)

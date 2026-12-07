@@ -260,6 +260,160 @@ class TestGatewayUsers:
         assert data["code"] < 0
 
 
+class TestGatewayDepartments:
+    """TC-GW-061~072: 部门管理接口"""
+
+    def test_list_departments(self, api_client, app_with_all_perms, app_headers, department):
+        """TC-GW-061: 查询部门列表 — 成功"""
+        resp = api_client.get("/api/v1/open/departments", **app_headers)
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        assert data["data"]["total"] == 1
+        assert data["data"]["departments"][0]["name"] == "研发部"
+
+    def test_list_departments_no_permission(self, api_client, app, app_headers):
+        """TC-GW-062: 查询部门列表 — 应用无权限"""
+        resp = api_client.get("/api/v1/open/departments", **app_headers)
+        assert resp.status_code == 403
+
+    def test_create_department(self, api_client, app_with_all_perms, app_headers, department):
+        """TC-GW-063: 创建部门 — 成功（指定上级部门）"""
+        resp = api_client.post(
+            "/api/v1/open/departments",
+            {"name": "前端组", "code": "FE", "parent_id": department.id, "sort_order": 2},
+            content_type="application/json",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert resp.status_code == 201
+        assert data["code"] == 0
+        assert data["data"]["name"] == "前端组"
+        assert data["data"]["parent_id"] == department.id
+
+    def test_create_department_duplicate_name(self, api_client, app_with_all_perms, app_headers, department):
+        """TC-GW-064: 创建部门 — 名称重复"""
+        resp = api_client.post(
+            "/api/v1/open/departments",
+            {"name": "研发部"},
+            content_type="application/json",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert "已存在" in data["message"]
+
+    def test_create_department_parent_not_found(self, api_client, app_with_all_perms, app_headers):
+        """TC-GW-065: 创建部门 — 上级部门不存在"""
+        resp = api_client.post(
+            "/api/v1/open/departments",
+            {"name": "测试组", "parent_id": 99999},
+            content_type="application/json",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert "上级部门不存在" in data["message"]
+
+    def test_get_department_detail(self, api_client, app_with_all_perms, app_headers, department):
+        """TC-GW-066: 查询部门详情 — 成功"""
+        resp = api_client.get(f"/api/v1/open/departments/{department.id}", **app_headers)
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        assert data["data"]["id"] == department.id
+
+    def test_get_department_detail_not_found(self, api_client, app_with_all_perms, app_headers):
+        """TC-GW-067: 查询部门详情 — 部门不存在"""
+        resp = api_client.get("/api/v1/open/departments/99999", **app_headers)
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert resp.status_code == 404
+
+    def test_update_department(self, api_client, app_with_all_perms, app_headers, department):
+        """TC-GW-068: 修改部门 — 成功"""
+        resp = api_client.put(
+            f"/api/v1/open/departments/{department.id}",
+            {"name": "技术部", "code": "TECH", "sort_order": 5},
+            content_type="application/json",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        assert data["data"]["name"] == "技术部"
+        assert data["data"]["code"] == "TECH"
+        assert data["data"]["sort_order"] == 5
+
+    def test_update_department_parent_self(self, api_client, app_with_all_perms, app_headers, department):
+        """TC-GW-069: 修改部门 — 上级部门为自身"""
+        resp = api_client.put(
+            f"/api/v1/open/departments/{department.id}",
+            {"parent_id": department.id},
+            content_type="application/json",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert "自身" in data["message"]
+
+    def test_update_department_duplicate_name(self, api_client, app_with_all_perms, app_headers, department, tenant_default):
+        """TC-GW-073: 修改部门 — 名称与同租户其它部门重复"""
+        from apps.accounts.models import Department
+
+        Department.objects.create(tenant=tenant_default, name="市场部")
+        resp = api_client.put(
+            f"/api/v1/open/departments/{department.id}",
+            {"name": "市场部"},
+            content_type="application/json",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert "已存在" in data["message"]
+
+    def test_update_department_parent_cycle(self, api_client, app_with_all_perms, app_headers, department, tenant_default):
+        """TC-GW-074: 修改部门 — 上级部门为自己的下级（成环）"""
+        from apps.accounts.models import Department
+
+        child = Department.objects.create(tenant=tenant_default, name="子部门", parent=department)
+        resp = api_client.put(
+            f"/api/v1/open/departments/{department.id}",
+            {"parent_id": child.id},
+            content_type="application/json",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert "下级" in data["message"]
+
+    def test_delete_department(self, api_client, app_with_all_perms, app_headers, department):
+        """TC-GW-070: 删除部门 — 成功"""
+        resp = api_client.delete(f"/api/v1/open/departments/{department.id}", **app_headers)
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        from apps.accounts.models import Department
+
+        assert not Department.objects.filter(id=department.id).exists()
+
+    def test_delete_department_with_children(self, api_client, app_with_all_perms, app_headers, department, tenant_default):
+        """TC-GW-071: 删除部门 — 存在子部门"""
+        from apps.accounts.models import Department
+
+        Department.objects.create(tenant=tenant_default, name="子部门", parent=department)
+        resp = api_client.delete(f"/api/v1/open/departments/{department.id}", **app_headers)
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert "子部门" in data["message"]
+
+    def test_department_tenant_isolation(self, api_client, app_with_all_perms, app_headers, tenant_b):
+        """TC-GW-072: 部门详情 — 跨租户不可见"""
+        from apps.accounts.models import Department
+
+        other = Department.objects.create(tenant=tenant_b, name="B企业部门")
+        resp = api_client.get(f"/api/v1/open/departments/{other.id}", **app_headers)
+        data = json.loads(resp.content)
+        assert data["code"] == -10602
+        assert resp.status_code == 404
+
+
 class TestGatewayPermissionCheck:
     """TC-GW-021~024: 权限检查接口 (POST /api/v1/open/permissions/check)"""
 

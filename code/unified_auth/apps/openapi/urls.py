@@ -10,6 +10,9 @@ urlpatterns = [
     path("permissions/check", views.check_permission, name="open-check-permission"),
     path("users/me/profile", views.user_profile_by_token, name="open-user-profile-by-token"),
     path("users/<int:user_id>/profile", views.user_profile_by_app, name="open-user-profile-by-app"),
+    # 部门管理接口
+    path("departments", views.departments_view, name="open-departments"),
+    path("departments/<int:dept_id>", views.department_detail_view, name="open-department-detail"),
     # 微信小程序辅助接口
     path("wechat/access_token", views.get_access_token, name="open-wechat-access-token"),
     path("wechat/phone", views.get_phone_number, name="open-wechat-phone"),
