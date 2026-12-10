@@ -214,6 +214,7 @@ def permissions():
         ("department:create", "创建部门", "POST", "/api/v1/open/departments", "department"),
         ("department:update", "修改部门", "PUT", "/api/v1/open/departments/:id", "department"),
         ("department:delete", "删除部门", "DELETE", "/api/v1/open/departments/:id", "department"),
+        ("user_group:read_members", "读取用户组成员", "GET", "/api/v1/open/user-groups/:id/members", "user_group"),
         ("wechat:access_token", "获取微信AccessToken", "GET", "/api/v1/open/wechat/access_token", "wechat"),
         ("wechat:phone", "获取微信用户手机号", "POST", "/api/v1/open/wechat/phone", "wechat"),
     ]

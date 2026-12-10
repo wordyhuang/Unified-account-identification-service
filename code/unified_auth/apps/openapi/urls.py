@@ -13,6 +13,8 @@ urlpatterns = [
     # 部门管理接口
     path("departments", views.departments_view, name="open-departments"),
     path("departments/<int:dept_id>", views.department_detail_view, name="open-department-detail"),
+    # 用户组接口
+    path("user-groups/<str:group_ref>/members", views.user_group_members_view, name="open-user-group-members"),
     # 微信小程序辅助接口
     path("wechat/access_token", views.get_access_token, name="open-wechat-access-token"),
     path("wechat/phone", views.get_phone_number, name="open-wechat-phone"),

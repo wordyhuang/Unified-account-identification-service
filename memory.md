@@ -1,8 +1,8 @@
 # Memory - 统一账号识别服务
 
 > 创建时间: 2026-09-22 17:30:00
-> 最后修改: 2026-12-05 14:00:00
-> 版本: V_1.14
+> 最后修改: 2026-12-10 12:30:00
+> 版本: V_1.18
 > 适用对象: 本项目所有智能体
 > 核心目标: 记录项目核心状态、踩坑经验、可复用流程与规则
 > 文档描述: 智能体常记忆，含 [vault] 项目状态 / [rule] 规则 / [skill] 流程 / [eval] 失败案例 / [hooks] 校验手段
@@ -33,6 +33,7 @@
 - `Tenant.status` 是布尔；`User.status` 是 0/1，前端 Switch 取值时注意区分。
 - 报表接口 `POST /api/v1/superadmin/report/tenants|apps` 为 POST 且从 `request.data` 取搜索参数；common.js 拦截器负责把 `param` 对象平铺进 query（GET）或 body（POST）。
 - 审计导出 `GET /api/v1/superadmin/audit-logs/export` 仅支持 action/actor/date_from/date_to，**不支持 tenant_id**。
+- **认证边界（2026-12-10 定稿）**：只有公开 API（`/api/v1/open/*`）走权限项控制（`AppRoleBinding → Role → ApiPermission`，中间件 `permission.py`）；管理 API（`/api/v1/admin/*`，含用户/部门/用户组）一律保持 `is_staff`/`is_superuser` 管理员校验（`middlewares/admin_auth.py`），不要为 admin 端点引入按 Role 权限项放行普通用户的方案。
 
 ## [skill] 可复用流程
 
@@ -63,6 +64,10 @@
 - **Playwright 验证空租户误判**（2026-11-27）：模拟租户 4（演示企业）users/roles/tags 全为空，表格 rows=0 被误判为加载失败、登录测试 `POST /api/v1/admin/login-test` 返回 404 也被误判为路由错误——实为 view 内 `User.objects.filter(tenant_id=...)` 查无此人返回 USER_NOT_FOUND 404（业务行为，[views.py L2791](file:///e:\framework\Unified account identification service\code\unified_auth\apps\admin_panel\views.py#L2791)）。教训：验证数据类功能先确认租户有数据（租户 1 乾标 34 用户/3 角色可用），或先经 API 造数再走 UI；404 响应要抓 URL+method 看是路由 404 还是 view 内业务 404。另：菜单文案断言别用 `inner_text().contains`——页面 tips 含「角色与标签管理」会子串误中「标签管理」，须按 aside 菜单行 split 后精确比对。
 - **Playwright 多 drawer 页面定位坑**（2026-11-27）：一页多个 el-drawer（组编辑/成员/登录测试）时 `document.querySelector('.el-drawer')` 拿到第一个（隐藏的组编辑 drawer），行数/勾选数统计全为空——应按内容特征定位（`[...document.querySelectorAll('.el-drawer')].find(d => d.querySelector('.el-table__body'))`）。locator 的 `has=` filter 是**惰性重解析**：勾选某行后再用同一 locator（`has=.el-checkbox:not(.is-checked)`）点第二次会命中另一个新未勾选行；用户 tab 行文本含组标签也会让 `has_text` 误命中用户行（操作列无目标按钮而超时）——必须按行索引 `all_rows.nth(idx)` 固定目标行，或用 `filter(has=locator('button:has-text("成员")'))` 限定组行。另：登录按钮文本是「登 录」（带空格），`has-text("登录")` 匹配不上，用 `.login-btn` 类定位。
 
+- **组件库请求封装只有 get/post/put/delete，没有 patch（2026-12-10 实锤）**：`WorkDesktop.request`（UMD 单例）便捷方法仅 `get/post/put/delete`，通用入口是 `request({url, method, data/params}, 每请求选项)`；页面直接写 `WorkDesktop.request.patch(...)` 会在点击瞬间同步抛 `TypeError: WorkDesktop.request.patch is not a function`，被 `.then().finally()` 链吞掉后表现为**按钮永挂 loading、无 toast、无网络请求**。教训：用库封装前先在 UMD 里确认方法清单（`Object.keys` 看不到原型方法，要搜源码）；非常规 method（PATCH）一律走通用 `request()`。同型调用点：users.html 用户组编辑保存、code_center.html 编辑保存与启停切换。
+- **预置权限表会陈旧（2026-12-09 实锤）**：open API 路由演进后（新增部门管理/应用级资料/路径改名），DB 中 `ApiPermission` 仍是旧版 9 项（旧路径如 `/api/v1/open/verify_token`），导致角色编辑 drawer 权限项"看起来齐全的 9 项"实为缺 14 项新端点权限；中间件按 path 模板匹配判权，旧路径权限已成死数据。教训：改 `openapi/urls.py` 或 `init_data.py` 的 PERMISSIONS 后必须重跑 `manage.py init_data`（幂等：同 code 原地更新路径、新 code 补建，权限 ID 不变故 RolePermission 绑定不受影响）。审计脚本 `temp/pw_audit_role_perms.py`（6 断言：接口集合==18 组合/无重复/drawer 总数==接口数/分组==category/admin 回显全选/无 JS 错误）可作回归。另：roles 页「管理员」角色属 tenant 2（default），Playwright 验证须 impersonate(2) 而非 1；`.perm-group-title span` 会误抓「全选」checkbox 内层 span，分组标题应取 `.perm-group-title > span`。
+- **wd-search-panel 与 wd-data-grid 的配对契约（2026-12-09 实锤）**：搜索面板点「搜索」时按 registry Map 查 grid 并调 `grid.search(params)`；key 规则——`head-refresh-datagrid` 为字符串时用它本身，为布尔 `:head-refresh-datagrid="true"` 时用面板自身 `filter` prop；grid 按**自己的 `filter` prop**（默认 `""`）注册。写成 `head-refresh-datagrid="true"`（无冒号 → 字符串 `"true"`）会查 key `"true"` 而注册表里只有 `""` → 静默失效、搜索完全无效。正确用法两种：①面板 `head-refresh-datagrid="<组名>"` + grid `filter="<组名>"`（推荐，精准配对、隔离多 tab 页面）；②双方 `filter` 相同 + `:head-refresh-datagrid="true"`。裸属性 `head-refresh-datagrid`（空串 falsy）对 wd-data-form 的保存后刷新另有机制、实测有效。带 `@search` 处理器的页面不走 registry、不受影响。
+
 ## [hooks] 自动化校验手段
 
 - 全接口 smoke：[temp/smoke_admin_api.py](file:///e:\framework\Unified account identification service\temp\smoke_admin_api.py)（登录 → 超管 14 项 → 租户抽查 → impersonate 链路，真实 HTTP 验证，验证完即弃的临时脚本）。
@@ -89,3 +94,7 @@
 - V_1.12（2026-11-27）：修复 tab 页 DataGrid 首屏高度不占满问题。根因：合并页改造后 `grid-panel` 位于 el-tab-pane 内隔两层，base.html 原 `.page-flex > .grid-panel` 直接子级选择器不命中 → wd-panel 高度 auto → `height="fix"` 首算取内容高度（首屏不占满，点击 tab 切换后重算才正常）；用户 tab 表格 466 vs 用户组 566 的差异为搜索面板占位（~100px），属预期非 bug。修复：base.html 将 el-tabs/el-tabs__content/el-tab-pane 中间层接入 flex 高度链，`.grid-panel` 选择器改后代形式（详见 [skill] height="fix" 条目 tab 页扩展）。验证：Playwright 13/13 PASS（users 首屏/用户组/切回用户 + roles 首屏/标签/切回角色，panel 底边=pane 底边=page-flex 底边 851 全对齐 + 表格高度符合 fix=gbody−126 公式 + applications 对照 diff=126 + 无 JS 错误），脚本保留 temp/pw_verify_tab_height.py。
 - V_1.13（2026-12-05）：应用管理页（applications.html）两项 UI 优化。①AppKey 列脱敏展示（`maskAppKey`：首 6 + `****` + 末 6，≤12 字符时首 4 + `****`），后加「复制」link 按钮（`onCopyAppKey` 复制完整 app_key，`copyText` 为 clipboard API + textarea 兜底，`onCopySecret` 同步复用）；②操作列取消「更多」el-dropdown，全部 5 个按钮（编辑/密钥/准入诊断/权限/统计）以 el-button-group 平铺，列宽 130 → 300。验证：Playwright 8/8 PASS（脱敏格式/复制按钮/点击后剪贴板=完整 key/成功提示/5 按钮全展示/无 dropdown/按钮均落在操作列内/无 JS 错误），脚本保留 temp/pw_verify_appkey_actions.py。经验：Playwright 测剪贴板需 `browser.new_context(permissions=['clipboard-read','clipboard-write'])`，且 impersonate 后跳转有异步竞态，goto 前加 ~800ms 等待。
 - V_1.14（2026-12-05）：应用管理页新增/编辑抽屉宽度 520px → 720px（`el-drawer size="720px"`，新增与编辑共用）。验证：Playwright 实测抽屉宽 720px、表单正常渲染、无 JS 错误，脚本 temp/pw_verify_drawer_width.py。
+- V_1.15（2026-12-09）：审计角色编辑 drawer 权限项齐全性。静态审计链路四层均全量（permissions 接口无分页/前端 v-for 全量渲染/回显返回全量 permission_ids/PUT clear+全量重建），但运行时审计发现 **DB 权限表陈旧**：仅 9 项旧路径权限，缺 14 项新端点权限（部门管理 5 项、用户详情/状态/应用级资料、token/verify、permissions/check、wechat/phone 新路径），init_data.py 已演进到 18 项但从未重跑。修复：执行 `manage.py init_data`（幂等刷新），DB 恰为 18 项且与 open API 12 端点 18 个 method×path 组合一一对应。复验：Playwright 6/6 PASS，脚本保留 temp/pw_audit_role_perms.py。经验已记入 [eval]。
+- V_1.16（2026-12-09）：修复 users 页关键词搜索无效。根因：`wd-search-panel` 写 `head-refresh-datagrid="true"`（无冒号 → 字符串），而 grid 注册 key 是自身 `filter` prop（默认 `""`），registry 查 `"true"` 落空 → 搜索点击静默不刷新。同型隐患页：applications、superadmin_tenants（audit/superadmin_audit/superadmin_report 有自写 `@search` 处理器不受影响）。修复：三页统一改为面板 `head-refresh-datagrid="users|apps|tenants"` + 对应 grid `filter="users|apps|tenants"` 精准配对。验证：Playwright 8/8 PASS（users 请求携带 search=、行数==后端过滤 total、首行含关键词、重置清除参数、applications 抽查），脚本保留 temp/pw_verify_user_search.py。契约细节已记入 [eval]。
+- V_1.17（2026-12-10）：确认认证边界并回滚 admin 端点 RBAC 化尝试。结论：仅公开 API（/api/v1/open/*）走权限项控制，管理 API（users/departments/user-groups 等）保持 is_staff 管理员校验。回滚内容：删除 `middlewares/admin_permission.py`、还原 `admin_auth.py`/`settings.py`/`init_data.py`/`rbac/models.py`、回滚并删除迁移 0004、清理 DB 中 27 条 admin:* 权限记录（api_permission 恢复 18 条）。验证：全量 pytest 410 passed/5 skipped；临时用例确认普通用户访问 admin 端点 403「仅管理员可访问」、staff 200。
+- V_1.18（2026-12-10）：修复「后端编辑用户组保存后一直加载无反馈」。根因：组件库请求封装无 `patch` 方法，3 处 `WorkDesktop.request.patch(...)` 同步抛 TypeError 致 loading 永不复位。修复：users.html 用户组保存 + code_center.html 编辑保存/启停切换改用通用 `WorkDesktop.request.request({url, method:'patch', data})`。验证：Playwright 11/11 PASS（PATCH 发出且 200、响应 code=0、保存提示/抽屉关闭/按钮 loading 结束，码管理切换 PATCH 200 且提示已停用，无 patch 异常、无控制台 error），脚本保留 temp/pw_verify_patch_fix.py。契约细节记入 [eval]。

@@ -21,6 +21,7 @@ PERMISSIONS = [
     {"code": "department:create", "name": "创建部门", "description": "在当前租户下创建新的部门", "method": "POST", "path": "/api/v1/open/departments", "category": "department"},
     {"code": "department:update", "name": "修改部门", "description": "更新部门名称、编码、上级部门与排序", "method": "PUT", "path": "/api/v1/open/departments/:id", "category": "department"},
     {"code": "department:delete", "name": "删除部门", "description": "删除部门（存在子部门时禁止删除）", "method": "DELETE", "path": "/api/v1/open/departments/:id", "category": "department"},
+    {"code": "user_group:read_members", "name": "读取用户组成员", "description": "按用户组 ID 查询组内成员清单（关键字搜索、分页）", "method": "GET", "path": "/api/v1/open/user-groups/:id/members", "category": "user_group"},
     {"code": "wechat:access_token", "name": "获取微信AccessToken", "description": "获取微信小程序的接口调用凭证access_token，系统自动按AppID缓存", "method": "GET", "path": "/api/v1/open/wechat/access_token", "category": "wechat"},
     {"code": "wechat:phone", "name": "获取微信用户手机号", "description": "通过微信小程序临时code获取用户的真实手机号码", "method": "POST", "path": "/api/v1/open/wechat/phone", "category": "wechat"},
 ]

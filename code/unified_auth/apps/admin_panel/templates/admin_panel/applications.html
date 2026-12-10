@@ -23,7 +23,7 @@
 <div class="page-flex">
 <wd-tips type="box" class="page-tips">应用管理用于接入第三方应用，维护授权回调地址（OAuth2）与跨域/页面对接域白名单；密钥、权限与调用统计在行内操作中查看。</wd-tips>
 <wd-panel shadow="never" class="page-card">
-  <wd-search-panel head-refresh-datagrid="true" :default-expand="true" label-width="70px">
+  <wd-search-panel head-refresh-datagrid="apps" :default-expand="true" label-width="70px">
     <template #default="{ model }">
       <wd-search-item label="应用名称" prop="search">
         <el-input v-model="model.search" placeholder="按名称搜索" clearable style="width: 200px" ></el-input>
@@ -38,7 +38,7 @@
 
 <wd-panel shadow="never" class="page-card grid-panel">
   <wd-data-grid ref="gridRef" api="/api/v1/admin/applications" api-method="get" active row-key="id"
-    :tools="{ add: true, refresh: true }" height="fix"
+    :tools="{ add: true, refresh: true }" height="fix" filter="apps"
     @add="openCreate">
     <el-table-column prop="name" label="应用名称" min-width="140" show-overflow-tooltip ></el-table-column>
     <el-table-column prop="app_key" label="App Key" min-width="210">

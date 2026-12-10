@@ -1,8 +1,8 @@
 # 统一账户认证服务 - API对接文档
 
 > **文档创建时间**: 2026-07-01 10:00:00
-> **最后修改时间**: 2026-10-17 10:00:00
-> **当前版本**: V_3.5
+> **最后修改时间**: 2026-12-09 10:00:00
+> **当前版本**: V_4.0
 > **适用对象**: 外部应用开发者、集成方、后端维护人员
 > **核心目标**: 提供完整的开放API对接指南，覆盖认证、用户管理、Token验证、微信能力等所有开放接口
 > **文档简略描述**: 本文档为外部应用接入统一账户认证服务提供完整的API规范、请求示例、权限说明和性能指引
@@ -893,6 +893,261 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 {
     "code": -10003,
     "message": "用户不存在"
+}
+```
+
+### 查询部门列表
+
+**接口地址**: `GET /api/v1/open/departments`
+
+**access\_token 要求**: ✅ 需要，通过 URL 参数 `?access_token=` 传递
+
+**权限码**: `department:read`
+
+**功能描述**: 查询当前租户下的所有部门，按 `sort_order` 升序、`name` 升序返回。
+
+**请求参数**: 无
+
+**成功响应** (200):
+
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "departments": [
+            {
+                "id": 1,
+                "uuid": "a1b2c3d4-0001-0000-0000-000000000001",
+                "tenant_id": 1,
+                "name": "技术部",
+                "code": "TECH",
+                "parent_id": null,
+                "sort_order": 1,
+                "created_at": "2026-07-01T10:00:00+08:00"
+            },
+            {
+                "id": 2,
+                "uuid": "a1b2c3d4-0002-0000-0000-000000000002",
+                "tenant_id": 1,
+                "name": "后端组",
+                "code": "TECH-BE",
+                "parent_id": 1,
+                "sort_order": 1,
+                "created_at": "2026-07-01T10:05:00+08:00"
+            }
+        ],
+        "total": 2
+    }
+}
+```
+
+**失败响应** (403):
+
+```json
+{
+    "code": -10202,
+    "message": "无接口调用权限"
+}
+```
+
+### 创建部门
+
+**接口地址**: `POST /api/v1/open/departments`
+
+**access\_token 要求**: ✅ 需要，通过 URL 参数 `?access_token=` 传递
+
+**权限码**: `department:create`
+
+**功能描述**: 在当前租户下创建新部门。部门名称在同一租户内必须唯一；`parent_id` 指向的上级部门必须属于当前租户。
+
+**请求体**:
+
+```json
+{
+    "name": "string (必填，部门名称，最大128字符)",
+    "code": "string (选填，部门编码，最大64字符，可传空字符串表示不设置)",
+    "parent_id": "integer (选填，上级部门ID，null表示顶级部门)",
+    "sort_order": "integer (选填，排序权重，默认0，数值越小越靠前)"
+}
+```
+
+**成功响应** (201):
+
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "id": 3,
+        "uuid": "a1b2c3d4-0003-0000-0000-000000000003",
+        "tenant_id": 1,
+        "name": "前端组",
+        "code": "TECH-FE",
+        "parent_id": 1,
+        "sort_order": 2,
+        "created_at": "2026-12-09T10:00:00+08:00"
+    }
+}
+```
+
+**失败响应** (400):
+
+| message | 说明 |
+|---|---|
+| `部门名称已存在` | 同租户下已存在同名部门 |
+| `上级部门不存在` | `parent_id` 对应的部门不存在或不属于当前租户 |
+| 参数校验错误 | `code=-10601`，`data` 字段中包含具体校验错误 |
+
+### 获取部门详情
+
+**接口地址**: `GET /api/v1/open/departments/<id>`
+
+**access\_token 要求**: ✅ 需要，通过 URL 参数 `?access_token=` 传递
+
+**权限码**: `department:read_detail`
+
+**功能描述**: 获取指定部门的详细信息。`id` 为部门主键。
+
+**路径参数**:
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `id` | integer | 部门主键 |
+
+**成功响应** (200):
+
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "id": 1,
+        "uuid": "a1b2c3d4-0001-0000-0000-000000000001",
+        "tenant_id": 1,
+        "name": "技术部",
+        "code": "TECH",
+        "parent_id": null,
+        "sort_order": 1,
+        "created_at": "2026-07-01T10:00:00+08:00"
+    }
+}
+```
+
+**失败响应** (404):
+
+```json
+{
+    "code": -10601,
+    "message": "部门不存在"
+}
+```
+
+### 更新部门
+
+**接口地址**: `PUT /api/v1/open/departments/<id>`
+
+**access\_token 要求**: ✅ 需要，通过 URL 参数 `?access_token=` 传递
+
+**权限码**: `department:update`
+
+**功能描述**: 更新部门信息。仅更新请求中携带的字段，未提供的字段保持不变。支持修改上级部门，但**禁止将部门挂到自身或自身的任意子孙部门下**（避免形成环）。
+
+**路径参数**:
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `id` | integer | 部门主键 |
+
+**请求体**:
+
+```json
+{
+    "name": "string (选填，部门名称，最大128字符)",
+    "code": "string (选填，部门编码，最大64字符，传空字符串清除编码)",
+    "parent_id": "integer (选填，上级部门ID，null表示改为顶级部门)",
+    "sort_order": "integer (选填，排序权重)"
+}
+```
+
+**成功响应** (200):
+
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "id": 1,
+        "uuid": "a1b2c3d4-0001-0000-0000-000000000001",
+        "tenant_id": 1,
+        "name": "技术研发中心",
+        "code": "TECH",
+        "parent_id": null,
+        "sort_order": 1,
+        "created_at": "2026-07-01T10:00:00+08:00"
+    }
+}
+```
+
+**失败响应** (400):
+
+| message | 说明 |
+|---|---|
+| `部门名称已存在` | 同租户下已存在同名部门 |
+| `上级部门不存在` | `parent_id` 对应的部门不存在或不属于当前租户 |
+| `部门不能将自身设为上级` | `parent_id` 等于当前部门 ID |
+| `上级部门不能是当前部门的下级` | `parent_id` 指向当前部门的任意子孙 |
+
+**失败响应** (404):
+
+```json
+{
+    "code": -10601,
+    "message": "部门不存在"
+}
+```
+
+### 删除部门
+
+**接口地址**: `DELETE /api/v1/open/departments/<id>`
+
+**access\_token 要求**: ✅ 需要，通过 URL 参数 `?access_token=` 传递
+
+**权限码**: `department:delete`
+
+**功能描述**: 删除指定部门。**存在子部门时禁止删除**；删除后，原挂在该部门下的用户 `dept` 字段将被清空（置为 null）。
+
+**路径参数**:
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `id` | integer | 部门主键 |
+
+**成功响应** (200):
+
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {}
+}
+```
+
+**失败响应** (400):
+
+```json
+{
+    "code": -10601,
+    "message": "该部门下有子部门，无法删除"
+}
+```
+
+**失败响应** (404):
+
+```json
+{
+    "code": -10601,
+    "message": "部门不存在"
 }
 ```
 
@@ -1861,4 +2116,5 @@ console.log(result);
 | V_1.0 | 2026-07-01 | 初始版本，包含基础认证、用户管理、Token验证接口 |
 | V_2.0 | 2026-08-06 | 新增用户级Token（user_token）接口、应用级用户资料接口（user_id/profile）、verify接口性能缓存指引、权限编码列表补全 |
 | V_3.5 | 2026-10-17 | 与代码实际权限种子及中间件逻辑对齐：权限表移除不存在的 `app:token`、补全 `user:read_detail`；修正 Python/JS verify 示例（body 字段为 `token` 而非 `access_token`，应用 token 走 URL 参数）；澄清 `/users/me/profile` 入参 `access_token` 语义为用户JWT |
+| V_4.0 | 2026-12-09 | 补全部门管理端点文档：新增 GET/POST `/api/v1/open/departments`、GET/PUT/DELETE `/api/v1/open/departments/<id>` 共 5 个接口，含字段定义、权限码（department:read/create/update/delete/read_detail）、防环约束、删除级联清除用户 dept 引用等行为说明 |
 

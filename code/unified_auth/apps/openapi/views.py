@@ -2,6 +2,7 @@ import logging
 import secrets
 import requests
 
+from django.db.models import Q
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from common.response import success, error
@@ -379,6 +380,61 @@ def department_detail_view(request, dept_id):
             dept.parent = None
     dept.save()
     return Response(success(_department_serialize(dept)))
+
+
+@api_view(["GET"])
+def user_group_members_view(request, group_ref):
+    """读取用户组成员清单
+
+    权限码: user_group:read_members
+    group_ref: 用户组数字 ID 或组编码 code，二者均可
+    认证方式: AppKey + Signature 或应用 Access Token（由中间件自动处理）
+    """
+    from apps.users.models import UserGroup
+
+    groups = UserGroup.objects.filter(tenant_id=request.tenant_id)
+    if group_ref.isdigit():
+        group = groups.filter(id=int(group_ref)).first()
+    else:
+        group = groups.filter(code=group_ref).first()
+    if group is None:
+        return Response(error(ErrorCode.PARAM_INVALID, message="用户组不存在"), status=404)
+
+    keyword = (request.GET.get("keyword") or "").strip()
+    try:
+        page = max(int(request.GET.get("page") or 1), 1)
+        page_size = min(max(int(request.GET.get("page_size") or 20), 1), 100)
+    except ValueError:
+        return Response(error(ErrorCode.PARAM_INVALID, message="分页参数格式错误"), status=400)
+
+    bindings = group.members.select_related("user")
+    if keyword:
+        bindings = bindings.filter(
+            Q(user__username__icontains=keyword)
+            | Q(user__nickname__icontains=keyword)
+            | Q(user__phone__icontains=keyword)
+        )
+    total = bindings.count()
+    items = bindings.order_by("-created_at")[(page - 1) * page_size:page * page_size]
+    return Response(success({
+        "group_id": group.id,
+        "group_name": group.name,
+        "items": [
+            {
+                "user_id": b.user_id,
+                "username": b.user.username,
+                "nickname": b.user.nickname,
+                "user_type": b.user.user_type,
+                "phone": b.user.phone,
+                "status": b.user.status,
+                "joined_at": b.created_at.isoformat() if b.created_at else None,
+            }
+            for b in items
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }))
 
 
 @api_view(["POST"])

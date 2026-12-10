@@ -414,6 +414,93 @@ class TestGatewayDepartments:
         assert resp.status_code == 404
 
 
+class TestGatewayUserGroupMembers:
+    """TC-GW-073~077: 用户组成员清单 (GET /api/v1/open/user-groups/<id>/members)"""
+
+    @pytest.fixture
+    def user_group(self, tenant_default, staff_user, normal_user):
+        from apps.users.models import UserGroup, UserGroupMember
+
+        group = UserGroup.objects.create(tenant=tenant_default, name="测试组", code="test_group")
+        UserGroupMember.objects.create(group=group, user=staff_user)
+        UserGroupMember.objects.create(group=group, user=normal_user)
+        return group
+
+    def test_list_group_members(self, api_client, app_with_all_perms, app_headers, user_group, staff_user, normal_user):
+        """TC-GW-073: 查询组成员 — 成功"""
+        resp = api_client.get(
+            f"/api/v1/open/user-groups/{user_group.id}/members", **app_headers
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        assert data["data"]["group_id"] == user_group.id
+        assert data["data"]["group_name"] == "测试组"
+        assert data["data"]["total"] == 2
+        assert {i["username"] for i in data["data"]["items"]} == {
+            staff_user.username, normal_user.username
+        }
+
+    def test_list_group_members_keyword(self, api_client, app_with_all_perms, app_headers, user_group):
+        """TC-GW-074: 查询组成员 — 关键字过滤"""
+        resp = api_client.get(
+            f"/api/v1/open/user-groups/{user_group.id}/members?keyword=staff",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        assert data["data"]["total"] == 1
+
+    def test_list_group_members_no_permission(self, api_client, app, app_headers, user_group):
+        """TC-GW-075: 查询组成员 — 应用无权限"""
+        resp = api_client.get(
+            f"/api/v1/open/user-groups/{user_group.id}/members", **app_headers
+        )
+        assert resp.status_code == 403
+        assert json.loads(resp.content)["code"] == -10202
+
+    def test_list_group_members_not_found(self, api_client, app_with_all_perms, app_headers, tenant_b):
+        """TC-GW-076: 查询组成员 — 跨租户组不可见"""
+        from apps.users.models import UserGroup
+
+        other = UserGroup.objects.create(tenant=tenant_b, name="B企业组")
+        resp = api_client.get(
+            f"/api/v1/open/user-groups/{other.id}/members", **app_headers
+        )
+        data = json.loads(resp.content)
+        assert resp.status_code == 404
+        assert data["code"] == -10602
+
+    def test_list_group_members_bad_page(self, api_client, app_with_all_perms, app_headers, user_group):
+        """TC-GW-077: 查询组成员 — 分页参数非法"""
+        resp = api_client.get(
+            f"/api/v1/open/user-groups/{user_group.id}/members?page=abc",
+            **app_headers,
+        )
+        data = json.loads(resp.content)
+        assert resp.status_code == 400
+        assert data["code"] == -10602
+
+    def test_list_group_members_by_code(self, api_client, app_with_all_perms, app_headers, user_group):
+        """TC-GW-078: 查询组成员 — 按组编码"""
+        resp = api_client.get(
+            f"/api/v1/open/user-groups/{user_group.code}/members", **app_headers
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        assert data["data"]["group_id"] == user_group.id
+        assert data["data"]["group_name"] == "测试组"
+        assert data["data"]["total"] == 2
+
+    def test_list_group_members_by_code_not_found(self, api_client, app_with_all_perms, app_headers):
+        """TC-GW-079: 查询组成员 — 组编码不存在"""
+        resp = api_client.get(
+            "/api/v1/open/user-groups/no_such_code/members", **app_headers
+        )
+        data = json.loads(resp.content)
+        assert resp.status_code == 404
+        assert data["code"] == -10602
+
+
 class TestGatewayPermissionCheck:
     """TC-GW-021~024: 权限检查接口 (POST /api/v1/open/permissions/check)"""
 

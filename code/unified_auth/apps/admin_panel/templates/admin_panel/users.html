@@ -26,7 +26,7 @@
   <!-- ============ 用户 ============ -->
   <el-tab-pane label="用户" name="users" lazy>
     <wd-panel shadow="never" class="page-card">
-      <wd-search-panel head-refresh-datagrid="true" :default-expand="true" label-width="70px">
+      <wd-search-panel head-refresh-datagrid="users" :default-expand="true" label-width="70px">
         <template #default="{ model }">
           <wd-search-item label="关键词" prop="search">
             <el-input v-model="model.search" placeholder="用户名 / 手机号 / 邮箱" clearable style="width: 200px" ></el-input>
@@ -49,7 +49,7 @@
 
     <wd-panel shadow="never" class="page-card grid-panel">
       <wd-data-grid ref="gridRef" api="/api/v1/admin/users" api-method="get" :active="activeTab === 'users'" with-selection v-model="selected"
-        row-key="id" :tools="{ refresh: true }" height="fix">
+        row-key="id" :tools="{ refresh: true }" height="fix" filter="users">
         <template #toolbar="{ selection }">
           <el-button type="primary" @click="openCreate"><el-icon><Plus></Plus></el-icon>新增</el-button>
           <el-button @click="loginTestVisible = true">登录测试</el-button>
@@ -871,7 +871,7 @@ AdminUI.start('/admin-panel/users/', {
           status: self.groupForm.status
         };
         var req = self.groupFormMode === 'edit'
-          ? WorkDesktop.request.patch('/api/v1/admin/user-groups/' + self.groupEditId, payload)
+          ? WorkDesktop.request.request({ url: '/api/v1/admin/user-groups/' + self.groupEditId, method: 'patch', data: payload })
           : WorkDesktop.request.post('/api/v1/admin/user-groups', payload);
         req.then(function (res) {
           if (res && res.success) {

@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-11-27 10:00:00
-> **当前版本**: V_1.8
+> **最后修改时间**: 2026-12-10 12:40:00
+> **当前版本**: V_1.9
 > **适用对象**: 对接本服务的 AI Agent、Web 管理后台前端开发者、企业管理员
 > **核心目标**: 提供 `/api/v1/admin/*` 全部企业管理后台接口的完整清单与认证要求
-> **文档简略描述**: 在 V_1.6 基础上做租户隔离加固：应用角色绑定的 `role_ids` 必须属于当前租户（跨租户返回 400），管理端对非用户 Token 返回 401
+> **文档简略描述**: V_1.9 与实现对齐：补齐用户组管理、标签管理、批量操作、应用准入组绑定与准入诊断、角色复制、租户短信配置、登录测试等端点；明确管理端统一走 `is_staff` 管理员校验，不走开放 API 的权限项体系
 
 ---
 
@@ -22,7 +22,8 @@
 ## 1. 认证要求
 
 - Header: `Authorization: Bearer <access_token>`
-- 用户必须满足 `is_staff = True`
+- 用户必须满足 `is_staff = True` 或 `is_superuser = True`（由 `AdminAuthenticationMiddleware` 统一校验）
+- **权限模型**：管理端接口一律按管理员身份校验，**不走**开放 API 的「应用 → 角色 → 权限项」体系；§2.6 的 `/permissions` 仅用于查询可分配给应用的接口权限项，供开放 API 授权配置使用
 - 数据范围: 当前管理员所属租户内的数据
 - **超级管理员**：未模拟租户时无租户上下文，访问 `/api/v1/admin/*` 一律返回 403 `-10201`（提示先模拟租户），平台级操作请使用 `/api/v1/superadmin/*`；通过 `POST /api/v1/superadmin/impersonate/<tenant_id>` 取得模拟 Token 后方可访问租户接口
 
@@ -48,12 +49,27 @@
 | -------------- | ----------------------------- | -------------- |
 | GET/POST       | `/users`                      | 用户列表 / 创建       |
 | GET/PUT/DELETE | `/users/<id>`                 | 用户详情 / 编辑 / 删除  |
-| PATCH          | `/users/<id>/status`           | 用户状态切换         |
+| PATCH/POST     | `/users/<id>/status`           | 用户状态切换         |
 | POST           | `/users/<id>/reset-password`   | 重置密码（见下方说明）    |
 | GET/PUT        | `/users/<id>/roles`           | 用户角色管理         |
 | GET/PUT        | `/users/<id>/profile`          | 用户资料管理         |
-| GET/POST       | `/users/import`               | 用户导入           |
-| GET            | `/users/export`               | 用户导出           |
+| GET/PUT        | `/users/<id>/tags`            | 用户标签查看（GET）/ 全量替换（PUT） |
+| POST           | `/users/<id>/tags/bind`        | 追加绑定标签         |
+| DELETE         | `/users/<id>/tags/unbind`      | 解绑标签           |
+| POST           | `/users/batch-status`          | 批量启用 / 禁用       |
+| POST           | `/users/batch-user-type`       | 批量修改用户类型       |
+| POST           | `/users/batch-delete`          | 批量删除用户         |
+| POST           | `/users/import`                | 用户导入（CSV）       |
+| GET            | `/users/export`               | 用户导出（CSV 附件）    |
+
+> **批量操作 ✅ V_1.9 补充**：三个批量端点均为 POST，`user_ids` 为必填非空数组。
+> - `batch-status`：`{ "user_ids": [1,2], "status": 1 }`（1 启用 / 0 禁用），响应 `updated_count`
+> - `batch-user-type`：`{ "user_ids": [1,2], "user_type": "internal" }`（`internal` / `external`），响应 `updated_count`
+> - `batch-delete`：`{ "user_ids": [1,2] }`，响应 `deleted_count`
+
+> **用户标签 ✅ V_1.9 补充**：`GET/PUT /users/<id>/tags` 中 PUT 为**全量替换**（`{ "tag_ids": [1,2] }`）；`/tags/bind` 追加绑定（POST，`{ "tag_ids": [...] }`）；`/tags/unbind` 解绑（DELETE，body `{ "tag_ids": [...] }`）。非本租户标签自动忽略。
+
+> **用户导入/导出 ✅ V_1.9 修正**：`/users/import` 仅支持 POST，body 为 `{ "csv_content": "<CSV 文本>" }`，表头为「用户名/用户类型/昵称/邮箱/手机号/部门」，可选「密码」列（默认 `12345678`）；逐行导入，返回 `{ "created": n, "errors": [{ "row": 行号, "message": "..." }] }`。`/users/export` 为 GET，直接返回 `text/csv` 附件（UTF-8 BOM），非 JSON。
 
 > **重置密码 ✅ V_1.1 更新**：`POST /users/<id>/reset-password` 不再接收 `new_password` 参数。服务端生成 12 位随机密码（含大写/小写/数字/符号），响应 `data` 为 `{ "password": "...", "must_change_password": true }`，随机密码**仅本次响应返回一次**；同时该用户被置为强制改密（下次登录后仅可访问个人信息与改密接口，其余请求 403/-10104，见 API_01_AUTH §4）。用户序列化（GET /users）新增 `must_change_password` 字段。
 
@@ -68,6 +84,13 @@
 | GET      | `/applications/<id>/secret`            | 只读查看当前密钥          |
 | GET      | `/applications/<id>/permissions`         | 查看当前应用拥有的权限       |
 | GET      | `/applications/<id>/api-stats`           | 应用 API 调用统计       |
+| GET/PUT  | `/applications/<id>/groups`              | 应用准入用户组绑定（见下方说明） |
+| GET      | `/applications/<id>/access-diagnosis`    | 准入诊断（`?user_id=`）  |
+
+> **准入用户组 ✅ V_1.9 新增**：`GET/PUT /applications/<id>/groups` 管理应用的可见用户组绑定。
+> - PUT 全量替换：`{ "group_ids": [1,2] }`，空数组即解绑全部；单个应用最多绑定 **20** 个组；存在非本租户组时整批拒绝 400
+> - 响应含 `group_ids`、`group_mode`、`open_app`：`open_app=true`（勾选了外部用户的应用）时用户组不生效；内部应用绑定组后 `group_mode=true`，用户需命中组才可准入
+> - `GET /applications/<id>/access-diagnosis?user_id=<id>` 返回指定用户能否访问该应用及原因、`group_mode`、`matched_group`、`user_group_ids`
 
 > 权限配置链路: `应用 → 角色（AppRoleBinding）→ 权限`。绑定入口在 `PUT /applications/<id>` 与 `PUT /applications/<id>/roles` 传入 `role_ids`。**角色必须属于当前租户**：存在跨租户或不存在角色时整批拒绝，返回 400 `-10602` 并列出非法 id。
 
@@ -92,10 +115,11 @@
 
 ### 2.4 角色管理
 
-| 方法      | 路径            | 功能       |
-| ------- | ------------- | -------- |
-| GET/POST | `/roles`      | 角色列表 / 创建 |
-| GET/PUT | `/roles/<id>` | 角色详情 / 编辑 |
+| 方法        | 路径              | 功能       |
+| --------- | --------------- | -------- |
+| GET/POST  | `/roles`        | 角色列表 / 创建（`name`、`code`、`permission_ids`） |
+| GET/PUT   | `/roles/<id>`   | 角色详情 / 编辑（`name`、`permission_ids`） |
+| POST      | `/roles/<id>/copy` | 复制角色：body `{ "name": "...", "code": "..." }`，权限集从源角色完整复制 |
 
 ### 2.5 部门管理
 
@@ -247,7 +271,8 @@
 
 | 方法   | 路径                     | 功能                     |
 | ---- | ---------------------- | ---------------------- |
-| POST | `/api/v1/admin/login`  | 管理后台登录（超级管理员或租户管理员） |
+| POST | `/api/v1/admin/login`  | 管理后台登录（超级管理员或租户管理员），**免 Token** |
+| POST | `/api/v1/admin/login-test` | 登录测试：管理员用指定账号密码验证同租户用户能否正常登录，成功返回该用户的 access/refresh Token 与标签（仅排障用） |
 
 请求体：
 
@@ -283,6 +308,43 @@
 
 > OAuth2 授权登录页（`/oauth/login`）**按应用所属租户限定**：发起授权时 `app_id` 已写入会话，登录仅在 `app.tenant_id` 范围内匹配用户名，因此同名用户不会产生歧义（无需租户选择）。同时三重拦截跨租户授权：登录页限定租户、`authorize`/`authorize_confirm` 校验已登录用户与应用同租户、`token_exchange` 校验授权码用户与应用同租户（不通过返回 403 `-10201`）。
 
+### 2.10 用户组管理（✅ V_1.9 新增）
+
+| 方法               | 路径                             | 功能                          |
+| ---------------- | ------------------------------ | --------------------------- |
+| GET/POST         | `/user-groups`                 | 组列表（`keyword`/`search`、`status`、`page`、`page_size`）/ 创建 |
+| GET/PATCH/DELETE | `/user-groups/<id>`            | 组详情 / 编辑 / 删除                |
+| GET/PUT          | `/user-groups/<id>/members`    | 成员列表（`keyword`、`page`、`page_size`）/ 全量替换成员 |
+
+- 创建入参：`name` 必填（同租户内唯一，重复返回 400）、`code`、`description`、`status`（默认 `true`）
+- 列表响应：`items`（含 `id`、`uuid`、`name`、`code`、`description`、`status`、`member_count`、`app_count`）、`total`、`page`、`page_size`；`page_size` 上限 100
+- `PATCH` 只改传入字段；未传任何可修改字段返回 400 `-10601`
+- `DELETE` 删除组时同时解除其成员与应用的绑定关系
+- `PUT members` 全量替换：`{ "user_ids": [1,2] }`，空数组即清空；存在非本租户用户时整批拒绝 400；响应 `{ "group_id", "member_count", "added", "removed" }`
+- 成员清单另有公开 API `GET /api/v1/open/user-groups/<id|code>/members`（应用级权限 `user_group:read_members`，无需管理员身份，支持组 ID 或组编码），详见 `API_02_OPEN.md` §3.20
+
+### 2.11 标签管理（✅ V_1.9 新增）
+
+| 方法     | 路径                   | 功能                          |
+| ------ | -------------------- | --------------------------- |
+| GET    | `/tags`              | 标签列表（仅 `status=true`，按 `sort_order`） |
+| POST   | `/tags/create`       | 创建标签：`name` 必填唯一，`color` 默认 `#1890ff`，`description` 可选 |
+| PUT    | `/tags/<id>`         | 编辑标签（`name`、`color`、`description`） |
+| DELETE | `/tags/<id>/delete`  | 删除标签                        |
+
+> 标签由租户维护（如「VIP」「测试」），通过 §2.2 的 `/users/<id>/tags` 系列接口绑定到用户。
+
+### 2.12 租户短信配置（✅ V_1.9 新增）
+
+| 方法      | 路径                        | 功能                     |
+| ------- | ------------------------- | ---------------------- |
+| GET/PUT | `/tenant-sms-config`      | 读取 / 保存当前租户短信通道配置      |
+| POST    | `/tenant-sms-config/test` | 发送测试短信（body `{ "phone": "..." }`） |
+
+- 字段：`sms_provider`（`""` 空 / `mock` / `aliyun`）、`sms_access_key_id`、`sms_access_key_secret`、`sms_sign_name`、`sms_template_code`
+- `GET` 返回的 `sms_access_key_secret` 脱敏为 `***`；`PUT` 传 `***` 表示不修改原密钥，传空值表示清空
+- 测试短信复用租户配置发送，失败返回 500 `-10303`，成功返回 `{ "phone", "message" }`
+
 ---
 
 ## 3. 文档版本与变更记录
@@ -298,3 +360,4 @@
 | V_1.6 | 2026-11-26 | OAuth2 登录改为按应用所属租户限定（同名不再歧义）；`authorize`、`authorize_confirm`、`token_exchange` 增加用户与应用同租户校验，拦截跨租户授权 |
 | V_1.7 | 2026-11-26 | 租户隔离加固：应用角色绑定的 `role_ids` 校验必须属于当前租户（跨租户返回 400）；管理端中间件对非用户 Token 返回 401 |
 | V_1.8 | 2026-11-27 | 超管未模拟租户时访问 `/api/v1/admin/*` 返回 403 `-10201`（原为空列表/写入 500）；前端超管访问租户页自动跳转平台概览 |
+| V_1.9 | 2026-12-10 | 与实现对齐：补齐用户组管理（§2.10）、标签管理（§2.11）、租户短信配置（§2.12）；补用户批量操作、用户标签绑定、导入/导出实际方法；补应用准入组绑定与准入诊断、角色复制、登录测试；明确管理端统一走 `is_staff`/`is_superuser` 校验、不走开放 API 权限项体系 |

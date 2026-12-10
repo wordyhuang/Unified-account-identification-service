@@ -5,6 +5,9 @@ from common.errors import ErrorCode
 
 
 class PermissionMiddleware(MiddlewareMixin):
+    # 这些资源路径段之后的下一段为资源标识（数字 ID 或字符串编码），模板化时统一归一为 :id
+    RESOURCE_SEGMENTS = {"user-groups"}
+
     def process_request(self, request):
         if not request.path.startswith("/api/v1/open/"):
             return None
@@ -36,8 +39,9 @@ class PermissionMiddleware(MiddlewareMixin):
     def _path_to_template(self, path):
         parts = path.strip("/").split("/")
         cleaned = []
-        for part in parts:
-            if part.isdigit():
+        for index, part in enumerate(parts):
+            parent = parts[index - 1] if index > 0 else ""
+            if part.isdigit() or parent in self.RESOURCE_SEGMENTS:
                 cleaned.append(":id")
             else:
                 cleaned.append(part)

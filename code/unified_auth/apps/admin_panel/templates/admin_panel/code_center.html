@@ -834,7 +834,7 @@ AdminUI.start('/admin-panel/code-center/', {
         }
       }
       var req = this.editId
-        ? WorkDesktop.request.patch(meta.api + '/' + this.editId, payload)
+        ? WorkDesktop.request.request({ url: meta.api + '/' + this.editId, method: 'patch', data: payload })
         : WorkDesktop.request.post(meta.api, payload);
       this.saving = true;
       req.then(function (res) {
@@ -853,7 +853,7 @@ AdminUI.start('/admin-panel/code-center/', {
       var self = this;
       var target = item.status === 1 ? 0 : 1;
       var text = target === 1 ? '启用' : '停用';
-      WorkDesktop.request.patch(TYPE_META[this.codeType].api + '/' + item.id, { status: target }).then(function (res) {
+      WorkDesktop.request.request({ url: TYPE_META[this.codeType].api + '/' + item.id, method: 'patch', data: { status: target } }).then(function (res) {
         if (res && res.success) {
           ElementPlus.ElMessage.success('已' + text);
           self.loadItems();

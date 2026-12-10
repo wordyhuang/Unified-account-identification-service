@@ -14,7 +14,7 @@
 <div class="page-flex">
 <wd-tips type="box" class="page-tips">租户管理用于维护平台接入的租户，支持新增、模拟登录与停用；模拟登录后将以租户管理员视角操作。</wd-tips>
 <wd-panel shadow="never" class="page-card">
-  <wd-search-panel head-refresh-datagrid="true" :default-expand="true" label-width="70px">
+  <wd-search-panel head-refresh-datagrid="tenants" :default-expand="true" label-width="70px">
     <template #default="{ model }">
       <wd-search-item label="关键词" prop="search">
         <el-input v-model="model.search" placeholder="租户名称 / Slug" clearable style="width: 200px" ></el-input>
@@ -29,7 +29,7 @@
 
 <wd-panel shadow="never" class="page-card grid-panel">
   <wd-data-grid ref="gridRef" api="/api/v1/superadmin/tenants" api-method="get" active
-    row-key="id" :tools="{ add: true, refresh: true }" height="fix"
+    row-key="id" :tools="{ add: true, refresh: true }" height="fix" filter="tenants"
     @add="openCreate">
     <el-table-column prop="name" label="租户名称" min-width="140" show-overflow-tooltip ></el-table-column>
     <el-table-column prop="slug" label="Slug" min-width="120" show-overflow-tooltip>
