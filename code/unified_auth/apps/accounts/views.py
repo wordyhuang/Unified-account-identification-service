@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.shortcuts import render
 from django.utils import timezone
 from django.db import transaction
 from django.db.models import Q
@@ -15,7 +16,10 @@ from .serializers import (
     LoginSerializer, SmsSendSerializer, SmsLoginSerializer, SmsVerifySerializer,
     SocialLoginSerializer, WechatLoginSerializer, RefreshSerializer, UserInfoSerializer,
     UpdateUserInfoSerializer, ChangePasswordSerializer, PwdResetSerializer,
-    UserProfileSerializer, UpdateUserProfileSerializer,
+    PasswordChangeSubmitSerializer, UserProfileSerializer, UpdateUserProfileSerializer,
+)
+from .password_change import (
+    create_password_change_entry, exchange_password_change_ticket, submit_password_change,
 )
 
 
@@ -690,6 +694,17 @@ def refresh(request):
     if not user_payload or user_payload.get("token_type") != "refresh":
         return Response(error(ErrorCode.TOKEN_INVALID), status=401)
 
+    # 临时身份 Token：保留全部 transient 声明重新签发，不落库
+    if user_payload.get("transient") is True:
+        transient_payload = {
+            k: v for k, v in user_payload.items()
+            if k not in ("exp", "iat", "token_type")
+        }
+        return Response(success({
+            "token": create_access_token(transient_payload),
+            "refresh_token": generate_refresh_token(transient_payload),
+        }))
+
     if user_payload.get("is_superadmin"):
         return Response(success({
             "token": create_access_token({
@@ -728,8 +743,41 @@ def logout(request):
     return Response(success())
 
 
+def _transient_profile_claims(request):
+    return (getattr(request, "transient_claims", None) or {}).get("profile") or {}
+
+
 @api_view(["GET", "PUT"])
 def userinfo(request):
+    if getattr(request, "is_transient", False):
+        claims = request.transient_claims or {}
+        profile = _transient_profile_claims(request)
+        data = {
+            "id": None,
+            "uuid": None,
+            "user_type": "external",
+            "username": None,
+            "email": profile.get("email") or None,
+            "phone": profile.get("mobile") or None,
+            "nickname": profile.get("nickname") or "企业微信用户",
+            "avatar": profile.get("avatar") or None,
+            "department": profile.get("department") or None,
+            "status": None,
+            "tenant_id": claims.get("tenant_id"),
+            "last_login_at": None,
+            "created_at": None,
+            "tags": [],
+            "company": None,
+            "persisted": False,
+            "transient": True,
+            "provider": claims.get("provider"),
+            "open_id": claims.get("open_id"),
+            "identity_type": claims.get("identity_type"),
+            "app_id": claims.get("app_id"),
+            "app_key": claims.get("app_key"),
+        }
+        return Response(success(data))
+
     if request.method == "GET":
         ser = UserInfoSerializer(request.user)
         return Response(success(ser.data))
@@ -787,8 +835,151 @@ def change_password(request):
     return Response(success())
 
 
+@api_view(["POST"])
+def password_change_entry(request):
+    """应用侧发起改密入口：签发一次性票据并按应用配置返回跳转地址。"""
+    app = getattr(request, "app", None)
+    if app is None:
+        return Response(error(ErrorCode.APP_KEY_INVALID), status=401)
+
+    token_app_id = getattr(request, "app_id", None)
+    if token_app_id and int(token_app_id) != app.id:
+        return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
+    if request.user.tenant_id != app.tenant_id:
+        return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
+
+    from apps.users.access import evaluate_app_access
+    allowed, _reason, _group_id = evaluate_app_access(request.user, app)
+    if not allowed:
+        return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
+
+    data, err = create_password_change_entry(
+        request, request.user, app, return_url=request.data.get("return_url")
+    )
+    if err:
+        code, message, status = err
+        return Response(error(code, message=message), status=status)
+
+    response = Response(success(data))
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@api_view(["POST"])
+def public_password_change_exchange(request):
+    """公开接口：一次性消费改密票据并签发短时改密会话凭证。"""
+    data, err = exchange_password_change_ticket(request.data.get("ticket"))
+    if err:
+        code, message, status = err
+        return Response(error(code, message=message), status=status)
+
+    response = Response(success(data))
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@api_view(["POST"])
+def public_password_change_submit(request):
+    """公开接口：凭短时改密会话提交新密码。"""
+    ser = PasswordChangeSubmitSerializer(data=request.data)
+    if not ser.is_valid():
+        return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
+
+    data, err = submit_password_change(
+        ser.validated_data["session_token"],
+        ser.validated_data["old_password"],
+        ser.validated_data["new_password"],
+    )
+    if err:
+        code, message, status = err
+        return Response(error(code, message=message), status=status)
+
+    try:
+        AuditLog.objects.create(
+            tenant_id=data["tenant_id"],
+            actor_id=data["user_id"],
+            actor_name=data["username"],
+            action="auth.password.change",
+            resource_type="user",
+            resource_id=data["user_id"],
+            detail={
+                "source": "admin_panel" if data["app_id"] is None else "password_change_page",
+                "app_id": data["app_id"],
+            },
+            ip_address=request.META.get("REMOTE_ADDR") or None,
+            user_agent=(request.META.get("HTTP_USER_AGENT") or "")[:512],
+        )
+    except Exception:
+        pass
+
+    response = Response(success())
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def password_change_page(request):
+    """平台自带密码修改页：仅做静态渲染，票据通过公开接口换取短时会话。"""
+    response = render(request, "accounts/password_change_page.html", {})
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 @api_view(["GET", "PUT"])
 def profile(request):
+    if getattr(request, "is_transient", False):
+        claims = request.transient_claims or {}
+        claims_profile = _transient_profile_claims(request)
+        data = {
+            "id": None,
+            "avatar": claims_profile.get("avatar") or None,
+            "real_name": None,
+            "gender": None,
+            "birthday": None,
+            "id_card": None,
+            "nationality": None,
+            "address": None,
+            "zip_code": None,
+            "emergency_contact": None,
+            "emergency_phone": None,
+            "job_title": None,
+            "company": None,
+            "employee_id": None,
+            "hire_date": None,
+            "work_email": None,
+            "work_phone": None,
+            "wechat": None,
+            "qq": None,
+            "weibo": None,
+            "bio": None,
+            "interests": None,
+            "tags": [],
+            "extra_data": {
+                "provider": claims.get("provider"),
+                "open_id": claims.get("open_id"),
+                "identity_type": claims.get("identity_type"),
+            },
+            "created_at": None,
+            "updated_at": None,
+            # 临时身份扩展字段
+            "persisted": False,
+            "transient": True,
+            "user_id": None,
+            "username": None,
+            "nickname": claims_profile.get("nickname") or "企业微信用户",
+            "phone": claims_profile.get("mobile") or None,
+            "email": claims_profile.get("email") or None,
+            "department": claims_profile.get("department") or None,
+            "provider": claims.get("provider"),
+            "open_id": claims.get("open_id"),
+            "identity_type": claims.get("identity_type"),
+            "tenant_id": claims.get("tenant_id"),
+            "app_id": claims.get("app_id"),
+            "app_key": claims.get("app_key"),
+        }
+        return Response(success(data))
+
     profile, created = UserProfile.objects.get_or_create(user=request.user)
 
     if request.method == "GET":

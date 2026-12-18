@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-10 12:00:00
-> **当前版本**: V_1.2
+> **最后修改时间**: 2026-12-17 10:00:00
+> **当前版本**: V_1.3
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V_1.2 按真实实现重写：修正登录/短信/微信/社交登录的入参与响应结构、路径与错误码，登出改为无状态说明，补齐 `me`、`me/password`、`me/profile` 字段清单
+> **文档简略描述**: V_1.3 新增 §2.14 改密入口接口（按应用配置路由到平台自带或应用自定义密码修改页，一次性票据）；强制改密白名单补充该入口路径
 
 ***
 
@@ -286,6 +286,30 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 
 ***
 
+### 2.14 获取改密入口 `POST /api/v1/auth/me/password/entry`
+
+- 需用户登录（Bearer 用户 Token）且携带应用级 `access_token` URL 参数
+- 用于业务应用为当前登录用户发起「修改密码」：服务端签发一次性改密票据，并按应用后台「密码修改页」配置返回跳转地址
+
+**出参** `data`:
+
+```json
+{
+  "mode": "builtin",
+  "url": "https://uais.example.com/password-change?ticket=...",
+  "expires_in": 300
+}
+```
+
+- `mode=builtin`：应用配置为平台自带（或自定义地址校验不通过自动回退），`url` 指向 `/password-change?ticket=...`
+- `mode=custom`：应用配置为「应用自定义」，`url` 为 `{password_change_page_url}?ticket=...&ts=...&sign=...`
+  - `sign = HMAC_SHA256(app_secret, "{ticket}.{ts}")` 取前 32 位十六进制，接入方页面应校验 5 分钟时效
+- 用户与应用须同租户且用户通过应用准入校验，否则返回 403（`-10101` / `-10103`）
+- 票据一次性且 5 分钟有效，不携带用户 Token，避免 Token 出现在 URL/日志中
+- 强制改密（`must_change_password=True`）状态下该路径在白名单内，可正常调用
+
+***
+
 ## 3. 通用错误码
 
 | code      | HTTP | 含义                          |
@@ -305,6 +329,7 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 | -10401    | 429  | 请求过于频繁                      |
 | -10501    | 401  | 缺少/无效应用 access_token        |
 | -10602    | 400  | 参数格式错误（含密码错误、手机号占用等 message） |
+| -10706    | 401  | 改密会话无效或已过期（需重新发起改密） |
 | -10801    | 400  | 微信应用未配置                     |
 | -10802    | 502  | 微信 API 调用失败                 |
 | -10901    | 500  | 服务内部错误                      |
@@ -319,6 +344,7 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 - 登录后除以下白名单路径外，全部请求被 `TokenAuthenticationMiddleware` 拦截返回 `403 / -10104`：
   - `GET/PUT /api/v1/auth/me`
   - `PATCH /api/v1/auth/me/password`
+  - `POST /api/v1/auth/me/password/entry`
   - `POST /api/v1/auth/logout`
   - `POST /api/v1/auth/token/refresh`
 - 通过 `PATCH /me/password` 改密成功后，标志自动清除，访问恢复
@@ -335,3 +361,4 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 | V_1.0 | 2026-10-17 | 首版从主路由拆出独立子文档                                                                               |
 | V_1.1 | 2026-11-25 | 新增应用 access_token URL 参数认证说明、登录响应 must_change_password 标志、§4 强制改密策略与 -10104 错误码、改密清除标志说明 |
 | V_1.2 | 2026-12-10 | 按真实实现重写：登录响应改为 `token` 结构且支持手机号登录；短信接口移除 `scene` 参数（verify 返回 `verified`）；社交/微信登录入参修正；登出说明改为无状态且无黑名单；`me` / `me/password` / `me/profile` 补齐字段；错误码表改为真实 `-10xxx` 编码 |
+| V_1.3 | 2026-12-17 | 新增 §2.14 改密入口 `POST /api/v1/auth/me/password/entry`，按应用配置路由到平台自带或应用自定义密码修改页；新增错误码 `-10706`；强制改密白名单加入该入口 |

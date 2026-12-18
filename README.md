@@ -75,7 +75,7 @@ unified_auth/
 > 2. 在主路由文档的"任务类型索引"中，根据你要做的事（需求理解 / 核心模块 / 微信集成 / 开放API回调 / 超管后台 / 测试）跳到对应的设计文档：
 >    - 需求评审、业务边界不清 → `document/统一账号识别服务-需求规格说明书_v1.0.md`
 >    - 搭项目骨架、模块划分、表结构、认证中间件 → `document/统一账号识别服务-实现计划_v1.0.md`
->    - 企业微信扫码登录 / 手机号获取 → `document/企业微信登录集成设计文档_v1.1.md`
+>    - 企业微信扫码登录 / 手机号获取 → `document/企业微信登录集成设计文档_v1.3.md`
 >    - 开放 API 回调 / Webhook → `document/回调模块实施计划（独立模块）_v1.0.md`
 >    - 超级管理员后台 → `document/超级管理员后台与全模块完整设计文档_v1.7.md`
 >    - 写测试 / 压测 → `document/统一账号识别服务-系统测试计划_v1.0.md`
@@ -215,12 +215,12 @@ python scripts/package.py
 
 | 内容 | 来源 | 打包位置 |
 |---|---|---|
-| 工程代码 | `code/unified_auth/`（含 `*.py/*.md/*.html/*.js/*.sql/.env.example` 等） | `code/dist/` 按原目录结构 |
-| 路由文档 | `document/apis/` 下 5 份 API 清单（无版本号、始终最新版）+ `DEVELOPMENT_ROUTING_GUIDE_v1.0.md` + `管理员后台操作手册` | `code/dist/document/` |
-| 主入口 README | 工作区根目录 `README.md` | `code/dist/README.md` |
-| 部署说明 | 脚本自动生成 | `code/dist/UPDATE_NOTES.txt` |
+| 工程代码 | `code/unified_auth/`（含 `*.py/*.md/*.html/*.js/*.sql/.env.example` 等） | `dist/` 按原目录结构 |
+| 一键安装脚本 | `code/unified_auth/install.sh`（按 `*.sh` 规则自动打包） | `dist/install.sh` |
+| 路由文档 | `document/管理员后台操作手册_v1.1.md` + `document/apis/` 下 5 份 API 清单（无版本号、始终最新版） | `dist/document/` |
+| 部署说明 | 脚本自动生成 | `dist/UPDATE_NOTES.txt` |
 
-**自动排除**：`tests/`、`__pycache__`、`.git`、`node_modules`、`.env`、`db_init.sql`、接口调试临时文件等；其余设计文档（需求规格、实现计划、企业微信设计等）仅保留在本地 `document/`，不进入部署包。
+**自动排除**：`tests/`、`__pycache__`、`.git`、`node_modules`、`.env`、`db_init.sql`、接口调试临时文件等；其余设计文档（需求规格、实现计划、企业微信设计等）仅保留在本地 `document/`，不进入部署包。工作区根目录 `README.md` 也不进入部署包（部署包内已有 `SETUP.md`、`用户使用手册.md` 与 `document/apis/`）。
 
 **迁移检测**：脚本自动扫描 `apps/*/migrations/` 下的迁移文件并写入 UPDATE_NOTES.txt，提醒部署时执行 `python manage.py migrate`。
 
@@ -228,7 +228,7 @@ python scripts/package.py
 
 | 产物 | 路径 | 说明 |
 |---|---|---|
-| 部署目录 | `code/dist/` | 可直接上传到服务器替换旧版本 |
+| 部署目录 | `dist/`（工作区根目录下） | 可直接上传到服务器替换旧版本 |
 | 发布压缩包 | `output/unified_auth_<YYYY-MM-DD>.zip` | 每次打包覆盖当日同名包 |
 | 打包日志 | `log/package/<YYYY-MM-DD>.log` | 记录拷贝明细与跳过的文档 |
 
@@ -236,13 +236,15 @@ python scripts/package.py
 
 1. 备份现有数据库与 `.env` 配置
 2. 停止服务
-3. 用 `code/dist/` 内容替换服务器代码目录（`.env` 不在包内，不会被覆盖）
+3. 用 `dist/` 内容替换服务器代码目录（`.env` 不在包内，不会被覆盖）
 4. 如有迁移文件：`python manage.py migrate`
 5. 启动服务
 
+> 第 4~5 步可直接执行 `bash install.sh` 完成（迁移、静态文件、重启一步到位，脚本幂等，可重复执行，详见 [SETUP.md](code/unified_auth/SETUP.md)）。
+
 ### 3.5 部署后 AI 对接
 
-`code/dist/` 内已包含 README 与 `document/apis/` 全部 API 清单，AI Agent 在服务器上可直接按 README 第六章「API 清单路由」找到权威接口定义。
+`dist/` 内已包含 `SETUP.md`、`用户使用手册.md`、`document/管理员后台操作手册_v1.1.md` 与 `document/apis/` 全部 API 清单，AI Agent 在服务器上可直接按 URL 前缀查阅对应 API 清单。工作区根目录的 `README.md` 不随包分发。
 
 ***
 
@@ -283,6 +285,8 @@ docker-compose logs -f
 5. 通过 `entrypoint.sh` 执行：迁移 → 初始化数据 → 收集静态文件 → 启动 Gunicorn
 
 ### 4.2 手动部署（Linux）
+
+> 项目已提供一键安装脚本 `install.sh`，执行 `bash install.sh` 即可一次完成依赖安装、`.env` 生成、数据库迁移、初始化、静态文件收集与服务启动，详见 [SETUP.md](code/unified_auth/SETUP.md)。以下为分步手工流程，便于排查问题。
 
 ```bash
 # 1. 安装系统依赖
@@ -457,6 +461,8 @@ ADMIN_INIT_PASSWORD=<设置强密码>
 ```
 
 #### 3.5.7 初始化项目
+
+> 也可直接执行一键脚本完成 3.5.5~3.5.7 的全部操作：`cd /www/wwwroot/your-domain.com/unified_auth && bash install.sh`
 
 ```bash
 cd /www/wwwroot/your-domain.com/unified_auth

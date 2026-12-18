@@ -26,10 +26,10 @@ def allowed_origins():
 
     origins = set()
     for app in Application.objects.filter(status=True).only(
-        "cors_origins", "registration_page_url", "registration_success_url"
+        "cors_origins", "registration_page_url", "registration_success_url", "password_change_page_url"
     ):
         urls = list(app.cors_origins or [])
-        urls.extend([app.registration_page_url, app.registration_success_url])
+        urls.extend([app.registration_page_url, app.registration_success_url, app.password_change_page_url])
         for raw in urls:
             origin = _origin(raw)
             if origin:

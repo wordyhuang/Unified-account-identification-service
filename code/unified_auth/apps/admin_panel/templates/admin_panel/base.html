@@ -12,6 +12,9 @@
     html, body { height: 100%; margin: 0; padding: 0; }
     #app { height: 100vh; }
     [v-cloak] { display: none; }
+    .header-user { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; padding: 0 4px; color: var(--el-text-color-primary); }
+    .header-user-avatar { background: #2563eb; color: #fff; font-size: 13px; }
+    .header-user-name { font-size: 14px; }
     .impersonate-tip { padding: 4px 12px; }
     .impersonate-tip .el-button { margin-left: 12px; }
     .page-tips { margin-bottom: 12px; }
@@ -61,7 +64,7 @@
       router-mode="html"
       content-mode="page"
       :user-name="currentUser.nickname || currentUser.username"
-      :toolbar-config="{ refresh: 'none', settings: 'none' }"
+      :toolbar-config="{ refresh: 'none', settings: 'none', user: 'none' }"
       copyright="统一账号识别服务 · 管理后台"
       @menu-select="onMenuSelect"
       @logout="onLogout">
@@ -75,6 +78,20 @@
           <el-button size="small" type="warning" plain @click="onExitImpersonate">退出模拟</el-button>
         </el-alert>
       </template>
+      <template #header-right>
+        <el-dropdown trigger="click" @command="onUserMenuCommand">
+          <span class="header-user">
+            <el-avatar :size="28" class="header-user-avatar">[[ (currentUser.nickname || currentUser.username || 'U').slice(0, 1) ]]</el-avatar>
+            <span class="header-user-name">[[ currentUser.nickname || currentUser.username ]]</span>
+          </span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-if="!currentUser.is_superadmin && !currentUser.impersonated" command="change-password">修改密码</el-dropdown-item>
+              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </template>
       {% block content %}{% endblock %}
     </wd-station>
     </el-config-provider>
@@ -83,7 +100,7 @@
   <script src="{% static 'admin_panel/vendor/element-plus/index.full.min.js' %}"></script>
   <script src="{% static 'admin_panel/vendor/element-plus/zh-cn.min.js' %}"></script>
   <script src="{% static 'admin_panel/vendor/icons/index.iife.min.js' %}"></script>
-  <script src="{% static 'admin_panel/js/common.js' %}"></script>
+  <script src="{% static 'admin_panel/js/common.js' %}?v=20261217"></script>
   <script src="{% static 'admin_panel/vendor/workdesktop-ai/index.umd.js' %}"></script>
   {% block script %}{% endblock %}
 </body>

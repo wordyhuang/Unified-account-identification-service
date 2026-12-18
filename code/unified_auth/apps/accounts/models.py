@@ -155,6 +155,7 @@ class SocialAccount(models.Model):
         ("wechat_web", "微信网页"),
         ("dingtalk", "钉钉"),
         ("feishu", "飞书"),
+        ("wechat_work", "企业微信"),
     )
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="social_accounts")
@@ -228,3 +229,20 @@ class UserProfile(models.Model):
 
     def __str__(self):
         return f"Profile of {self.user.username}"
+
+
+class WeChatWorkAuthState(models.Model):
+    """企业微信登录授权 state（一次性、带 TTL）"""
+    state = models.CharField(max_length=64, unique=True, verbose_name="内部state")
+    app_key = models.CharField(max_length=128, db_index=True, verbose_name="应用AppKey")
+    redirect_uri = models.CharField(max_length=512, verbose_name="应用回调地址")
+    scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
+    mode = models.CharField(max_length=16, default="oauth", verbose_name="授权入口 oauth/qr")
+    client_state = models.CharField(max_length=256, null=True, blank=True, verbose_name="应用自定义state")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")
+    used_at = models.DateTimeField(null=True, blank=True, verbose_name="消费时间")
+
+    class Meta:
+        db_table = "accounts_wechat_work_auth_state"
+        indexes = [models.Index(fields=["expires_at", "used_at"])]

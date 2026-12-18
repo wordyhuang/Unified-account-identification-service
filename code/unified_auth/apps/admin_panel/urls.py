@@ -19,6 +19,7 @@ urlpatterns = [
     path("users/<int:user_id>/profile", views.user_profile_view, name="admin-user-profile"),
     path("users/<int:user_id>/tags", views.user_tags_set_view, name="admin-user-tags-set"),
     path("login", views.admin_login_view, name="admin-login"),
+    path("me/password/entry", views.admin_password_change_entry, name="admin-password-change-entry"),
     path("login-test", views.user_login_test_view, name="admin-login-test"),
     path("users/batch-status", views.user_batch_status_view, name="admin-user-batch-status"),
     path("users/batch-user-type", views.user_batch_user_type_view, name="admin-user-batch-user-type"),

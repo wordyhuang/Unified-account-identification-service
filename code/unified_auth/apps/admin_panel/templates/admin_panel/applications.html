@@ -16,6 +16,14 @@
   .form-hint { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
   .form-hint.warning { color: var(--el-color-warning); }
   .app-key { font-family: monospace; }
+  .integration-guide { padding-left: 100px; font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; }
+  .integration-guide.guide-dialog { padding-left: 0; font-size: 13px; }
+  .wechat-guide-tabs .el-tabs__header { margin-bottom: 12px; }
+  .tab-help-btn { margin-left: 4px; vertical-align: middle; }
+  .integration-guide .guide-title { margin: 8px 0 2px; color: var(--el-text-color-primary); font-weight: 600; }
+  .integration-guide .guide-text { margin: 0 0 6px; }
+  .integration-guide .guide-code { margin: 0 0 8px; padding: 8px 10px; background: var(--el-fill-color-light); border-radius: 4px; font-family: monospace; white-space: pre-wrap; word-break: break-all; }
+  .integration-guide code { font-family: monospace; color: var(--el-color-primary); }
 </style>
 {% endblock %}
 
@@ -102,13 +110,13 @@
 </div>
 
 <!-- 新增 / 编辑应用 -->
-<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增应用' : '编辑应用'" size="720px" destroy-on-close>
+<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增应用' : '编辑应用'" size="960px" destroy-on-close>
   <wd-data-form v-if="drawerVisible" size="default" :mode="formMode"
     :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
     :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
     :submit-method="formMode === 'edit' ? 'put' : 'post'"
-    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url'"
-    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '' }"
+    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,unpersisted_user_policy' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
+    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create' }"
     :active="true" :rules="formRules" head-refresh-datagrid
     @submit-success="onFormSuccess" @close="drawerVisible = false">
     <template #default="{ model }">
@@ -147,6 +155,15 @@
               <el-checkbox value="external">外部用户</el-checkbox>
             </el-checkbox-group>
           </el-form-item>
+          <el-form-item label="未落库用户处理方式" prop="unpersisted_user_policy">
+            <el-radio-group v-model="model.unpersisted_user_policy">
+              <el-radio value="auto_create">自动创建本地用户</el-radio>
+              <el-radio value="pass_without_persist">登录放行不落库</el-radio>
+            </el-radio-group>
+            <div class="form-hint">
+              企业微信登录未匹配到本地用户时的处理方式；选择「登录放行不落库」前须先勾选「外部用户」。
+            </div>
+          </el-form-item>
           <el-form-item v-if="formMode === 'edit'" label="访问用户组" prop="group_ids">
             <div style="width: 100%">
               <el-select v-model="model.group_ids" multiple filterable clearable
@@ -168,7 +185,11 @@
           </el-form-item>
         </el-tab-pane>
 
-        <el-tab-pane label="注册页接入" name="register">
+        <el-tab-pane name="register">
+          <template #label>
+            <span>注册页接入</span>
+            <el-button link type="primary" size="small" class="tab-help-btn" @click.stop="openGuide('register')">说明</el-button>
+          </template>
           <el-form-item label="注册页地址" prop="registration_page_url">
             <el-input v-model="model.registration_page_url" placeholder="https://example.com/register" clearable ></el-input>
           </el-form-item>
@@ -181,9 +202,34 @@
           <div style="padding-left: 100px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5">
             三个地址均为选填，域名必须已在「基础配置」的跨域/页面对接域白名单中；留空表示不启用对应能力。绑定本应用的邀请码将跳转到注册页地址。
           </div>
+
         </el-tab-pane>
 
-        <el-tab-pane v-if="formMode === 'edit'" label="微信配置" name="advanced">
+        <el-tab-pane name="password-change">
+          <template #label>
+            <span>密码修改页</span>
+            <el-button link type="primary" size="small" class="tab-help-btn" @click.stop="openGuide('password')">说明</el-button>
+          </template>
+          <el-form-item label="改密页面" prop="password_change_mode">
+            <el-radio-group v-model="model.password_change_mode">
+              <el-radio value="builtin">平台自带密码修改页</el-radio>
+              <el-radio value="custom">应用自定义页面</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="model.password_change_mode === 'custom'" label="自定义页地址" prop="password_change_page_url">
+            <el-input v-model="model.password_change_page_url" placeholder="https://app.example.com/password-change" clearable ></el-input>
+            <div style="width: 100%" class="form-hint">
+              域名必须已在「基础配置」的跨域/页面对接域白名单中且不能指向内网；运行期若校验不通过会自动回退到平台自带页。
+            </div>
+          </el-form-item>
+
+        </el-tab-pane>
+
+        <el-tab-pane v-if="formMode === 'edit'" name="advanced">
+          <template #label>
+            <span>微信配置</span>
+            <el-button link type="primary" size="small" class="tab-help-btn" @click.stop="openGuide('wechat')">说明</el-button>
+          </template>
           <el-divider content-position="left">微信公众号（选填）</el-divider>
           <el-form-item label="AppID" prop="wechat_mp_app_id">
             <el-input v-model="model.wechat_mp_app_id" clearable ></el-input>
@@ -198,11 +244,195 @@
           <el-form-item label="AppSecret" prop="wechat_web_app_secret">
             <el-input v-model="model.wechat_web_app_secret" placeholder="*** 表示保持不变，清空则不设置" clearable ></el-input>
           </el-form-item>
+          <el-divider content-position="left">企业微信（选填）</el-divider>
+          <el-form-item label="CorpID" prop="wechat_work_corpid">
+            <el-input v-model="model.wechat_work_corpid" placeholder="企业微信「我的企业 → 企业信息」中的企业 ID" clearable ></el-input>
+            <div class="form-hint">企业微信管理后台「我的企业 → 企业信息」中的企业 ID。</div>
+          </el-form-item>
+          <el-form-item label="AgentId" prop="wechat_work_agentid">
+            <el-input v-model="model.wechat_work_agentid" placeholder="自建应用的 AgentId" clearable ></el-input>
+            <div class="form-hint">企业微信管理后台「应用管理 → 自建应用」中的应用 AgentId。</div>
+          </el-form-item>
+          <el-form-item label="Secret" prop="wechat_work_secret">
+            <el-input v-model="model.wechat_work_secret" placeholder="*** 表示保持不变，清空则不设置" clearable ></el-input>
+            <div class="form-hint">自建应用的 Secret，仅保存在服务端；回显为 ***，提交 *** 或留空保持原值。</div>
+          </el-form-item>
+          <div class="form-hint warning" style="margin-top: 8px">
+            以上三项须全部填写后才能发起企业微信登录，否则授权接口返回 -10801「企业微信应用未配置，请联系管理员」。
+          </div>
         </el-tab-pane>
       </el-tabs>
     </template>
   </wd-data-form>
 </el-drawer>
+
+<!-- 接入说明 -->
+<el-dialog v-model="guideVisible" :title="guideTitle" width="720px" destroy-on-close>
+  <div v-if="guideType === 'register'" class="integration-guide guide-dialog">
+    <p class="guide-title">1. 发起注册（邀请链接）</p>
+    <p class="guide-text">
+      为绑定了本应用的邀请码生成分享链接：<code>/invite/{邀请码}</code> 或短链 <code>/s/{短链码}</code>。
+      用户访问时，若本页已配置有效的「注册页地址」，平台会 302 跳转到该地址并附带一次性参数
+      <code>code</code>、<code>ts</code>、<code>sign</code>；未配置或校验不通过则自动回退平台内置注册页。
+    </p>
+
+    <p class="guide-title">2. 平台内置页</p>
+    <p class="guide-text">
+      由 UAIS 直接渲染邀请信息、动态表单与注册提交，无需应用做额外对接。
+    </p>
+
+    <p class="guide-title">3. 应用自定义注册页</p>
+    <p class="guide-text">
+      跳转参数中 <code>sign = HMAC_SHA256(app_secret, "{code}.{ts}")</code> 取前 32 位，
+      应用后端须校验签名与 <code>ts</code> 时效（建议 5 分钟内）再展示页面。页面通过以下公开接口（无需登录）完成注册：
+    </p>
+    <p class="guide-code">
+      GET /api/v1/public/invite/{code}<br>
+      返回：brand（品牌名/欢迎语/主题色/Logo）、fields（有效注册字段与校验规则）、texts（文案）、app（应用名）<br><br>
+      POST /api/v1/public/invite/{code}/register<br>
+      请求：按 fields[].key 提交，如 { "username": "...", "password": "...", "real_name": "..." }<br>
+      返回：user_id、username、redirect_url（配置成功跳转地址时返回）
+    </p>
+    <p class="guide-text">
+      注册成功后浏览器跳转到「成功跳转地址」时附带 <code>user_id</code>、<code>username</code>、<code>ts</code>、<code>sign</code>，
+      其中 <code>sign = HMAC_SHA256(app_secret, "{user_id}.{username}.{ts}")</code> 取前 32 位，可用于确认跳转来源。
+      配置了 Webhook 时，平台会异步投递 <code>invite.registered</code> 事件。
+    </p>
+
+    <p class="guide-title">4. 安全与频控</p>
+    <p class="guide-text">
+      · 自建注册页跨域调用公开接口时，域名须加入「基础配置」的跨域/页面对接域白名单，禁止 http 降级或指向内网地址；<br>
+      · 邀请码本身是唯一凭证，<code>sign</code> 仅用于来源风控，请勿在 URL、日志中暴露应用密钥，也不要把密钥下发到前端；<br>
+      · 注册接口有防刷频控：单 IP 每分钟最多 3 次尝试，单邀请码每日最多 20 次成功注册，超出返回 429 / -10401；<br>
+      · 只提交 <code>fields</code> 中声明的字段，未配置字段或缺少必填项返回 400 / -10602；完整接口与错误码见
+      <code>document/apis/API_05_PUBLIC.md</code>。
+    </p>
+  </div>
+
+  <div v-else-if="guideType === 'password'" class="integration-guide guide-dialog">
+    <p class="guide-title">1. 发起改密（应用后端调用）</p>
+    <p class="guide-text">
+      用户点击「修改密码」时，应用后端携带应用 Token 与当前用户 Token 调用
+      <code>POST /api/v1/auth/me/password/entry?access_token={应用Token}</code>，
+      返回 <code>{ mode, url, expires_in }</code>。应用前端跳转到返回的 <code>url</code> 即可，
+      平台会根据本页配置自动路由到平台自带页或应用自定义页。
+    </p>
+
+    <p class="guide-title">2. 平台自带页</p>
+    <p class="guide-text">
+      UAIS 自动处理页面展示、原密码校验与新密码提交，无需应用做额外对接。
+    </p>
+
+    <p class="guide-title">3. 应用自定义页</p>
+    <p class="guide-text">
+      平台跳转时会在地址后追加 <code>ticket</code>、<code>ts</code>、<code>sign</code> 参数；
+      其中 <code>sign = HMAC_SHA256(app_secret, "{ticket}.{ts}")</code> 取前 32 位，
+      应用后端须先校验签名与 <code>ts</code> 时效（5 分钟内）再受理。页面随后调用以下公开接口（无需登录）：
+    </p>
+    <p class="guide-code">
+      POST /api/v1/public/password-change/exchange<br>
+      请求：{ "ticket": "跳转携带的一次性票据" }<br>
+      返回：session_token、expires_in、username、nickname、app_name、must_change_password<br><br>
+      POST /api/v1/public/password-change/submit<br>
+      请求：{ "session_token": "...", "old_password": "...", "new_password": "至少8位" }<br>
+      返回：code=0 表示修改成功
+    </p>
+
+    <p class="guide-title">4. 安全要求</p>
+    <p class="guide-text">
+      · 票据一次性有效（5 分钟），换取 session_token 后立即失效，请勿在日志中记录票据或会话凭证；<br>
+      · 自定义页收到 ticket 后建议立即通过 <code>history.replaceState</code> 清除地址栏参数，并设置
+      <code>Referrer-Policy: no-referrer</code>；<br>
+      · session_token 仅存服务端缓存 5 分钟，提交成功后销毁；原密码连续错误 5 次会话作废（返回 -10401）；<br>
+      · 自定义页地址须与应用跨域白名单同源，禁止 http 降级或指向内网地址；<br>
+      · 完整接口与错误码见 <code>document/apis/API_05_PUBLIC.md</code> 与
+      <code>document/接入手册_密码修改页_v1.0.md</code>。
+    </p>
+  </div>
+
+  <el-tabs v-else-if="guideType === 'wechat'" v-model="wechatGuideTab" class="wechat-guide-tabs">
+    <el-tab-pane label="微信公众号" name="mp">
+      <div class="integration-guide guide-dialog">
+        <p class="guide-title">1. 参数获取</p>
+        <p class="guide-text">
+          填写微信公众平台 / 小程序后台「开发 → 开发管理 → 开发设置」中的 AppID 与 AppSecret，须与应用实际使用的微信后台配置一致。
+        </p>
+
+        <p class="guide-title">2. 用途</p>
+        <p class="guide-text">
+          用于 <code>wechat_mp</code> 登录：应用携带微信返回的 <code>code</code> 调用
+          <code>POST /api/v1/auth/social/login</code>（<code>provider=wechat_mp</code>），
+          或调用 <code>POST /api/v1/auth/wechat/login</code> 通过微信手机号快速登录。
+        </p>
+
+        <p class="guide-title">3. Secret 说明</p>
+        <p class="guide-text">
+          AppSecret 仅保存在服务端并用于换取微信接口凭证；页面回显为 <code>***</code>，提交 <code>***</code> 或留空保持原值，清空则不设置。
+        </p>
+      </div>
+    </el-tab-pane>
+
+    <el-tab-pane label="微信开放平台" name="web">
+      <div class="integration-guide guide-dialog">
+        <p class="guide-title">1. 参数获取</p>
+        <p class="guide-text">
+          填写微信开放平台「网站应用」的 AppID 与 AppSecret，并确保应用的授权回调域与接入应用域名一致。
+        </p>
+
+        <p class="guide-title">2. 用途</p>
+        <p class="guide-text">
+          用于 <code>wechat_web</code> 网页登录：应用按微信开放平台网页授权流程获取 <code>code</code> 后，调用
+          <code>POST /api/v1/auth/social/login</code>（<code>provider=wechat_web</code>）完成登录。
+          同一开放平台账号下的 <code>union_id</code> 可用于多应用归一到同一用户。
+        </p>
+
+        <p class="guide-title">3. Secret 说明</p>
+        <p class="guide-text">
+          AppSecret 仅保存在服务端；页面回显为 <code>***</code>，提交 <code>***</code> 或留空保持原值，清空则不设置。
+        </p>
+      </div>
+    </el-tab-pane>
+
+    <el-tab-pane label="企业微信" name="work">
+      <div class="integration-guide guide-dialog">
+        <p class="guide-title">1. 企业微信后台配置</p>
+        <p class="guide-text">
+          在自建应用的「网页授权及 JS-SDK」中配置可信域名，并将网页授权回调域 / 扫码登录授权回调域指向当前统一认证服务域名。
+        </p>
+
+        <p class="guide-title">2. 统一认证服务回调地址</p>
+        <p class="guide-text">
+          默认回调地址为 <code>https://&lt;统一认证服务域名&gt;/api/v1/auth/wechat_work/callback</code>，
+          也可通过环境变量 <code>WECHAT_WORK_CALLBACK_URL</code> 覆盖；该地址须与企业微信后台配置的域名一致。
+        </p>
+
+        <p class="guide-title">3. 应用侧发起登录</p>
+        <p class="guide-code">GET /api/v1/auth/wechat_work/authorize?app_key={应用AppKey}&amp;redirect_uri={应用回调地址}&amp;mode=oauth|qr&amp;scope=snsapi_base|snsapi_privateinfo&amp;state={可选}</p>
+        <p class="guide-text">
+          先在本应用「基础配置 → 回调地址」中加入应用回调地址，接口要求 <code>redirect_uri</code> 与之精确匹配。
+          接口返回 <code>authorize_url</code> 后，前端跳转到该地址即可；<code>mode=oauth</code> 用于企业微信内网页授权，<code>mode=qr</code> 用于 PC 扫码登录，
+          <code>scope=snsapi_privateinfo</code> 可获取手机号、邮箱等用户详情。
+        </p>
+
+        <p class="guide-title">4. 登录结果回跳</p>
+        <p class="guide-text">
+          授权完成后服务会 302 跳回 <code>redirect_uri</code>：成功时附带 <code>access_token</code>、<code>refresh_token</code>、<code>persisted</code>，传入 <code>state</code> 时原样回传；
+          失败时附带 <code>error_code</code>、<code>error_message</code>，传入 <code>state</code> 时原样回传。
+          <code>persisted=true</code> 为已落库用户；<code>persisted=false</code> 为未落库的临时身份，仅可访问 <code>/api/v1/auth/me</code>、<code>/api/v1/auth/me/profile</code>、刷新 Token 与登出入口。
+        </p>
+
+        <p class="guide-title">5. 未落库用户处理</p>
+        <p class="guide-text">
+          本地用户未匹配时按「基础配置 → 未落库用户处理方式」处理：选择「自动创建本地用户」将创建本地用户；
+          选择「登录放行不落库」须先在「默认用户类型」中勾选「外部用户」，否则授权接口返回 -10602。
+        </p>
+      </div>
+    </el-tab-pane>
+  </el-tabs>
+  <template #footer>
+    <el-button size="default" @click="guideVisible = false">关闭</el-button>
+  </template>
+</el-dialog>
 
 <!-- 应用密钥 -->
 <el-dialog v-model="secretVisible" :title="'应用密钥 - ' + (secretApp ? secretApp.name : '')" width="520px" destroy-on-close>
@@ -315,6 +545,9 @@ AdminUI.start('/admin-panel/applications/', {
   data: function () {
     return {
       drawerVisible: false,
+      guideVisible: false,
+      guideType: '',
+      wechatGuideTab: 'mp',
       formMode: 'create',
       formAppId: null,
       formTab: 'basic',
@@ -365,6 +598,14 @@ AdminUI.start('/admin-panel/applications/', {
     };
   },
   computed: {
+    guideTitle: function () {
+      var titles = {
+        register: '注册页接入说明',
+        password: '密码修改页接入说明',
+        wechat: '微信配置接入说明'
+      };
+      return titles[this.guideType] || '接入说明';
+    },
     statsPoints: function () {
       if (!this.statsData || !this.statsData.daily_totals || !this.statsData.daily_totals.length) return '';
       var list = this.statsData.daily_totals;
@@ -394,6 +635,12 @@ AdminUI.start('/admin-panel/applications/', {
   },
   methods: {
     fmtTime: AdminUI.fmtTime,
+
+    /* ---------- 接入说明 ---------- */
+    openGuide: function (type) {
+      this.guideType = type;
+      this.guideVisible = true;
+    },
 
     /* ---------- 用户组 ---------- */
     loadGroups: function () {

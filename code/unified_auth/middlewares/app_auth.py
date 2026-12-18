@@ -49,6 +49,12 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
         if is_auth_path:
             if request.path == "/api/v1/auth/token/refresh" or request.path == "/api/v1/auth/token/refresh/":
                 return None
+            # 企业微信登录入口由浏览器直接跳转，不携带应用 access_token
+            if request.path.rstrip("/") in (
+                "/api/v1/auth/wechat_work/authorize",
+                "/api/v1/auth/wechat_work/callback",
+            ):
+                return None
             app, error_response = self._validate_url_access_token(request)
             if error_response:
                 return error_response

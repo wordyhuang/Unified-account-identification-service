@@ -65,6 +65,7 @@
         { title: '部门管理', path: '/admin-panel/departments/', icon: 'Notebook' },
         { title: '审计日志', path: '/admin-panel/audit/', icon: 'Document' },
         { title: '码管理', path: '/admin-panel/code-center/', icon: 'Ticket' },
+        { title: '注册审核', path: '/admin-panel/registration-reviews/', icon: 'Checked' },
         { title: '系统设置', path: '/admin-panel/system-settings/', icon: 'Setting' }
       ]
     },
@@ -261,6 +262,30 @@
               AdminAuth.logout();
             }).catch(function () {});
           },
+          onUserMenuCommand: function (command) {
+            if (command === 'change-password') {
+              this.onChangePassword();
+            } else if (command === 'logout') {
+              this.onLogout();
+            }
+          },
+          onChangePassword: function () {
+            var self = this;
+            if (self._pwdEntryLoading) return;
+            self._pwdEntryLoading = true;
+            WorkDesktop.request.post('/api/v1/admin/me/password/entry', {
+              return_url: location.pathname + location.search
+            }).then(function (res) {
+              self._pwdEntryLoading = false;
+              if (res && res.success && res.data && res.data.url) {
+                location.href = res.data.url;
+              } else if (res && !AdminAuth.isTokenError(res.code)) {
+                ElementPlus.ElMessage.error(res.message || '发起修改密码失败');
+              }
+            }).catch(function () {
+              self._pwdEntryLoading = false;
+            });
+          },
           onExitImpersonate: function () {
             ElementPlus.ElMessageBox.confirm('确定退出模拟模式，返回平台管理吗？', '退出模拟', {
               type: 'warning', confirmButtonText: '退出模拟', cancelButtonText: '取消'
@@ -289,6 +314,10 @@
       app.use(WorkDesktop.default || WorkDesktop.WorkDesktop);
       Object.keys(ElementPlusIconsVue).forEach(function (name) {
         app.component(name, ElementPlusIconsVue[name]);
+      });
+      // 页面自定义组件（如复用的注册审核列表面板）
+      Object.keys(pageOptions.components || {}).forEach(function (name) {
+        app.component(name, pageOptions.components[name]);
       });
       app.mount('#app');
       return app;

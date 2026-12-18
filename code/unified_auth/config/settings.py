@@ -101,11 +101,23 @@ if os.getenv('DB_ENGINE', 'mysql') == 'sqlite':
         'NAME': os.getenv('DB_NAME', ':memory:'),
     }
 
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+REDIS_URL = os.getenv('REDIS_URL', '')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+        }
     }
-}
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        }
+    }
+
+# 企业微信登录回调地址（企业微信后台可信域名/授权回调域需与此一致）
+WECHAT_WORK_CALLBACK_URL = os.getenv('WECHAT_WORK_CALLBACK_URL', '')
 
 REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': ['rest_framework.renderers.JSONRenderer'],

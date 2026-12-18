@@ -106,30 +106,95 @@ def verify_token(request):
     if not ser.is_valid():
         return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
 
+    invalid_result = {
+        "valid": False,
+        "user_id": None,
+        "tenant_id": None,
+        "user_type": None,
+        "persisted": None,
+        "transient": None,
+    }
+
     payload = decode_access_token(ser.validated_data["token"])
     if payload is None:
-        return Response(success({
-            "valid": False,
-            "user_id": None,
-            "tenant_id": None,
-            "user_type": None,
-        }))
+        return Response(success(invalid_result))
+
+    # 临时身份 Token 校验（未落库用户）
+    if payload.get("transient") is True:
+        result = _verify_transient_payload(payload, request)
+        if not result:
+            return Response(success(invalid_result))
+        return Response(success(result))
 
     # 仅认可本租户的用户 Token：非用户 Token 或跨租户一律视为无效
     if not payload.get("user_id") or payload.get("tenant_id") != request.tenant_id:
-        return Response(success({
-            "valid": False,
-            "user_id": None,
-            "tenant_id": None,
-            "user_type": None,
-        }))
+        return Response(success(invalid_result))
 
     return Response(success({
         "valid": True,
         "user_id": payload["user_id"],
         "tenant_id": payload["tenant_id"],
         "user_type": payload.get("user_type"),
+        "persisted": True,
+        "transient": False,
     }))
+
+
+def _verify_transient_payload(payload, request):
+    from apps.accounts.models import Tenant
+
+    required = ("tenant_id", "app_id", "provider", "open_id")
+    if any(payload.get(k) in (None, "") for k in required):
+        return None
+    app = getattr(request, "app", None)
+    if app is None:
+        return None
+    if payload["tenant_id"] != request.tenant_id or payload["app_id"] != app.id:
+        return None
+    if not app.status or app.tenant_id != payload["tenant_id"]:
+        return None
+    if not Tenant.objects.filter(id=payload["tenant_id"], status=True).exists():
+        return None
+    if app.unpersisted_user_policy != "pass_without_persist" or \
+            "external" not in (app.default_access_user_types or []):
+        return None
+
+    profile = payload.get("profile") or {}
+    return {
+        "valid": True,
+        "user_id": None,
+        "tenant_id": payload["tenant_id"],
+        "user_type": "external",
+        "persisted": False,
+        "transient": True,
+        "provider": payload["provider"],
+        "open_id": payload["open_id"],
+        "identity_type": payload.get("identity_type"),
+        "nickname": profile.get("nickname") or "企业微信用户",
+        "avatar": profile.get("avatar") or None,
+    }
+
+
+def _check_transient_access(payload, request):
+    """校验临时身份在开放API中的租户/应用/策略约束，通过返回 None，否则返回错误响应"""
+    from apps.accounts.models import Tenant
+
+    required = ("tenant_id", "app_id", "provider", "open_id")
+    if any(payload.get(k) in (None, "") for k in required):
+        return Response(error(ErrorCode.TOKEN_INVALID), status=401)
+
+    app = getattr(request, "app", None)
+    if app is None or payload.get("tenant_id") != request.tenant_id or \
+            payload.get("app_id") != app.id or app.tenant_id != payload.get("tenant_id"):
+        return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
+    if not app.status:
+        return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
+    if not Tenant.objects.filter(id=payload["tenant_id"], status=True).exists():
+        return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
+    if app.unpersisted_user_policy != "pass_without_persist" or \
+            "external" not in (app.default_access_user_types or []):
+        return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
+    return None
 
 
 @api_view(["GET", "POST"])
@@ -485,6 +550,55 @@ def user_profile_by_token(request):
     payload = decode_access_token(ser.validated_data["access_token"])
     if payload is None:
         return Response(error(ErrorCode.TOKEN_INVALID), status=401)
+
+    # 临时身份：PUT 明确拒绝；GET 走只读分支（不落库、不查询 DB 用户）
+    if payload.get("transient") is True:
+        if request.method == "PUT":
+            return Response(error(ErrorCode.TRANSIENT_USER_UNSUPPORTED), status=403)
+        access_error = _check_transient_access(payload, request)
+        if access_error:
+            return access_error
+        claims_profile = payload.get("profile") or {}
+        profile_data = {
+            "user_id": None,
+            "username": None,
+            "nickname": claims_profile.get("nickname") or "企业微信用户",
+            "avatar": claims_profile.get("avatar") or None,
+            "real_name": None,
+            "gender": None,
+            "birthday": None,
+            "id_card": None,
+            "nationality": None,
+            "address": None,
+            "zip_code": None,
+            "emergency_contact": None,
+            "emergency_phone": None,
+            "job_title": None,
+            "company": None,
+            "employee_id": None,
+            "hire_date": None,
+            "work_email": None,
+            "work_phone": None,
+            "wechat": None,
+            "qq": None,
+            "weibo": None,
+            "bio": None,
+            "interests": None,
+            "tags": [],
+            "extra_data": {
+                "provider": payload.get("provider"),
+                "open_id": payload.get("open_id"),
+                "identity_type": payload.get("identity_type"),
+            },
+            "persisted": False,
+            "transient": True,
+            "provider": payload.get("provider"),
+            "open_id": payload.get("open_id"),
+            "identity_type": payload.get("identity_type"),
+            "tenant_id": payload.get("tenant_id"),
+            "app_id": payload.get("app_id"),
+        }
+        return Response(success(profile_data))
 
     user_id = payload.get("user_id")
     if not user_id:

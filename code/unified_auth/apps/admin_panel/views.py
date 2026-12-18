@@ -103,6 +103,18 @@ def _check_registration_urls(cors_origins, payload):
     return None
 
 
+def _check_password_change_page(mode, url, cors_origins):
+    """校验密码修改页配置：自定义模式必填地址，地址须与跨域域白名单同源且非内网。"""
+    from apps.invites.services import url_allowed_for_origins
+
+    url = url or ""
+    if mode == "custom" and not url:
+        return "选择应用自定义密码修改页时必须填写密码修改页地址"
+    if url and not url_allowed_for_origins(cors_origins, url):
+        return "密码修改页地址必须与跨域/页面对接域白名单同源，且不能指向内网地址"
+    return None
+
+
 def _app_serialize(a):
     from apps.rbac.models import AppRoleBinding
     bindings = AppRoleBinding.objects.filter(app=a).select_related("role")
@@ -118,6 +130,8 @@ def _app_serialize(a):
         "registration_page_url": a.registration_page_url or "",
         "registration_success_url": a.registration_success_url or "",
         "webhook_url": a.webhook_url or "",
+        "password_change_mode": a.password_change_mode or "builtin",
+        "password_change_page_url": a.password_change_page_url or "",
         "default_access_user_types": a.default_access_user_types or [],
         "role_ids": role_ids,
         "roles": roles,
@@ -131,6 +145,10 @@ def _app_serialize(a):
         "wechat_mp_app_secret": "***" if a.wechat_mp_app_secret else "",
         "wechat_web_app_id": a.wechat_web_app_id or "",
         "wechat_web_app_secret": "***" if a.wechat_web_app_secret else "",
+        "wechat_work_corpid": a.wechat_work_corpid or "",
+        "wechat_work_agentid": a.wechat_work_agentid or "",
+        "wechat_work_secret": "***" if a.wechat_work_secret else "",
+        "unpersisted_user_policy": a.unpersisted_user_policy or "auto_create",
         "status": a.status,
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "updated_at": a.updated_at.isoformat() if a.updated_at else None,
@@ -678,6 +696,13 @@ def apps_view(request):
     url_err = _check_registration_urls(data.get("cors_origins"), data)
     if url_err:
         return Response(error(ErrorCode.PARAM_INVALID, message=url_err), status=400)
+    pwd_err = _check_password_change_page(
+        data.get("password_change_mode") or "builtin",
+        data.get("password_change_page_url"),
+        data.get("cors_origins"),
+    )
+    if pwd_err:
+        return Response(error(ErrorCode.PARAM_INVALID, message=pwd_err), status=400)
 
     app = Application.objects.create(
         tenant_id=request.tenant_id,
@@ -690,6 +715,8 @@ def apps_view(request):
         registration_page_url=data.get("registration_page_url") or "",
         registration_success_url=data.get("registration_success_url") or "",
         webhook_url=data.get("webhook_url") or "",
+        password_change_mode=data.get("password_change_mode") or "builtin",
+        password_change_page_url=data.get("password_change_page_url") or "",
     )
     result = _app_serialize(app)
     result["app_secret"] = app_secret
@@ -728,12 +755,28 @@ def app_detail_view(request, app_id):
     url_err = _check_registration_urls(merged_cors_origins, data)
     if url_err:
         return Response(error(ErrorCode.PARAM_INVALID, message=url_err), status=400)
+    merged_pwd_mode = data.get("password_change_mode", app.password_change_mode)
+    merged_pwd_url = data["password_change_page_url"] if "password_change_page_url" in data else app.password_change_page_url
+    pwd_err = _check_password_change_page(merged_pwd_mode, merged_pwd_url, merged_cors_origins)
+    if pwd_err:
+        return Response(error(ErrorCode.PARAM_INVALID, message=pwd_err), status=400)
+
+    # 未落库用户策略与默认用户类型合并校验
+    merged_policy = data["unpersisted_user_policy"] if data.get("unpersisted_user_policy") is not None \
+        else app.unpersisted_user_policy
+    merged_access_types = data["default_access_user_types"] if data.get("default_access_user_types") is not None \
+        else (app.default_access_user_types or [])
+    if merged_policy == "pass_without_persist" and "external" not in (merged_access_types or []):
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="开启登录放行不落库前请先开放外部用户"),
+            status=400,
+        )
 
     update_fields = []
     for field, value in data.items():
         if value is None:
             continue
-        if field in ("wechat_mp_app_secret", "wechat_web_app_secret") and value in ("", "***"):
+        if field in ("wechat_mp_app_secret", "wechat_web_app_secret", "wechat_work_secret") and value in ("", "***"):
             continue
         setattr(app, field, value)
         update_fields.append(field)
@@ -755,6 +798,10 @@ def app_detail_view(request, app_id):
         for rid in role_ids:
             AppRoleBinding.objects.create(app=app, role_id=rid)
 
+    audit_detail = dict(ser.validated_data)
+    for secret_field in ("wechat_mp_app_secret", "wechat_web_app_secret", "wechat_work_secret"):
+        if secret_field in audit_detail:
+            audit_detail[secret_field] = "***"
     AuditLog.objects.create(
         tenant_id=request.tenant_id,
         actor_id=request.user_id,
@@ -762,7 +809,7 @@ def app_detail_view(request, app_id):
         action="admin.app.update",
         resource_type="application",
         resource_id=app_id,
-        detail=ser.validated_data,
+        detail=audit_detail,
     )
     return Response(success(_app_serialize(app)))
 
@@ -2626,6 +2673,25 @@ def role_copy_view(request, role_id):
     )
 
     return Response(success(_role_serialize(new_role)), status=201)
+
+
+@api_view(["POST"])
+def admin_password_change_entry(request):
+    """管理后台发起改密：租户管理员用自身 Token 换取平台自带改密页跳转地址。"""
+    if getattr(request, "is_superadmin", False) or not isinstance(getattr(request, "user", None), User):
+        return Response(error(ErrorCode.PERMISSION_DENIED, message="超级管理员账号不支持在此修改密码"), status=403)
+
+    from apps.accounts.password_change import create_password_change_entry
+    data, err = create_password_change_entry(
+        request, request.user, app=None, return_url=request.data.get("return_url")
+    )
+    if err:
+        code, message, status = err
+        return Response(error(code, message=message), status=status)
+
+    response = Response(success(data))
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 # ======================== 管理端登录 ========================

@@ -55,6 +55,8 @@ class InviteCode(models.Model):
     appearance = CompatibleJSONField(null=True, blank=True, verbose_name="码级页面外观覆盖")
     # 注册成功后自动加入的用户组 id 列表（应用启用组准入时必填）
     auto_group_ids = CompatibleJSONField(null=True, blank=True, verbose_name="注册后自动加入的用户组")
+    # 注册需审核：开启后注册信息先写入待审核表，管理员通过后才创建账号
+    requires_review = models.BooleanField(default=False, verbose_name="注册需审核")
     created_by = models.CharField(max_length=64, null=True, blank=True, verbose_name="创建人")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -66,6 +68,51 @@ class InviteCode(models.Model):
 
     def __str__(self):
         return f"InviteCode:{self.short_code}"
+
+
+class RegistrationApplication(models.Model):
+    """注册审核申请：邀请码开启「需审核」后，用户提交的注册信息暂存于此。
+
+    审核通过时按邀请码配置创建用户（含档案字段与自动入组），用户密码以哈希形式保存，
+    审批建号时直接复用，避免明文落库。
+    """
+    STATUS_CHOICES = (
+        ("pending", "待审核"),
+        ("approved", "已通过"),
+        ("rejected", "已拒绝"),
+    )
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, verbose_name="所属企业")
+    invite_code = models.ForeignKey(
+        InviteCode, on_delete=models.CASCADE, related_name="registration_applications",
+        verbose_name="邀请码",
+    )
+    username = models.CharField(max_length=64, verbose_name="用户名")
+    password_hash = models.CharField(max_length=128, verbose_name="密码哈希")
+    user_type = models.CharField(max_length=20, default="external", verbose_name="注册用户类型")
+    # 注册时提交的附加字段（手机号/邮箱/档案字段），date 类型以 YYYY-MM-DD 字符串存储
+    extra_values = CompatibleJSONField(null=True, blank=True, verbose_name="注册附加字段")
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default="pending", db_index=True, verbose_name="审核状态",
+    )
+    review_note = models.CharField(max_length=255, null=True, blank=True, verbose_name="审核备注")
+    reviewed_by = models.CharField(max_length=64, null=True, blank=True, verbose_name="审核人")
+    reviewed_at = models.DateTimeField(null=True, blank=True, verbose_name="审核时间")
+    created_user = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+        verbose_name="审核通过创建的用户",
+    )
+    ip_address = models.CharField(max_length=64, null=True, blank=True, verbose_name="提交 IP")
+    user_agent = models.CharField(max_length=512, null=True, blank=True, verbose_name="提交 UA")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="提交时间")
+
+    class Meta:
+        db_table = "registration_application"
+        verbose_name = "注册审核申请"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"RegistrationApplication:{self.username}({self.status})"
 
 
 class ProfileCompletionCode(models.Model):

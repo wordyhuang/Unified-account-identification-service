@@ -62,8 +62,8 @@
         </form>
     </div>
     <div class="result" id="resultView">
-        <div class="ok">✅</div>
-        <h2>注册成功</h2>
+        <div class="ok" id="resultIcon">✅</div>
+        <h2 id="resultTitle">注册成功</h2>
         <p id="resultText"></p>
     </div>
     <div class="footer" id="pageFooter"></div>
@@ -86,6 +86,7 @@ function renderMeta() {
     const parts = [];
     if (info.brand && info.brand.welcome) parts.push(info.brand.welcome);
     if (info.require_phone) parts.push("需验证邀请白名单手机号");
+    if (info.requires_review) parts.push("提交后需管理员审核");
     if (info.expires_at) parts.push("有效期至 " + info.expires_at.replace("T", " "));
     if (info.remaining_uses !== null) parts.push("剩余名额 " + info.remaining_uses);
     document.getElementById("inviteMeta").textContent = parts.join(" · ") || "欢迎加入";
@@ -270,6 +271,16 @@ function submitRegister(e) {
         if (res.code !== 0) {
             btn.disabled = false; btn.textContent = defaultText;
             return showError(res.message || "注册失败");
+        }
+        // 需审核：信息进入待审核列表，管理员通过后才创建账号
+        if (res.data && res.data.pending) {
+            document.getElementById("formView").style.display = "none";
+            document.getElementById("resultView").style.display = "block";
+            document.getElementById("resultIcon").textContent = "⏳";
+            document.getElementById("resultTitle").textContent = "提交成功，等待审核";
+            document.getElementById("resultText").textContent =
+                "注册信息已提交，管理员审核通过后即可使用账号 " + res.data.username + " 登录系统";
+            return;
         }
         // 模式二：配置了成功页地址则直接跳回接入方
         if (res.data && res.data.redirect_url) {

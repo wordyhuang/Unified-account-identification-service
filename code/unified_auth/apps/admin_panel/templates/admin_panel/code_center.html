@@ -27,9 +27,36 @@
   .meta-value { color: var(--el-text-color-primary); word-break: break-all; }
   .meta-value.dim { color: var(--el-text-color-secondary); }
   .field-labels { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .card-foot { margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--el-border-color-lighter); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .card-created { color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .card-ops { display: flex; gap: 6px; flex-shrink: 0; }
+  .card-foot { margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--el-border-color-lighter); display: flex; justify-content: flex-end; }
+  .card-ops { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  /* EP 默认给相邻按钮加 margin-left，会让包在容器里的「审核名单」与其它按钮间距不一致，这里统一由 gap 控制 */
+  .card-ops .el-button { margin-left: 0 !important; }
+  .code-tabs { margin-bottom: 2px; }
+  /* base.html 的 tab 高度链让 .page-flex > .el-tabs 撑满剩余高度；本页 tab 只做类型切换（内容区在 tab 之外），
+     不覆盖会导致 tab 区吃掉空白高度，工具栏与卡片被推到页面中部 */
+  .page-flex > .code-tabs { flex: 0 0 auto; min-height: 0; }
+  .code-tabs .el-tabs__content { display: none; }
+  .tab-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 6px; border-radius: 9px;
+    background: var(--el-fill-color); color: var(--el-text-color-regular); font-size: 12px; line-height: 18px; text-align: center; }
+  .card-scroll { max-height: calc(100vh - 340px); min-height: 220px; overflow-y: auto; padding-right: 4px; }
+  .add-info { display: flex; justify-content: space-between; gap: 12px; }
+  .review-entry { display: inline-flex; }
+  /* 「审核名单」按钮内的待审数量：内联紧跟文字，避免角标悬浮影响按钮间距 */
+  .review-entry .review-badge { display: inline-block; margin-left: 5px; padding: 0 4px; border-radius: 8px;
+    background: var(--el-color-warning); color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
+  .muted { color: var(--el-text-color-secondary); font-size: 12px; }
+  .review-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .review-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px;
+    background: var(--el-color-warning); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+  .review-badge-pass { background: var(--el-color-success); }
+  .review-badge-reject { background: var(--el-color-danger); }
+  /* 审核列表操作列：通过/拒绝与「查看内容」统一间距（EP 相邻按钮自带 margin-left，这里归零由 gap 控制） */
+  .review-ops { display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .review-ops .el-button { margin-left: 0 !important; }
+  /* 「查看内容」弹窗里的长文本（如个人简介）保持换行、自动折行 */
+  .detail-value { word-break: break-all; white-space: pre-wrap; }
+  .pager-row { display: flex; justify-content: flex-end; margin-top: 12px; }
+  .code-text { font-family: monospace; font-size: 12px; word-break: break-all; }
   .pager-row { display: flex; justify-content: flex-end; margin-top: 14px; }
   .field-list { width: 100%; }
   .field-row { display: flex; align-items: center; justify-content: space-between; padding: 2px 0; }
@@ -47,15 +74,24 @@
 <div class="page-flex">
 <div class="tips-row">
   <wd-tips type="box" class="page-tips">统一管理三类凭证码：注册邀请码用于自助注册；资料补全码用于引导用户补全资料；微信绑定码用于将微信账号绑定到指定用户（绑定核销接口后续接入）。</wd-tips>
-  <el-button v-if="codeType !== 'wechat'" size="default" @click="openBrand">页面外观</el-button>
 </div>
 
+<el-tabs v-model="codeType" class="code-tabs" @tab-change="onTypeChange">
+  <el-tab-pane name="all">
+    <template #label>全部邀请码<span class="tab-count">[[ typeCounts.total ]]</span></template>
+  </el-tab-pane>
+  <el-tab-pane name="invite">
+    <template #label>注册邀请码<span class="tab-count">[[ typeCounts.invite ]]</span></template>
+  </el-tab-pane>
+  <el-tab-pane name="completion">
+    <template #label>资料补全码<span class="tab-count">[[ typeCounts.completion ]]</span></template>
+  </el-tab-pane>
+  <el-tab-pane name="wechat">
+    <template #label>微信绑定码<span class="tab-count">[[ typeCounts.wechat ]]</span></template>
+  </el-tab-pane>
+</el-tabs>
+
 <div class="toolbar-row">
-  <el-radio-group v-model="codeType" @change="onTypeChange">
-    <el-radio-button value="invite">注册邀请码</el-radio-button>
-    <el-radio-button value="completion">资料补全码</el-radio-button>
-    <el-radio-button value="wechat">微信绑定码</el-radio-button>
-  </el-radio-group>
   <el-input v-model="search" class="search-input" placeholder="搜索短码 / 备注 / 用户名" clearable @input="onSearchInput"></el-input>
   <el-select v-model="statusFilter" style="width: 110px" @change="onFilterChange">
     <el-option label="全部状态" value=""></el-option>
@@ -63,16 +99,27 @@
     <el-option label="停用" value="0"></el-option>
   </el-select>
   <div class="toolbar-spacer"></div>
-  <el-button size="default" type="primary" @click="openCreate">生成[[ typeLabel(codeType) ]]</el-button>
+  <el-button size="default" @click="openBrand">页面外观</el-button>
+  <el-dropdown @command="onGenerateCommand">
+    <el-button size="default" type="primary">生成邀请码<el-icon class="el-icon--right"><arrow-down /></el-icon></el-button>
+    <template #dropdown>
+      <el-dropdown-menu>
+        <el-dropdown-item command="invite">生成注册邀请码</el-dropdown-item>
+        <el-dropdown-item command="completion">生成资料补全码</el-dropdown-item>
+        <el-dropdown-item command="wechat">生成微信绑定码</el-dropdown-item>
+      </el-dropdown-menu>
+    </template>
+  </el-dropdown>
 </div>
 
 <wd-panel shadow="never" class="page-card">
-  <div v-loading="loading">
+  <div v-loading="loading" class="card-scroll">
     <div v-if="items.length" class="card-grid">
-      <div v-for="item in items" :key="item.id" class="code-card">
+      <div v-for="item in items" :key="itemType(item) + '-' + item.id" class="code-card">
         <div class="card-head">
-          <span class="type-badge" :class="'type-' + codeType">[[ typeLabel(codeType) ]]</span>
+          <span class="type-badge" :class="'type-' + itemType(item)">[[ typeLabel(itemType(item)) ]]</span>
           <el-tag size="small" :type="item.status === 1 ? 'success' : 'danger'">[[ item.status === 1 ? '启用' : '停用' ]]</el-tag>
+          <el-tag v-if="itemType(item) === 'invite' && item.requires_review" size="small" type="warning">需审核</el-tag>
           <span v-if="isExpired(item)" class="expired-tag">已过期</span>
           <span class="short-code">[[ item.short_code ]]</span>
           <el-button link type="primary" size="small" @click="copyText(item.short_code)">复制</el-button>
@@ -80,7 +127,7 @@
 
         <div class="meta-grid">
           <!-- 邀请码 -->
-          <template v-if="codeType === 'invite'">
+          <template v-if="itemType(item) === 'invite'">
             <span class="meta-label">用户类型</span>
             <span class="meta-value">[[ item.user_type === 'internal' ? '内部用户' : '外部游客' ]]</span>
             <span class="meta-label">手机白名单</span>
@@ -91,11 +138,17 @@
             <span class="meta-value" :class="{ dim: item.registration_mode !== 'app' }">
               [[ item.registration_mode === 'app' ? (item.app_name || '接入应用') : '内置' ]]
             </span>
+            <template v-if="item.requires_review">
+              <span class="meta-label">通过后入组</span>
+              <span class="meta-value" :class="{ dim: !item.auto_group_ids || !item.auto_group_ids.length }">
+                [[ item.auto_group_ids && item.auto_group_ids.length ? item.auto_group_ids.length + ' 个用户组' : '未配置' ]]
+              </span>
+            </template>
             <span class="meta-label">备注</span>
             <span class="meta-value" :class="{ dim: !item.remark }">[[ item.remark || '-' ]]</span>
           </template>
           <!-- 补全码 -->
-          <template v-else-if="codeType === 'completion'">
+          <template v-else-if="itemType(item) === 'completion'">
             <span class="meta-label">模式</span>
             <span class="meta-value">[[ item.mode === 'shared' ? '多人通用' : '单人绑定' ]]</span>
             <span class="meta-label">关联用户</span>
@@ -122,12 +175,19 @@
           <span class="meta-value" :class="{ dim: !item.expires_at }">
             [[ item.expires_at ? fmtTime(item.expires_at) : '永久有效' ]][[ isExpired(item) ? '（已过期）' : '' ]]
           </span>
+          <span class="meta-label">添加信息</span>
+          <span class="meta-value add-info">
+            <span class="add-info-user" :class="{ dim: !item.created_by }">[[ item.created_by || '-' ]]</span>
+            <span class="add-info-time" :class="{ dim: !item.created_at }">[[ fmtTime(item.created_at) ]]</span>
+          </span>
         </div>
 
         <div class="card-foot">
-          <span class="card-created">[[ item.created_by || '-' ]] · [[ fmtTime(item.created_at) ]]</span>
           <div class="card-ops">
-            <el-button v-if="codeType !== 'wechat'" size="small" type="primary" plain @click="openQr(item)">二维码</el-button>
+            <span v-if="itemType(item) === 'invite' && item.requires_review" class="review-entry">
+              <el-button size="small" type="warning" plain @click="openReviews(item)">审核名单<span class="review-badge">[[ item.pending_review_count || 0 ]]</span></el-button>
+            </span>
+            <el-button v-if="itemType(item) !== 'wechat'" size="small" type="primary" plain @click="openQr(item)">二维码</el-button>
             <el-button size="small" @click="openEdit(item)">编辑</el-button>
             <el-button size="small" :type="item.status === 1 ? 'warning' : 'success'" plain @click="onToggleStatus(item)">[[ item.status === 1 ? '停用' : '启用' ]]</el-button>
             <el-button size="small" type="danger" plain @click="onDelete(item)">删除</el-button>
@@ -135,22 +195,22 @@
         </div>
       </div>
     </div>
-    <el-empty v-else-if="!loading" description="暂无[[ typeLabel(codeType) ]]记录"></el-empty>
-    <div class="pager-row" v-if="total > 0">
-      <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total"
-        :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next"
-        @current-change="loadItems" @size-change="onSizeChange"></el-pagination>
-    </div>
+    <el-empty v-else-if="!loading" :description="codeType === 'all' ? '暂无凭证码记录' : '暂无' + typeLabel(codeType) + '记录'"></el-empty>
+  </div>
+  <div class="pager-row" v-if="total > 0">
+    <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total"
+      :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next"
+      @current-change="loadItems" @size-change="onSizeChange"></el-pagination>
   </div>
 </wd-panel>
 </div>
 
 <!-- 生成 / 编辑凭证码 -->
-<el-drawer v-model="createVisible" :title="(editId ? '编辑' : '生成') + typeLabel(codeType)" size="480px" destroy-on-close>
+<el-drawer v-model="createVisible" :title="(editId ? '编辑' : '生成') + typeLabel(formType)" size="480px" destroy-on-close>
   <el-tabs v-model="activeTab">
     <el-tab-pane label="基本信息" name="basic">
       <!-- 注册邀请码 -->
-      <el-form v-if="codeType === 'invite'" label-width="100px">
+      <el-form v-if="formType === 'invite'" label-width="100px">
         <el-form-item label="备注">
           <el-input v-model="form.remark" placeholder="选填，便于识别用途" clearable ></el-input>
         </el-form-item>
@@ -171,6 +231,19 @@
         <el-form-item label="有效期至">
           <el-date-picker v-model="form.expires_at" type="datetime" placeholder="留空为永久有效"
             value-format="YYYY-MM-DDTHH:mm:ss" style="width: 200px" ></el-date-picker>
+        </el-form-item>
+        <el-form-item label="注册审核">
+          <el-switch v-model="form.requires_review" active-text="需审核"></el-switch>
+          <div class="field-hint">
+            开启后用户提交的注册信息进入「注册审核」待审列表，管理员通过后才正式创建账号。
+          </div>
+        </el-form-item>
+        <el-form-item v-if="form.requires_review" label="审核通过入组">
+          <el-select v-model="form.auto_group_ids" multiple filterable collapse-tags collapse-tags-tooltip
+            placeholder="选择审核通过后自动加入的用户组（可多选）" style="width: 100%">
+            <el-option v-for="g in groupOptions" :key="g.id" :label="g.name" :value="g.id"></el-option>
+          </el-select>
+          <div class="field-hint">审核通过并创建账号后，新账号自动加入所选用户组；不选则不入组。</div>
         </el-form-item>
         <el-form-item label="注册页来源">
           <el-radio-group v-model="form.source">
@@ -209,7 +282,7 @@
         </el-form-item>
       </el-form>
       <!-- 资料补全码 -->
-      <el-form v-else-if="codeType === 'completion'" label-width="100px">
+      <el-form v-else-if="formType === 'completion'" label-width="100px">
         <el-form-item label="模式">
           <el-radio-group v-model="form.mode" :disabled="!!editId">
             <el-radio value="single">单人</el-radio>
@@ -270,7 +343,7 @@
         </div>
       </el-form>
     </el-tab-pane>
-    <el-tab-pane v-if="codeType !== 'wechat'" label="页面外观" name="appearance">
+    <el-tab-pane v-if="formType !== 'wechat'" label="页面外观" name="appearance">
       <el-form label-width="100px">
         <el-form-item label="外观模式">
           <el-radio-group v-model="form.appearance_mode" @change="refreshAppearancePreview">
@@ -341,7 +414,7 @@
 </el-drawer>
 
 <!-- 链接与二维码 -->
-<el-dialog v-model="qrVisible" :title="typeLabel(codeType) + '链接与二维码'" width="420px" destroy-on-close @opened="renderQr">
+<el-dialog v-model="qrVisible" :title="typeLabel(itemType(qrRow)) + '链接与二维码'" width="420px" destroy-on-close @opened="renderQr">
   <div class="link-row">
     <el-input :model-value="qrRow ? qrRow.short_url : ''" readonly ></el-input>
     <el-button size="default" type="primary" plain @click="copyText(qrRow.short_url)">复制</el-button>
@@ -470,21 +543,35 @@
     <el-button size="default" type="primary" :loading="brandSaving" @click="saveBrand">保存</el-button>
   </template>
 </el-drawer>
+
+<el-drawer v-model="reviewDrawerVisible" size="75%" destroy-on-close
+  :title="'审核名单 · ' + (reviewDrawerCode.remark || reviewDrawerCode.short_code || '')">
+  <registration-reviews-panel v-if="reviewDrawerVisible"
+    :invite-code-id="reviewDrawerCode.id"
+    :invite-remark="reviewDrawerCode.remark || ''"
+    @changed="loadItems"></registration-reviews-panel>
+</el-drawer>
 {% endblock %}
 
 {% block script %}
 <script src="{% static 'admin_panel/vendor/qrcode/qrcode.min.js' %}"></script>
+<script src="{% static 'admin_panel/js/registration_reviews_panel.js' %}?v=20261214b"></script>
 <script>
 var TYPE_META = {
+  all: { label: '全部邀请码' },
   invite: { label: '注册邀请码', api: '/api/v1/admin/invite-codes' },
   completion: { label: '资料补全码', api: '/api/v1/admin/profile-completion-codes' },
   wechat: { label: '微信绑定码', api: '/api/v1/admin/wechat-bind-codes' }
 };
+var CODE_TYPES = ['invite', 'completion', 'wechat'];
 
 AdminUI.start('/admin-panel/code-center/', {
+  components: { RegistrationReviewsPanel: window.RegistrationReviewsPanel },
   data: function () {
     return {
-      codeType: 'invite',
+      codeType: 'all',
+      formType: 'invite',
+      typeCounts: { invite: 0, completion: 0, wechat: 0, total: 0 },
       search: '',
       searchTimer: null,
       statusFilter: '',
@@ -493,6 +580,9 @@ AdminUI.start('/admin-panel/code-center/', {
       total: 0,
       items: [],
       loading: false,
+
+      reviewDrawerVisible: false,
+      reviewDrawerCode: {},
 
       createVisible: false,
       saving: false,
@@ -518,16 +608,45 @@ AdminUI.start('/admin-panel/code-center/', {
       brandFieldRequired: {},
 
       inviteFields: [],
-      appOptions: []
+      appOptions: [],
+      groupOptions: []
     };
   },
   mounted: function () {
     this.loadFieldRegistry();
     this.loadApps();
+    this.loadGroups();
+    this.loadTypeCounts();
     this.loadItems();
   },
   methods: {
     fmtTime: AdminUI.fmtTime,
+    itemType: function (item) {
+      return (item && item._type) || this.codeType;
+    },
+    onGenerateCommand: function (type) {
+      this.openCreate(type);
+    },
+    loadTypeCounts: function () {
+      var self = this;
+      var counts = { invite: 0, completion: 0, wechat: 0, total: 0 };
+      Promise.all(CODE_TYPES.map(function (type) {
+        return WorkDesktop.request.get(TYPE_META[type].api + '?page=1&page_size=1')
+          .then(function (res) {
+            return (res && res.success && res.data) ? (res.data.total || 0) : 0;
+          }).catch(function () { return 0; });
+      })).then(function (values) {
+        values.forEach(function (value, index) {
+          counts[CODE_TYPES[index]] = value;
+        });
+        counts.total = values.reduce(function (sum, value) { return sum + value; }, 0);
+        self.typeCounts = counts;
+      }).catch(function () {});
+    },
+    openReviews: function (item) {
+      this.reviewDrawerCode = item;
+      this.reviewDrawerVisible = true;
+    },
     typeLabel: function (type) {
       return (TYPE_META[type] || {}).label || '';
     },
@@ -539,12 +658,41 @@ AdminUI.start('/admin-panel/code-center/', {
     /* ---------- 列表加载 ---------- */
     loadItems: function () {
       var self = this;
-      var meta = TYPE_META[this.codeType];
-      var qs = '?page=' + this.page + '&page_size=' + this.pageSize;
-      if (this.search) qs += '&search=' + encodeURIComponent(this.search.trim());
-      if (this.statusFilter !== '') qs += '&status=' + this.statusFilter;
+      var extra = '';
+      if (this.search) extra += '&search=' + encodeURIComponent(this.search.trim());
+      if (this.statusFilter !== '') extra += '&status=' + this.statusFilter;
       this.loading = true;
-      WorkDesktop.request.get(meta.api + qs).then(function (res) {
+      if (this.codeType === 'all') {
+        var requests = CODE_TYPES.map(function (type) {
+          return WorkDesktop.request.get(TYPE_META[type].api + '?page=1&page_size=100' + extra)
+            .then(function (res) {
+              if (!(res && res.success && res.data)) return { items: [], total: 0 };
+              var list = res.data.items || res.data.list || [];
+              list.forEach(function (item) { item._type = type; });
+              return { items: list, total: res.data.total || 0 };
+            }).catch(function () { return { items: [], total: 0 }; });
+        });
+        Promise.all(requests).then(function (results) {
+          var merged = [];
+          var total = 0;
+          results.forEach(function (result) {
+            merged = merged.concat(result.items);
+            total += result.total;
+          });
+          merged.sort(function (a, b) {
+            return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+          });
+          self.total = total;
+          self.items = merged.slice((self.page - 1) * self.pageSize, self.page * self.pageSize);
+        }).catch(function () {
+          AdminUI.toastFail(null, '加载列表失败');
+        }).finally(function () {
+          self.loading = false;
+        });
+        return;
+      }
+      var meta = TYPE_META[this.codeType];
+      WorkDesktop.request.get(meta.api + '?page=' + this.page + '&page_size=' + this.pageSize + extra).then(function (res) {
         if (res && res.success && res.data) {
           self.items = res.data.items || res.data.list || [];
           self.total = res.data.total || 0;
@@ -597,6 +745,7 @@ AdminUI.start('/admin-panel/code-center/', {
         base.fieldKeys = [];
         base.fieldRequired = {};
         base.auto_group_ids = [];
+        base.requires_review = false;
       }
       if (type === 'completion') {
         base.fields = [];
@@ -604,20 +753,23 @@ AdminUI.start('/admin-panel/code-center/', {
       }
       return base;
     },
-    openCreate: function () {
+    openCreate: function (type) {
+      this.formType = type || (this.codeType === 'all' ? 'invite' : this.codeType);
       this.editId = null;
       this.activeTab = 'basic';
       this.previewUrl = '';
-      this.form = this.emptyForm(this.codeType);
+      this.form = this.emptyForm(this.formType);
       this.userOptions = [];
       this.createVisible = true;
     },
     openEdit: function (row) {
+      var type = this.itemType(row);
+      this.formType = type;
       this.editId = row.id;
       this.activeTab = 'basic';
       this.previewUrl = '';
       var appearance = row.appearance || null;
-      var form = this.emptyForm(this.codeType);
+      var form = this.emptyForm(type);
       form.mode = row.mode;
       form.user_id = row.user_id;
       form.max_uses = row.max_uses;
@@ -633,7 +785,7 @@ AdminUI.start('/admin-panel/code-center/', {
         button_text: (appearance && appearance.button_text) || '',
         footer_text: (appearance && appearance.footer_text) || ''
       };
-      if (this.codeType === 'invite') {
+      if (type === 'invite') {
         var keys = [];
         var required = {};
         (row.fields || []).forEach(function (f) {
@@ -642,6 +794,7 @@ AdminUI.start('/admin-panel/code-center/', {
         });
         form.user_type = row.user_type;
         form.auto_group_ids = row.auto_group_ids || [];
+        form.requires_review = !!row.requires_review;
         form.allowed_phones_text = (row.allowed_phones || []).join('\n');
         form.max_uses = row.max_uses || 10;
         form.source = row.registration_mode === 'app' ? 'app' : 'builtin';
@@ -650,7 +803,7 @@ AdminUI.start('/admin-panel/code-center/', {
         form.fieldKeys = keys;
         form.fieldRequired = required;
       }
-      if (this.codeType === 'completion') {
+      if (type === 'completion') {
         form.fields = (row.fields || []).slice();
         form.allow_repeated = !!row.allow_repeated;
       }
@@ -695,7 +848,7 @@ AdminUI.start('/admin-panel/code-center/', {
       if (this.previewTimer) clearTimeout(this.previewTimer);
       this.previewTimer = setTimeout(function () {
         if (self.activeTab !== 'appearance' || self.form.appearance_mode !== 'custom') return;
-        var payload = { page_type: self.codeType === 'invite' ? 'invite' : 'completion', appearance: self.collectAppearance() };
+        var payload = { page_type: self.formType === 'invite' ? 'invite' : 'completion', appearance: self.collectAppearance() };
         if (self.editId) payload.code_id = self.editId;
         WorkDesktop.request.post('/api/v1/admin/invite-appearance/preview', payload).then(function (res) {
           if (res && res.success && res.data) {
@@ -757,7 +910,7 @@ AdminUI.start('/admin-panel/code-center/', {
     onSubmit: function () {
       var self = this;
       var f = this.form;
-      var type = this.codeType;
+      var type = this.formType;
       var meta = TYPE_META[type];
       var appearancePayload = null;
       if (type !== 'wechat' && f.appearance_mode === 'custom') {
@@ -783,7 +936,10 @@ AdminUI.start('/admin-panel/code-center/', {
           max_uses: f.max_uses,
           expires_at: f.expires_at,
           app_id: f.source === 'app' ? f.app_id : null,
-          auto_group_ids: (f.source === 'app' && f.user_type === 'internal') ? (f.auto_group_ids || []) : [],
+          // 需审核：审核通过建号后自动加入所选用户组；接入应用 + 内部用户沿用应用组准入配置
+          auto_group_ids: (f.requires_review || (f.source === 'app' && f.user_type === 'internal'))
+            ? (f.auto_group_ids || []) : [],
+          requires_review: !!f.requires_review,
           fields: f.fields_mode === 'custom' ? this.collectFieldConfig(f.fieldKeys, f.fieldRequired) : null,
           appearance: appearancePayload
         };
@@ -842,6 +998,7 @@ AdminUI.start('/admin-panel/code-center/', {
           ElementPlus.ElMessage.success(self.editId ? '已保存' : (meta.label + '已生成'));
           self.createVisible = false;
           self.loadItems();
+          self.loadTypeCounts();
         } else {
           AdminUI.toastFail(res, self.editId ? '保存失败' : '生成失败');
         }
@@ -851,9 +1008,10 @@ AdminUI.start('/admin-panel/code-center/', {
     },
     onToggleStatus: function (item) {
       var self = this;
+      var type = this.itemType(item);
       var target = item.status === 1 ? 0 : 1;
       var text = target === 1 ? '启用' : '停用';
-      WorkDesktop.request.request({ url: TYPE_META[this.codeType].api + '/' + item.id, method: 'patch', data: { status: target } }).then(function (res) {
+      WorkDesktop.request.request({ url: TYPE_META[type].api + '/' + item.id, method: 'patch', data: { status: target } }).then(function (res) {
         if (res && res.success) {
           ElementPlus.ElMessage.success('已' + text);
           self.loadItems();
@@ -864,14 +1022,17 @@ AdminUI.start('/admin-panel/code-center/', {
     },
     onDelete: function (item) {
       var self = this;
-      ElementPlus.ElMessageBox.confirm('确定删除' + this.typeLabel(this.codeType) + '「' + item.short_code + '」吗？删除后该码立即失效。', '删除' + this.typeLabel(this.codeType), {
+      var type = this.itemType(item);
+      var label = this.typeLabel(type);
+      ElementPlus.ElMessageBox.confirm('确定删除' + label + '「' + item.short_code + '」吗？删除后该码立即失效。', '删除' + label, {
         type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
       }).then(function () {
-        return WorkDesktop.request.delete(TYPE_META[self.codeType].api + '/' + item.id);
+        return WorkDesktop.request.delete(TYPE_META[type].api + '/' + item.id);
       }).then(function (res) {
         if (res && res.success) {
           ElementPlus.ElMessage.success('已删除');
           self.loadItems();
+          self.loadTypeCounts();
         } else {
           AdminUI.toastFail(res, '删除失败');
         }
@@ -910,6 +1071,17 @@ AdminUI.start('/admin-panel/code-center/', {
         if (res && res.success && res.data) self.appOptions = res.data.apps || [];
       }).catch(function () {});
     },
+    // 租户全部用户组，供「审核通过入组」多选使用
+    loadGroups: function () {
+      var self = this;
+      WorkDesktop.request.get('/api/v1/admin/user-groups?page=1&page_size=100').then(function (res) {
+        if (res && res.success && res.data) {
+          self.groupOptions = (res.data.items || []).map(function (g) {
+            return { id: g.id, name: g.name };
+          });
+        }
+      }).catch(function () {});
+    },
     selectedAppGroups: function () {
       var self = this;
       var app = (this.appOptions || []).filter(function (a) { return a.id === self.form.app_id; })[0];
@@ -937,7 +1109,12 @@ AdminUI.start('/admin-panel/code-center/', {
     },
     openBrand: function () {
       var self = this;
-      this.brandType = this.codeType;
+      if (this.codeType === 'wechat') {
+        ElementPlus.ElMessage.info('微信绑定码不支持页面外观设置');
+        return;
+      }
+      // 「全部邀请码」下默认调整注册邀请码的页面外观
+      this.brandType = this.codeType === 'all' ? 'invite' : this.codeType;
       this.brandVisible = true;
       this.brandLoading = true;
       this.brandPreviewUrl = '';

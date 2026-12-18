@@ -4,6 +4,7 @@ import re
 import secrets
 
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -16,8 +17,10 @@ from apps.invites.appearance import (
 )
 from apps.invites.fields import FIELD_REGISTRY
 from apps.invites.models import (
-    InviteCode, ProfileCompletionCode, WechatBindCode, generate_code, generate_short_code,
+    InviteCode, ProfileCompletionCode, RegistrationApplication, WechatBindCode,
+    generate_code, generate_short_code,
 )
+from apps.invites.services import provision_invite_user, restore_extra_values
 from common.errors import ErrorCode
 from common.response import success, error
 
@@ -51,6 +54,8 @@ def _invite_serialize(obj, request):
         "appearance": obj.appearance,
         "appearance_effective": resolve_appearance(obj, obj.tenant, "invite"),
         "auto_group_ids": obj.auto_group_ids or [],
+        "requires_review": bool(obj.requires_review),
+        "pending_review_count": obj.registration_applications.filter(status="pending").count(),
         "created_by": obj.created_by,
         "created_at": obj.created_at,
     }
@@ -272,6 +277,7 @@ def invite_codes_view(request):
         app=app,
         appearance=appearance_value,
         auto_group_ids=auto_group_ids,
+        requires_review=bool(body.get("requires_review")),
         created_by=request.user.username if request.user else None,
     )
     AuditLog.objects.create(
@@ -380,6 +386,10 @@ def invite_code_detail_view(request, code_id):
                 return Response(error(ErrorCode.PARAM_INVALID, message=auto_group_err), status=400)
             obj.auto_group_ids = auto_group_ids
             changed.append("auto_group_ids")
+
+        if "requires_review" in body:
+            obj.requires_review = bool(body.get("requires_review"))
+            changed.append("requires_review")
 
         # 承载应用/用户类型/自动入组任一变化时，重新校验组准入闭环
         if "app_id" in body or "user_type" in body or "auto_group_ids" in body:
@@ -1097,3 +1107,181 @@ def appearance_preview_view(request):
         "appearance_effective": effective,
         "preview_token": token,
     }))
+
+
+# ==================== 注册审核 ====================
+
+APPLICATION_STATUSES = ("pending", "approved", "rejected")
+
+
+def _application_serialize(obj):
+    extra = obj.extra_values or {}
+    return {
+        "id": obj.id,
+        "username": obj.username,
+        "user_type": obj.user_type,
+        "user_type_label": "内部用户" if obj.user_type == "internal" else "外部游客",
+        "phone": extra.get("phone") or "",
+        "email": extra.get("email") or "",
+        "extra_values": extra,
+        "invite_code_id": obj.invite_code_id,
+        "invite_short_code": obj.invite_code.short_code if obj.invite_code_id else "",
+        "invite_remark": obj.invite_code.remark if obj.invite_code_id else "",
+        "status": obj.status,
+        "review_note": obj.review_note or "",
+        "reviewed_by": obj.reviewed_by or "",
+        "reviewed_at": obj.reviewed_at,
+        "created_user_id": obj.created_user_id,
+        "created_at": obj.created_at,
+    }
+
+
+@api_view(["GET"])
+def registration_applications_view(request):
+    """注册审核申请列表：默认只返回待审核，支持按状态与关键词筛选。"""
+    status_filter = request.GET.get("status") or "pending"
+    if status_filter not in APPLICATION_STATUSES + ("all",):
+        return Response(error(ErrorCode.PARAM_INVALID, message="status 取值不合法"), status=400)
+
+    qs = RegistrationApplication.objects.filter(
+        tenant_id=request.tenant_id
+    ).select_related("invite_code")
+    invite_code_id = (request.GET.get("invite_code") or "").strip()
+    if invite_code_id:
+        if not invite_code_id.isdigit():
+            return Response(error(ErrorCode.PARAM_INVALID, message="invite_code 取值不合法"), status=400)
+        qs = qs.filter(invite_code_id=int(invite_code_id))
+    if status_filter != "all":
+        qs = qs.filter(status=status_filter)
+
+    search = (request.GET.get("search") or "").strip()
+    if search:
+        from django.db.models import Q
+        qs = qs.filter(
+            Q(username__icontains=search) | Q(invite_code__short_code__icontains=search)
+        )
+
+    page = max(int(request.GET.get("page", 1) or 1), 1)
+    page_size = min(max(int(request.GET.get("page_size", 20) or 20), 1), 100)
+    total = qs.count()
+    items = qs[(page - 1) * page_size: page * page_size]
+    # 各状态数量：供审核列表的 tab 角标展示，范围与当前过滤（邀请码）一致，不随状态/搜索变化
+    base_qs = RegistrationApplication.objects.filter(tenant_id=request.tenant_id)
+    if invite_code_id:
+        base_qs = base_qs.filter(invite_code_id=int(invite_code_id))
+    status_counts = {
+        status: base_qs.filter(status=status).count()
+        for status in ("pending", "approved", "rejected")
+    }
+    pending_count = status_counts["pending"]
+    return Response(success({
+        "items": [_application_serialize(item) for item in items],
+        "total": total,
+        "pending_count": pending_count,
+        "status_counts": status_counts,
+        "page": page,
+        "page_size": page_size,
+    }))
+
+
+@api_view(["GET", "PATCH"])
+def registration_application_detail_view(request, application_id):
+    """注册审核详情与处理：status=approved 建号，status=rejected 拒绝并记录原因。"""
+    obj = RegistrationApplication.objects.filter(
+        id=application_id, tenant_id=request.tenant_id
+    ).select_related("invite_code").first()
+    if obj is None:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="注册申请不存在"), status=404)
+
+    if request.method == "GET":
+        return Response(success(_application_serialize(obj)))
+
+    body = request.data if isinstance(request.data, dict) else {}
+    status_value = body.get("status")
+    if status_value not in ("approved", "rejected"):
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="status 仅支持 approved / rejected"), status=400
+        )
+    if obj.status != "pending":
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="该申请已审核，不能重复处理"), status=400
+        )
+
+    review_note = str(body.get("review_note") or "").strip()[:255] or None
+    reviewer = request.user.username if request.user else ""
+    ip_address = request.META.get("REMOTE_ADDR", "")
+    user_agent = request.META.get("HTTP_USER_AGENT", "")
+
+    if status_value == "approved":
+        # 提交后可能有同名/同手机号账号产生，审批前再校验一次
+        if User.objects.filter(tenant_id=request.tenant_id, username=obj.username).exists():
+            return Response(error(ErrorCode.PARAM_INVALID, message="用户名已被占用，无法通过"), status=400)
+        extra = obj.extra_values or {}
+        phone = extra.get("phone")
+        if phone and User.objects.filter(tenant_id=request.tenant_id, phone=phone).exists():
+            return Response(error(ErrorCode.PARAM_INVALID, message="手机号已被占用，无法通过"), status=400)
+        email = extra.get("email")
+        if email and User.objects.filter(tenant_id=request.tenant_id, email=email).exists():
+            return Response(error(ErrorCode.PARAM_INVALID, message="邮箱已被占用，无法通过"), status=400)
+
+        with transaction.atomic():
+            user = provision_invite_user(
+                obj.invite_code, obj.username,
+                password_hash=obj.password_hash,
+                extra_values=restore_extra_values(obj.extra_values),
+                ip_address=ip_address,
+                user_agent=user_agent[:512],
+            )
+            obj.status = "approved"
+            obj.review_note = review_note
+            obj.reviewed_by = reviewer
+            obj.reviewed_at = timezone.now()
+            obj.created_user = user
+            obj.save(update_fields=[
+                "status", "review_note", "reviewed_by", "reviewed_at", "created_user",
+            ])
+
+        AuditLog.objects.create(
+            tenant_id=request.tenant_id,
+            actor_id=request.user_id,
+            actor_name=reviewer,
+            action="admin.registration_application.approve",
+            resource_type="registration_application",
+            resource_id=obj.id,
+            detail={
+                "username": user.username, "user_id": user.id,
+                "invite_code_id": obj.invite_code_id,
+            },
+            ip_address=ip_address or None,
+            user_agent=user_agent[:512] or None,
+        )
+
+        # 邀请码绑定接入应用时，审批建号后补投注册 Webhook
+        if obj.invite_code_id and obj.invite_code.app_id:
+            from .services import dispatch_register_webhook
+            dispatch_register_webhook(
+                obj.invite_code.app, obj.invite_code.tenant, user, obj.invite_code,
+                restore_extra_values(obj.extra_values),
+            )
+
+        data = _application_serialize(obj)
+        data["user_id"] = user.id
+        return Response(success(data))
+
+    obj.status = "rejected"
+    obj.review_note = review_note
+    obj.reviewed_by = reviewer
+    obj.reviewed_at = timezone.now()
+    obj.save(update_fields=["status", "review_note", "reviewed_by", "reviewed_at"])
+    AuditLog.objects.create(
+        tenant_id=request.tenant_id,
+        actor_id=request.user_id,
+        actor_name=reviewer,
+        action="admin.registration_application.reject",
+        resource_type="registration_application",
+        resource_id=obj.id,
+        detail={"username": obj.username, "review_note": review_note},
+        ip_address=ip_address or None,
+        user_agent=user_agent[:512] or None,
+    )
+    return Response(success(_application_serialize(obj)))

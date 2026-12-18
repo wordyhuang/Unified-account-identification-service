@@ -4,6 +4,7 @@ from django.shortcuts import render
 from django.http import HttpResponseRedirect
 from apps.admin_panel import views as admin_views
 from apps.invites import views as invites_views
+from apps.accounts import views as accounts_views
 
 
 def admin_panel_index(request):
@@ -26,6 +27,7 @@ ADMIN_PANEL_ROUTES = [
     ("audit/", "audit", "admin-panel-audit"),
     ("system-settings/", "system_settings", "admin-panel-system-settings"),
     ("code-center/", "code_center", "admin-panel-code-center"),
+    ("registration-reviews/", "registration_reviews", "admin-panel-registration-reviews"),
     ("superadmin/dashboard/", "superadmin_dashboard", "admin-panel-superadmin-dashboard"),
     ("superadmin/tenants/", "superadmin_tenants", "admin-panel-superadmin-tenants"),
     ("superadmin/audit/", "superadmin_audit", "admin-panel-superadmin-audit"),
@@ -53,10 +55,12 @@ urlpatterns = [
     path('profile-completion/<str:code>', invites_views.completion_page, name="completion-page"),
     path('s/<str:short_code>', invites_views.short_link, name="invite-short-link"),
     path('appearance-preview/<str:token>', invites_views.appearance_preview_page, name="appearance-preview"),
+    path('password-change', accounts_views.password_change_page, name="password-change-page"),
 ] + [
     path('api/v1/auth/', include('apps.accounts.urls')),
     path('api/v1/open/', include('apps.openapi.urls')),
     path('api/v1/public/', include('apps.invites.urls_public')),
+    path('api/v1/public/', include('apps.accounts.urls_public')),
     path('oauth/', include('apps.oauth2.urls')),
     path('api/v1/admin/', include('apps.admin_panel.urls')),
     path('api/v1/admin/', include('apps.tags.urls')),

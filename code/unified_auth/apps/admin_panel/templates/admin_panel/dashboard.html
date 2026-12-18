@@ -16,8 +16,13 @@
   .hero-badge { width: 42px; height: 42px; border-radius: 10px; background: var(--el-color-primary-light-9);
     color: var(--el-color-primary); display: flex; align-items: center; justify-content: center; font-size: 22px; flex: none; }
   .hero-title { margin: 0; font-size: 20px; font-weight: 600; }
+  /* 当前登录用户所属租户：标题右侧的胶囊标签，租户名过长时省略 */
+  .tenant-chip { display: inline-block; vertical-align: 3px; margin-left: 10px; padding: 0 10px;
+    height: 22px; line-height: 22px; border-radius: 11px; background: var(--el-color-primary-light-9);
+    color: var(--el-color-primary); font-size: 12px; font-weight: 500;
+    max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hero-sub { margin-top: 4px; font-size: 12px; color: var(--el-text-color-secondary); }
-  .hero-progress { flex: 1; min-width: 220px; max-width: 380px; }
+  .hero-progress { flex: 1; min-width: 220px; }
   .progress-label { display: flex; justify-content: space-between; font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 6px; }
   .bar { height: 8px; background: var(--el-fill-color-light); border-radius: 4px; overflow: hidden; }
   .bar > i { display: block; height: 100%; background: var(--el-color-primary); border-radius: 4px; transition: width .4s; }
@@ -111,7 +116,7 @@
   <div class="hero-card">
     <div class="hero-badge"><el-icon><Monitor></Monitor></el-icon></div>
     <div>
-      <h2 class="hero-title">工作台</h2>
+      <h2 class="hero-title">工作台<span v-if="tenantLabel" class="tenant-chip">当前租户：[[ tenantLabel ]]</span></h2>
       <div class="hero-sub">账号 · 应用 · 权限 一站式管理</div>
     </div>
     <div class="hero-progress">
@@ -294,6 +299,13 @@ AdminUI.start('/admin-panel/dashboard/', {
     };
   },
   computed: {
+    // 当前登录用户所属租户：优先租户名，只有 ID 时回退编号；超管未模拟租户时为空
+    tenantLabel: function () {
+      var u = this.currentUser || {};
+      if (u.tenant_name) return u.tenant_name;
+      if (u.tenant_id) return '租户 #' + u.tenant_id;
+      return '';
+    },
     distList: function () {
       var items = this.loginDist || {};
       return Object.keys(items).map(function (label) {

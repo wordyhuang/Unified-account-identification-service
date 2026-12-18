@@ -15,7 +15,8 @@ from apps.audit.models import AuditLog
 from apps.invites.appearance import resolve_appearance
 from apps.invites.fields import FIELD_REGISTRY
 from apps.invites.models import (
-    InviteCode, ProfileCompletionCode, generate_code, generate_short_code,
+    InviteCode, ProfileCompletionCode, RegistrationApplication,
+    generate_code, generate_short_code,
 )
 from common.errors import ErrorCode
 from common.response import success, error
@@ -199,6 +200,7 @@ def invite_info(request, code):
     return Response(success({
         "require_phone": bool(code_obj.allowed_phones),
         "user_type": code_obj.user_type,
+        "requires_review": bool(code_obj.requires_review),
         "expires_at": code_obj.expires_at,
         "remaining_uses": (
             None if code_obj.max_uses is None
@@ -308,59 +310,49 @@ def invite_register(request, code):
     if email_value and User.objects.filter(tenant=code_obj.tenant, email=email_value).exists():
         return Response(error(ErrorCode.PARAM_INVALID, message="邮箱已被占用"), status=400)
 
-    # 按字段归属分流：User 字段直接落库，profile 字段写 UserProfile
-    user_kwargs = {}
-    profile_values = {}
-    for key, value in extra_values.items():
-        info = FIELD_REGISTRY.get(key) or INVITE_EXTRA_FIELDS.get(key)
-        if info.get("model") == "user":
-            user_kwargs[key] = value
-        else:
-            profile_values[key] = value
-
-    if not user_kwargs.get("nickname"):
-        user_kwargs["nickname"] = username
-    if phone:
-        user_kwargs["phone"] = phone
-
-    user = User.objects.create(
-        tenant=code_obj.tenant,
-        username=username,
-        user_type=code_obj.user_type,
-        **user_kwargs,
+    # 待审核申请的唯一性校验：避免同一用户名/手机号重复排队
+    pending_applications = RegistrationApplication.objects.filter(
+        tenant=code_obj.tenant, status="pending"
     )
-    user.set_password(password)
-    user.save(update_fields=["password"])
-
-    if profile_values:
-        profile, _ = UserProfile.objects.get_or_create(user=user)
-        for key, value in profile_values.items():
-            setattr(profile, key, value)
-        profile.save(update_fields=list(profile_values.keys()))
-
-    # 注册后自动入组：应用启用用户组准入时，邀请码上配置的组在此写入（幂等）
-    auto_group_ids = code_obj.auto_group_ids or []
-    if auto_group_ids:
-        from apps.users.models import UserGroup, UserGroupMember
-        valid_group_ids = list(
-            UserGroup.objects.filter(
-                id__in=auto_group_ids, tenant_id=code_obj.tenant_id
-            ).values_list("id", flat=True)
+    if pending_applications.filter(username=username).exists():
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="该用户名已提交审核，请等待管理员处理"),
+            status=400,
         )
-        for gid in valid_group_ids:
-            UserGroupMember.objects.get_or_create(group_id=gid, user=user)
-        if valid_group_ids:
-            AuditLog.objects.create(
-                tenant_id=code_obj.tenant_id,
-                actor_id=user.id,
-                actor_name=user.username,
-                action="invite.register.auto_group",
-                resource_type="user",
-                resource_id=user.id,
-                detail={"group_ids": valid_group_ids, "invite_code_id": code_obj.id},
-                ip_address=request.META.get("REMOTE_ADDR", ""),
-                user_agent=request.META.get("HTTP_USER_AGENT", "")[:512],
-            )
+    if phone and any(
+        str((item.extra_values or {}).get("phone") or "") == phone
+        for item in pending_applications
+    ):
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="该手机号已提交审核，请等待管理员处理"),
+            status=400,
+        )
+
+    # 需审核模式：注册信息先入库待审，管理员通过后才正式建号
+    if code_obj.requires_review:
+        from django.contrib.auth.hashers import make_password
+
+        from .services import create_registration_application
+
+        application = create_registration_application(
+            code_obj, username, password, extra_values, request=request
+        )
+        # 防刷频控②：待审提交同样计入单码每日上限
+        _throttle_count(_invite_daily_key(code_obj.id), ttl=90000)
+        return Response(success({
+            "pending": True,
+            "application_id": application.id,
+            "username": username,
+            "redirect_url": None,
+        }))
+
+    from .services import dispatch_register_webhook, provision_invite_user
+
+    user = provision_invite_user(
+        code_obj, username, password=password, extra_values=extra_values,
+        ip_address=request.META.get("REMOTE_ADDR", ""),
+        user_agent=request.META.get("HTTP_USER_AGENT", "")[:512],
+    )
 
     code_obj.used_count += 1
     if code_obj.max_uses is not None and code_obj.used_count >= code_obj.max_uses:
@@ -385,7 +377,7 @@ def invite_register(request, code):
     # 模式二：绑定接入应用时，返回成功页跳转地址并异步投递 Webhook
     redirect_url = None
     if code_obj.app_id:
-        from .services import build_success_url, dispatch_register_webhook
+        from .services import build_success_url
         redirect_url = build_success_url(code_obj.app, user)
         dispatch_register_webhook(code_obj.app, code_obj.tenant, user, code_obj, extra_values)
 

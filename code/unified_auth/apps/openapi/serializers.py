@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 
 class VerifyTokenSerializer(serializers.Serializer):
-    token = serializers.CharField(max_length=512)
+    token = serializers.CharField(max_length=4096)
 
 
 class AppTokenSerializer(serializers.Serializer):
@@ -64,11 +64,11 @@ class WeChatTokenSerializer(serializers.Serializer):
 
 
 class ProfileByTokenSerializer(serializers.Serializer):
-    access_token = serializers.CharField(max_length=512, help_text="用户的JWT AccessToken")
+    access_token = serializers.CharField(max_length=4096, help_text="用户的JWT AccessToken")
 
 
 class UpdateProfileByTokenSerializer(serializers.Serializer):
-    access_token = serializers.CharField(max_length=512, help_text="用户的JWT AccessToken")
+    access_token = serializers.CharField(max_length=4096, help_text="用户的JWT AccessToken")
     avatar = serializers.URLField(max_length=512, required=False, allow_null=True)
     real_name = serializers.CharField(max_length=64, required=False, allow_null=True)
     gender = serializers.ChoiceField(choices=["male", "female", "other"], required=False, allow_null=True)

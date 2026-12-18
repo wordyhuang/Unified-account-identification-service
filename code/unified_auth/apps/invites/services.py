@@ -108,6 +108,155 @@ def build_success_url(app, user):
     })
 
 
+# ==================== 注册建号 / 审核申请 ====================
+
+
+def _extra_field_info(key):
+    """注册字段元数据：档案字段注册表 + 注册页特殊字段（懒加载避免循环导入）。"""
+    from apps.invites.fields import FIELD_REGISTRY
+    from apps.invites.views import INVITE_EXTRA_FIELDS
+
+    return FIELD_REGISTRY.get(key) or INVITE_EXTRA_FIELDS.get(key)
+
+
+def serialize_extra_values(extra_values):
+    """注册附加字段转 JSON 可存储结构：date 值转 YYYY-MM-DD 字符串。"""
+    result = {}
+    for key, value in (extra_values or {}).items():
+        result[key] = value.isoformat() if hasattr(value, "isoformat") else value
+    return result
+
+
+def restore_extra_values(extra_values):
+    """待审字段还原：date 字段的 ISO 字符串转回日期对象，供审批建号写入档案。"""
+    from datetime import datetime
+
+    result = {}
+    for key, value in (extra_values or {}).items():
+        info = _extra_field_info(key)
+        if info and info.get("type") == "date" and isinstance(value, str):
+            try:
+                result[key] = datetime.strptime(value, "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            continue
+        result[key] = value
+    return result
+
+
+def create_registration_application(invite_code, username, password, extra_values, request=None):
+    """创建待审核注册申请：密码哈希后入库，并计入码使用次数与审计。"""
+    from django.contrib.auth.hashers import make_password
+
+    from apps.audit.models import AuditLog
+    from apps.invites.models import RegistrationApplication
+
+    ip_address = ""
+    user_agent = ""
+    if request is not None:
+        ip_address = request.META.get("REMOTE_ADDR", "")
+        user_agent = request.META.get("HTTP_USER_AGENT", "")
+
+    application = RegistrationApplication.objects.create(
+        tenant_id=invite_code.tenant_id,
+        invite_code=invite_code,
+        username=username,
+        password_hash=make_password(password),
+        user_type=invite_code.user_type,
+        extra_values=serialize_extra_values(extra_values),
+        ip_address=ip_address or None,
+        user_agent=user_agent[:512] or None,
+    )
+
+    invite_code.used_count += 1
+    if invite_code.max_uses is not None and invite_code.used_count >= invite_code.max_uses:
+        invite_code.status = 0
+    invite_code.save(update_fields=["used_count", "status", "updated_at"])
+
+    AuditLog.objects.create(
+        tenant_id=invite_code.tenant_id,
+        actor_name=username,
+        action="invite.register.pending",
+        resource_type="registration_application",
+        resource_id=application.id,
+        detail={"invite_code_id": invite_code.id, "user_type": invite_code.user_type},
+        ip_address=ip_address or None,
+        user_agent=user_agent[:512] or None,
+    )
+    return application
+
+
+def provision_invite_user(
+    invite_code, username, *, password=None, password_hash=None, extra_values=None,
+    ip_address="", user_agent="",
+):
+    """按邀请码配置创建用户：User 字段落库、档案字段写 UserProfile、注册后自动入组。
+
+    直接注册传 password 明文；审核通过传 password_hash，直接复用申请中的哈希。
+    """
+    from apps.accounts.models import User, UserProfile
+    from apps.audit.models import AuditLog
+
+    extra_values = extra_values or {}
+    user_kwargs = {}
+    profile_values = {}
+    for key, value in extra_values.items():
+        info = _extra_field_info(key)
+        if info is None:
+            continue
+        if info.get("model") == "user":
+            user_kwargs[key] = value
+        else:
+            profile_values[key] = value
+    if not user_kwargs.get("nickname"):
+        user_kwargs["nickname"] = username
+
+    user = User.objects.create(
+        tenant=invite_code.tenant,
+        username=username,
+        user_type=invite_code.user_type,
+        **user_kwargs,
+    )
+    if password_hash:
+        user.password = password_hash
+        user.save(update_fields=["password"])
+    else:
+        user.set_password(password)
+        user.save(update_fields=["password"])
+
+    if profile_values:
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        for key, value in profile_values.items():
+            setattr(profile, key, value)
+        profile.save(update_fields=list(profile_values.keys()))
+
+    # 注册后自动入组：应用启用用户组准入时，邀请码上配置的组在此写入（幂等）
+    auto_group_ids = invite_code.auto_group_ids or []
+    if auto_group_ids:
+        from apps.users.models import UserGroup, UserGroupMember
+
+        valid_group_ids = list(
+            UserGroup.objects.filter(
+                id__in=auto_group_ids, tenant_id=invite_code.tenant_id
+            ).values_list("id", flat=True)
+        )
+        for group_id in valid_group_ids:
+            UserGroupMember.objects.get_or_create(group_id=group_id, user=user)
+        if valid_group_ids:
+            AuditLog.objects.create(
+                tenant_id=invite_code.tenant_id,
+                actor_id=user.id,
+                actor_name=user.username,
+                action="invite.register.auto_group",
+                resource_type="user",
+                resource_id=user.id,
+                detail={"group_ids": valid_group_ids, "invite_code_id": invite_code.id},
+                ip_address=ip_address or None,
+                user_agent=user_agent[:512] or None,
+            )
+    return user
+
+
 def _json_safe(value):
     if hasattr(value, "isoformat"):
         return value.isoformat()

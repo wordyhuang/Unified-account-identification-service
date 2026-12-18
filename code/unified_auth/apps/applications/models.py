@@ -18,6 +18,16 @@ class Application(models.Model):
     registration_page_url = models.URLField(max_length=512, blank=True, default="", verbose_name="邀请注册页地址")
     registration_success_url = models.URLField(max_length=512, blank=True, default="", verbose_name="注册成功跳转地址")
     webhook_url = models.URLField(max_length=512, blank=True, default="", verbose_name="注册事件回调地址")
+    # 用户密码修改页接入：平台自带页 / 应用自定义页（地址 origin 同样须命中 cors_origins）
+    password_change_mode = models.CharField(
+        max_length=16,
+        choices=(("builtin", "平台自带"), ("custom", "应用自定义")),
+        default="builtin",
+        verbose_name="密码修改页模式",
+    )
+    password_change_page_url = models.URLField(
+        max_length=512, blank=True, default="", verbose_name="应用自定义密码修改页地址"
+    )
     default_access_user_types = CompatibleJSONField(
         null=True, blank=True, default=list,
         verbose_name="默认允许访问的用户类型",
@@ -29,6 +39,22 @@ class Application(models.Model):
     wechat_mp_app_secret = models.CharField(max_length=256, null=True, blank=True, verbose_name="微信小程序AppSecret")
     wechat_web_app_id = models.CharField(max_length=64, null=True, blank=True, verbose_name="微信网页AppID")
     wechat_web_app_secret = models.CharField(max_length=256, null=True, blank=True, verbose_name="微信网页AppSecret")
+
+    # 企业微信登录配置
+    wechat_work_corpid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信CorpID")
+    wechat_work_agentid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信AgentId")
+    wechat_work_secret = models.CharField(max_length=256, null=True, blank=True, verbose_name="企业微信Secret")
+
+    UNPERSISTED_USER_POLICY_CHOICES = (
+        ("auto_create", "自动创建本地用户"),
+        ("pass_without_persist", "登录放行不落库"),
+    )
+    unpersisted_user_policy = models.CharField(
+        max_length=32,
+        choices=UNPERSISTED_USER_POLICY_CHOICES,
+        default="auto_create",
+        verbose_name="未落库用户处理方式",
+    )
 
     status = models.BooleanField(default=True, verbose_name="状态")
     created_at = models.DateTimeField(auto_now_add=True)

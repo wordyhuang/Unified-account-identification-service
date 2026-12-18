@@ -1,7 +1,10 @@
 from django.urls import path
 from . import views
+from . import wechat_work_views
 
 urlpatterns = [
+    path("wechat_work/authorize", wechat_work_views.authorize, name="auth-wechat-work-authorize"),
+    path("wechat_work/callback", wechat_work_views.callback, name="auth-wechat-work-callback"),
     path("login", views.login, name="auth-login"),
     path("sms/send", views.sms_send, name="auth-sms-send"),
     path("sms/verify", views.sms_verify, name="auth-sms-verify"),
@@ -14,5 +17,6 @@ urlpatterns = [
     path("logout", views.logout, name="auth-logout"),
     path("me", views.userinfo, name="auth-me"),
     path("me/password", views.change_password, name="auth-change-password"),
+    path("me/password/entry", views.password_change_entry, name="auth-password-change-entry"),
     path("me/profile", views.profile, name="auth-profile"),
 ]

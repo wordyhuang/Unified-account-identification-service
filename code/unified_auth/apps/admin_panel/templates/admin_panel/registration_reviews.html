@@ -1,0 +1,44 @@
+{% extends "admin_panel/base.html" %}
+{% load static %}
+
+{% block title %}注册审核{% endblock %}
+
+{% block head %}
+<style>
+  .muted { color: var(--el-text-color-secondary); font-size: 12px; }
+  .review-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .review-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px;
+    background: var(--el-color-warning); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+  .review-badge-pass { background: var(--el-color-success); }
+  .review-badge-reject { background: var(--el-color-danger); }
+  /* 审核列表操作列：通过/拒绝与「查看内容」统一间距（EP 相邻按钮自带 margin-left，这里归零由 gap 控制） */
+  .review-ops { display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .review-ops .el-button { margin-left: 0 !important; }
+  /* 「查看内容」弹窗里的长文本（如个人简介）保持换行、自动折行 */
+  .detail-value { word-break: break-all; white-space: pre-wrap; }
+  .pager-row { display: flex; justify-content: flex-end; margin-top: 12px; }
+  .code-text { font-family: monospace; font-size: 12px; word-break: break-all; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-flex">
+<wd-tips type="box" class="page-tips">
+  注册审核用于处理「需审核」邀请码产生的注册申请：申请提交后不会立即创建账号，管理员在此通过后才会正式建号并下发账号；
+  拒绝不影响邀请码继续使用，已处理记录保留可追溯。
+</wd-tips>
+
+<wd-panel shadow="never" class="page-card">
+  <registration-reviews-panel ref="reviewsRef" show-filter-tag></registration-reviews-panel>
+</wd-panel>
+</div>
+{% endblock %}
+
+{% block script %}
+<script src="{% static 'admin_panel/js/registration_reviews_panel.js' %}?v=20261214b"></script>
+<script>
+AdminUI.start('/admin-panel/registration-reviews/', {
+  components: { RegistrationReviewsPanel: window.RegistrationReviewsPanel }
+});
+</script>
+{% endblock %}

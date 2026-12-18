@@ -36,7 +36,7 @@ class WechatLoginSerializer(serializers.Serializer):
 
 
 class RefreshSerializer(serializers.Serializer):
-    refresh_token = serializers.CharField(max_length=512)
+    refresh_token = serializers.CharField(max_length=4096)
 
 
 class UserInfoSerializer(serializers.ModelSerializer):
@@ -72,6 +72,12 @@ class UpdateUserInfoSerializer(serializers.Serializer):
 
 
 class ChangePasswordSerializer(serializers.Serializer):
+    old_password = serializers.CharField(max_length=256)
+    new_password = serializers.CharField(max_length=256, min_length=8)
+
+
+class PasswordChangeSubmitSerializer(serializers.Serializer):
+    session_token = serializers.CharField(max_length=256)
     old_password = serializers.CharField(max_length=256)
     new_password = serializers.CharField(max_length=256, min_length=8)
 
