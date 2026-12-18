@@ -7,7 +7,7 @@ class VerifyTokenSerializer(serializers.Serializer):
 
 class AppTokenSerializer(serializers.Serializer):
     app_key = serializers.CharField(max_length=64)
-    app_secret = serializers.CharField(max_length=128)
+    app_secret = serializers.CharField(max_length=512)
 
 
 class CreateUserSerializer(serializers.Serializer):

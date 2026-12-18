@@ -79,12 +79,12 @@ class AdminUpdateAppSerializer(serializers.Serializer):
     password_change_page_url = serializers.URLField(max_length=512, required=False, allow_blank=True, allow_null=True)
     role_ids = serializers.ListField(child=serializers.IntegerField(), required=False, allow_null=True)
     wechat_mp_app_id = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
-    wechat_mp_app_secret = serializers.CharField(max_length=256, required=False, allow_null=True, allow_blank=True)
+    wechat_mp_app_secret = serializers.CharField(max_length=512, required=False, allow_null=True, allow_blank=True)
     wechat_web_app_id = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
-    wechat_web_app_secret = serializers.CharField(max_length=256, required=False, allow_null=True, allow_blank=True)
+    wechat_web_app_secret = serializers.CharField(max_length=512, required=False, allow_null=True, allow_blank=True)
     wechat_work_corpid = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
     wechat_work_agentid = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
-    wechat_work_secret = serializers.CharField(max_length=256, required=False, allow_null=True, allow_blank=True)
+    wechat_work_secret = serializers.CharField(max_length=512, required=False, allow_null=True, allow_blank=True)
     unpersisted_user_policy = serializers.ChoiceField(
         choices=("auto_create", "pass_without_persist"),
         required=False, allow_null=False, allow_blank=False,

@@ -28,6 +28,13 @@ def error(code, message=None, data=None):
     return api_response(code, data, message)
 
 
+def apply_no_store(response):
+    """Token/密钥等敏感响应禁止浏览器与代理缓存"""
+    response["Cache-Control"] = "no-store"
+    response["Pragma"] = "no-cache"
+    return response
+
+
 def _extract_error_message(detail):
     """从 DRF 错误详情中提取可读的错误消息"""
     if isinstance(detail, dict):

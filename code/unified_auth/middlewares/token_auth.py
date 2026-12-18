@@ -1,8 +1,15 @@
+import time
+
+from django.conf import settings
 from django.http import JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from common.response import api_response
 from common.errors import ErrorCode
 from common.utils import decode_access_token
+from common.token_security import (
+    CacheUnavailableError,
+    is_token_revoked,
+)
 from apps.accounts.models import User
 
 
@@ -85,12 +92,39 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
         if payload is None:
             return JsonResponse(api_response(ErrorCode.TOKEN_EXPIRED), status=401)
 
+        token_error = self._validate_token_type_and_claims(payload)
+        if token_error:
+            return token_error
+
+        try:
+            if self._is_revoked(payload):
+                return JsonResponse(
+                    api_response(ErrorCode.TOKEN_INVALID, message="Token 已失效"),
+                    status=401,
+                )
+        except CacheUnavailableError:
+            return JsonResponse(api_response(ErrorCode.INTERNAL_ERROR), status=503)
+
+        request.token_payload = payload
+        request.token_sid = payload.get("sid")
+        request.token_jti = payload.get("jti")
+
         # 临时身份 Token（未落库用户）：必须在任何 User 查询之前分流
         if payload.get("transient") is True:
             return self._handle_transient(request, payload)
 
+        # URL 应用上下文与用户 Token 应用归属必须一致
+        app_error = self._validate_url_app_binding(request, payload)
+        if app_error:
+            return app_error
+
         try:
             user = User.objects.get(id=payload["user_id"], status=1)
+            if payload.get("tenant_id") and user.tenant_id != payload.get("tenant_id"):
+                return JsonResponse(
+                    api_response(ErrorCode.TOKEN_INVALID, message="Token 租户不匹配"),
+                    status=401,
+                )
             if payload.get("app_id"):
                 from apps.applications.models import Application
                 from apps.users.access import evaluate_app_access
@@ -103,6 +137,11 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
                         api_response(ErrorCode.APP_KEY_INVALID, message="应用不存在或已停用"),
                         status=403,
                     )
+                if payload.get("tenant_id") and app.tenant_id != payload.get("tenant_id"):
+                    return JsonResponse(
+                        api_response(ErrorCode.TOKEN_INVALID, message="Token 租户不匹配"),
+                        status=401,
+                    )
                 allowed, _reason, _group_id = evaluate_app_access(user, app)
                 if not allowed:
                     return JsonResponse(
@@ -112,6 +151,8 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
             return JsonResponse(
                 api_response(ErrorCode.USER_NOT_FOUND), status=401
             )
+        except KeyError:
+            return JsonResponse(api_response(ErrorCode.TOKEN_INVALID), status=401)
 
         request.user = user
         request.user_id = user.id
@@ -126,6 +167,60 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
                     api_response(ErrorCode.PASSWORD_CHANGE_REQUIRED),
                     status=403,
                 )
+        return None
+
+    def _validate_token_type_and_claims(self, payload):
+        token_type = payload.get("token_type")
+        if not token_type:
+            # 旧 Token 无 token_type：仅在显式宽限窗口内允许
+            grace = int(getattr(settings, "TOKEN_LEGACY_GRACE_SECONDS", 0) or 0)
+            issued_at = payload.get("iat")
+            if grace <= 0 or not issued_at:
+                return JsonResponse(
+                    api_response(ErrorCode.TOKEN_INVALID, message="Token 类型无效"),
+                    status=401,
+                )
+            try:
+                if int(time.time()) - int(issued_at) > grace:
+                    return JsonResponse(
+                        api_response(ErrorCode.TOKEN_INVALID, message="Token 版本已失效"),
+                        status=401,
+                    )
+            except (TypeError, ValueError):
+                return JsonResponse(api_response(ErrorCode.TOKEN_INVALID), status=401)
+            return None
+        if token_type != "access":
+            return JsonResponse(
+                api_response(ErrorCode.TOKEN_INVALID, message="Token 类型无效"),
+                status=401,
+            )
+        if not payload.get("jti"):
+            return JsonResponse(api_response(ErrorCode.TOKEN_INVALID), status=401)
+        return None
+
+    def _is_revoked(self, payload):
+        if not payload.get("token_type"):
+            return False
+        return is_token_revoked(jti=payload.get("jti"), sid=payload.get("sid"))
+
+    def _validate_url_app_binding(self, request, payload):
+        url_app = getattr(request, "app", None)
+        if url_app is None:
+            return None
+        payload_app_id = payload.get("app_id")
+        payload_tenant_id = payload.get("tenant_id")
+        if not payload_app_id:
+            return JsonResponse(
+                api_response(ErrorCode.TOKEN_INVALID, message="Token 缺少应用归属"),
+                status=401,
+            )
+        if str(payload_app_id) != str(url_app.id) or (
+            payload_tenant_id and payload_tenant_id != url_app.tenant_id
+        ):
+            return JsonResponse(
+                api_response(ErrorCode.USER_ACCESS_DENIED, message="Token 与应用不匹配"),
+                status=403,
+            )
         return None
 
     def _handle_transient(self, request, payload):
@@ -149,6 +244,11 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
             return JsonResponse(api_response(ErrorCode.APP_KEY_INVALID), status=403)
         if not app.status:
             return JsonResponse(api_response(ErrorCode.APP_DISABLED), status=403)
+
+        # (3.1) URL 应用上下文与临时 Token 应用归属必须一致
+        app_error = self._validate_url_app_binding(request, payload)
+        if app_error:
+            return app_error
 
         # (4) 准入策略实时校验
         if app.unpersisted_user_policy != "pass_without_persist" or \

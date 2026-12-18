@@ -29,6 +29,11 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
                 api_response(ErrorCode.TOKEN_INVALID, message="非应用Token"),
                 status=401,
             )
+        if not payload.get("app_id"):
+            return None, JsonResponse(
+                api_response(ErrorCode.TOKEN_INVALID, message="应用Token缺少应用标识"),
+                status=401,
+            )
         try:
             app = Application.objects.get(id=payload["app_id"], status=True)
         except Application.DoesNotExist:
@@ -122,7 +127,7 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
                     api_response(ErrorCode.TOKEN_EXPIRED, message="应用Token无效或已过期"),
                     status=401,
                 )
-            if payload.get("token_type") != "app":
+            if payload.get("token_type") != "app" or not payload.get("app_id"):
                 return JsonResponse(
                     api_response(ErrorCode.TOKEN_INVALID, message="非应用Token"),
                     status=401,

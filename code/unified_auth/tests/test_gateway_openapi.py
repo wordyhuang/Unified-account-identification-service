@@ -915,72 +915,72 @@ class TestGatewayAuthApi:
         data = json.loads(resp.content)
         assert data["code"] < 0
 
-    def test_get_auth_userinfo(self, api_client, app_access_token, staff_auth_headers):
+    def test_get_auth_userinfo(self, api_client, app_access_token, staff_app_headers):
         """TC-GW-049: 获取当前用户信息 — 成功"""
-        resp = api_client.get(f"/api/v1/auth/me?access_token={app_access_token}", **staff_auth_headers)
+        resp = api_client.get(f"/api/v1/auth/me?access_token={app_access_token}", **staff_app_headers)
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert data["data"]["username"] == "staff_user"
         assert "tags" in data["data"]
 
-    def test_update_auth_me(self, api_client, app_access_token, staff_auth_headers, staff_user):
+    def test_update_auth_me(self, api_client, app_access_token, staff_app_headers, staff_user):
         """TC-GW-051: 更新当前用户信息 — 成功"""
         resp = api_client.put(
             f"/api/v1/auth/me?access_token={app_access_token}",
             {"nickname": "NewNickname", "email": "new@example.com"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
         staff_user.refresh_from_db()
         assert staff_user.nickname == "NewNickname"
 
-    def test_change_password_success(self, api_client, app_access_token, staff_auth_headers):
+    def test_change_password_success(self, api_client, app_access_token, staff_app_headers):
         """TC-GW-052: 修改密码 — 成功"""
         resp = api_client.patch(
             f"/api/v1/auth/me/password?access_token={app_access_token}",
             {"old_password": "test1234", "new_password": "newpass1234"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
 
-    def test_change_password_wrong_old(self, api_client, app_access_token, staff_auth_headers):
+    def test_change_password_wrong_old(self, api_client, app_access_token, staff_app_headers):
         """TC-GW-053: 修改密码 — 原密码错误"""
         resp = api_client.patch(
             f"/api/v1/auth/me/password?access_token={app_access_token}",
             {"old_password": "wrong_pass", "new_password": "newpass1234"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == -10602
         assert "原密码错误" in data["message"]
 
-    def test_get_auth_me_profile(self, api_client, app_access_token, staff_auth_headers):
+    def test_get_auth_me_profile(self, api_client, app_access_token, staff_app_headers):
         """TC-GW-054: 获取用户资料 — 成功"""
-        resp = api_client.get(f"/api/v1/auth/me/profile?access_token={app_access_token}", **staff_auth_headers)
+        resp = api_client.get(f"/api/v1/auth/me/profile?access_token={app_access_token}", **staff_app_headers)
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert "id" in data["data"]
         assert "tags" in data["data"]
 
-    def test_update_auth_me_profile(self, api_client, app_access_token, staff_auth_headers):
+    def test_update_auth_me_profile(self, api_client, app_access_token, staff_app_headers):
         """TC-GW-055: 更新用户资料 — 成功"""
         resp = api_client.put(
             f"/api/v1/auth/me/profile?access_token={app_access_token}",
             {"real_name": "张三", "gender": "male", "job_title": "工程师", "company": "测试公司"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert "profile_id" in data["data"]
 
-    def test_logout(self, api_client, app_access_token, staff_auth_headers):
+    def test_logout(self, api_client, app_access_token, staff_app_headers):
         """TC-GW-056: 登出 — 成功"""
-        resp = api_client.post(f"/api/v1/auth/logout?access_token={app_access_token}", **staff_auth_headers)
+        resp = api_client.post(f"/api/v1/auth/logout?access_token={app_access_token}", **staff_app_headers)
         data = json.loads(resp.content)
         assert data["code"] == 0

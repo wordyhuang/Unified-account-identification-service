@@ -156,6 +156,40 @@ if not JWT_SECRET_KEY:
     import secrets
     JWT_SECRET_KEY = secrets.token_urlsafe(64)
 
+# ==================== 敏感字段加密与 Token 安全 ====================
+FIELD_ENCRYPTION_KEY = os.getenv('FIELD_ENCRYPTION_KEY', '')
+if not FIELD_ENCRYPTION_KEY:
+    if not DEBUG:
+        raise ValueError("FIELD_ENCRYPTION_KEY environment variable must be set in production")
+    # 仅开发/测试环境使用的固定测试密钥（64 位 hex，32 字节）
+    FIELD_ENCRYPTION_KEY = '5a' * 32
+
+# 旧 Token（无 token_type/jti）宽限秒数，默认 0 表示严格失效
+TOKEN_LEGACY_GRACE_SECONDS = int(os.getenv('TOKEN_LEGACY_GRACE_SECONDS', '0'))
+# 是否允许本地缓存承载撤销/重放等安全状态（生产环境必须为 False）
+ALLOW_LOCAL_SECURITY_CACHE = os.getenv(
+    'ALLOW_LOCAL_SECURITY_CACHE', 'true' if DEBUG else 'false'
+).lower() == 'true'
+
+# 统一日志脱敏，避免 Secret/Token 进入日志
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {
+        'redaction': {'()': 'common.logging_filters.RedactionFilter'},
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'filters': ['redaction'],
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': os.getenv('LOG_LEVEL', 'INFO'),
+    },
+}
+
 # ==================== 短信限频策略 ====================
 SMS_PHONE_COOLDOWN_SECONDS = int(os.getenv('SMS_PHONE_COOLDOWN_SECONDS', '60'))
 SMS_PHONE_DAILY_LIMIT = int(os.getenv('SMS_PHONE_DAILY_LIMIT', '50'))

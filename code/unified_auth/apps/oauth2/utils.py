@@ -27,4 +27,7 @@ def generate_auth_code(app: Application, user: User, redirect_uri: str, state: s
 
 
 def verify_app_secret(app: Application, app_secret_input: str) -> bool:
-    return app_secret_input == app.app_secret
+    import hmac
+    stored = app.app_secret or ""
+    provided = app_secret_input or ""
+    return hmac.compare_digest(str(provided).encode("utf-8"), str(stored).encode("utf-8"))

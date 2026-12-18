@@ -63,7 +63,8 @@ def get_wechat_work_token(app_id, corpid, secret):
             {"corpid": corpid, "corpsecret": secret},
         )
     except Exception as exc:
-        logger.error("企业微信获取 access_token 调用失败: %s", exc)
+        from common.redaction import redact_text
+        logger.error("企业微信获取 access_token 调用失败: %s", redact_text(exc))
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502
         )
@@ -92,7 +93,8 @@ def get_user_identity(access_token, code):
             {"access_token": access_token, "code": code},
         )
     except Exception as exc:
-        logger.error("企业微信获取用户身份调用失败: %s", exc)
+        from common.redaction import redact_text
+        logger.error("企业微信获取用户身份调用失败: %s", redact_text(exc))
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502
         )
@@ -134,7 +136,8 @@ def get_user_detail(access_token, userid, user_ticket=None):
                 {"access_token": access_token, "userid": userid},
             )
     except Exception as exc:
-        logger.warning("企业微信获取成员详情调用失败，降级为空详情: %s", exc)
+        from common.redaction import redact_text
+        logger.warning("企业微信获取成员详情调用失败，降级为空详情: %s", redact_text(exc))
         return {}
 
     errcode = data.get("errcode", 0)

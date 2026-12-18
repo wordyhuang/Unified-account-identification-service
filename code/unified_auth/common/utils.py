@@ -1,17 +1,31 @@
 import jwt
 import json
 import os
+import uuid
 import bcrypt
 from datetime import datetime, timedelta, timezone
 from django.conf import settings
 
 
-def create_access_token(payload: dict) -> str:
+def new_session_id() -> str:
+    return uuid.uuid4().hex
+
+
+def create_access_token(payload: dict, expires_seconds: int = None) -> str:
     data = payload.copy()
-    data["exp"] = datetime.now(timezone.utc) + timedelta(
-        minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES
-    )
-    data["iat"] = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    if not data.get("token_type"):
+        data["token_type"] = "access"
+    data.setdefault("jti", uuid.uuid4().hex)
+    if data["token_type"] != "app":
+        data.setdefault("sid", new_session_id())
+    if expires_seconds is not None:
+        data["exp"] = now + timedelta(seconds=expires_seconds)
+    else:
+        data["exp"] = now + timedelta(
+            minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES
+        )
+    data["iat"] = now
     return jwt.encode(data, settings.JWT_SECRET_KEY, algorithm="HS256")
 
 
@@ -24,11 +38,17 @@ def decode_access_token(token: str) -> dict:
         return None
 
 
-def generate_refresh_token(payload: dict) -> str:
+def generate_refresh_token(payload: dict, expires_seconds: int = None) -> str:
     data = payload.copy()
-    data["exp"] = datetime.now(timezone.utc) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)
-    data["iat"] = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
     data["token_type"] = "refresh"
+    data.setdefault("jti", uuid.uuid4().hex)
+    data.setdefault("sid", new_session_id())
+    if expires_seconds is not None:
+        data["exp"] = now + timedelta(seconds=expires_seconds)
+    else:
+        data["exp"] = now + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)
+    data["iat"] = now
     return jwt.encode(data, settings.JWT_SECRET_KEY, algorithm="HS256")
 
 

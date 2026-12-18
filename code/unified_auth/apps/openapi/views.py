@@ -5,9 +5,15 @@ import requests
 from django.db.models import Q
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from common.response import success, error
+from common.response import success, error, apply_no_store
 from common.errors import ErrorCode
 from common.utils import decode_access_token, create_access_token
+from common.token_security import (
+    CacheUnavailableError,
+    assert_not_revoked,
+    is_valid_access_payload,
+)
+from common.redaction import redact_text
 from apps.accounts.models import User, Department, UserProfile
 from apps.accounts.serializers import UserInfoSerializer
 from apps.applications.models import Application
@@ -58,24 +64,29 @@ def app_token(request):
     if not ser.is_valid():
         return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
 
-    try:
-        app = Application.objects.get(
-            app_key=ser.validated_data["app_key"],
-            app_secret=ser.validated_data["app_secret"],
-            status=True,
-        )
-    except Application.DoesNotExist:
+    import hmac
+
+    app = Application.objects.filter(
+        app_key=ser.validated_data["app_key"],
+        status=True,
+    ).first()
+    if app is None:
+        return Response(error(ErrorCode.APP_KEY_INVALID), status=401)
+    provided_secret = str(ser.validated_data["app_secret"] or "")
+    stored_secret = str(app.app_secret or "")
+    if not hmac.compare_digest(provided_secret.encode("utf-8"), stored_secret.encode("utf-8")):
         return Response(error(ErrorCode.APP_KEY_INVALID), status=401)
 
     access_token = create_access_token({
         "app_id": app.id,
+        "app_key": app.app_key,
         "tenant_id": app.tenant_id,
         "token_type": "app",
     })
-    return Response(success({
+    return apply_no_store(Response(success({
         "access_token": access_token,
         "expires_in": 7200,
-    }))
+    })))
 
 
 @api_view(["POST"])
@@ -116,8 +127,13 @@ def verify_token(request):
     }
 
     payload = decode_access_token(ser.validated_data["token"])
-    if payload is None:
+    if payload is None or not is_valid_access_payload(payload):
         return Response(success(invalid_result))
+    try:
+        if assert_not_revoked(payload):
+            return Response(success(invalid_result))
+    except CacheUnavailableError:
+        return Response(error(ErrorCode.INTERNAL_ERROR), status=503)
 
     # 临时身份 Token 校验（未落库用户）
     if payload.get("transient") is True:
@@ -548,8 +564,13 @@ def user_profile_by_token(request):
         return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
 
     payload = decode_access_token(ser.validated_data["access_token"])
-    if payload is None:
+    if payload is None or not is_valid_access_payload(payload):
         return Response(error(ErrorCode.TOKEN_INVALID), status=401)
+    try:
+        if assert_not_revoked(payload):
+            return Response(error(ErrorCode.TOKEN_INVALID), status=401)
+    except CacheUnavailableError:
+        return Response(error(ErrorCode.INTERNAL_ERROR), status=503)
 
     # 临时身份：PUT 明确拒绝；GET 走只读分支（不落库、不查询 DB 用户）
     if payload.get("transient") is True:
@@ -754,7 +775,7 @@ def _fetch_access_token_from_wechat(app_id, app_secret):
     data = resp.json()
     if "access_token" in data:
         return data["access_token"]
-    logger.error("微信获取access_token失败: %s, app_id=%s", data, app_id)
+    logger.error("微信获取access_token失败: %s, app_id=%s", redact_text(data), app_id)
     return None
 
 
@@ -843,7 +864,7 @@ def get_phone_number(request):
     data = resp.json()
 
     if data.get("errcode") != 0:
-        logger.error("微信获取手机号失败: %s", data)
+        logger.error("微信获取手机号失败: %s", redact_text(data))
         return Response(error(ErrorCode.WECHAT_API_ERROR, message=data.get("errmsg", "微信接口调用失败")), status=502)
 
     phone_info = data.get("phone_info", {})

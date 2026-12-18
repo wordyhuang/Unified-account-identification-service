@@ -125,6 +125,30 @@ def normal_auth_headers(normal_user):
     return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
 
 
+def _app_bound_token(user, app):
+    return create_access_token({
+        "user_id": user.id,
+        "tenant_id": user.tenant_id,
+        "user_type": user.user_type,
+        "app_id": app.id,
+        "app_key": app.app_key,
+        "provider": "password",
+        "login_mode": "password",
+    })
+
+
+@pytest.fixture
+def staff_app_headers(staff_user, app):
+    token = _app_bound_token(staff_user, app)
+    return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+
+@pytest.fixture
+def normal_app_headers(normal_user, app):
+    token = _app_bound_token(normal_user, app)
+    return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+
 @pytest.fixture
 def app(tenant_default):
     app_secret = "test_secret_key_for_signing"
@@ -133,6 +157,7 @@ def app(tenant_default):
         name="测试应用",
         app_key="test_key_001",
         app_secret=app_secret,
+        default_access_user_types=["internal", "external"],
     )
     return app
 

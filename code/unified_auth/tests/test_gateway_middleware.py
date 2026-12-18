@@ -87,9 +87,9 @@ class TestAppSignatureAuth:
 class TestTokenAuth:
     """TC-GW-007~012: Token 认证"""
 
-    def test_valid_token(self, api_client, staff_auth_headers, app_access_token):
+    def test_valid_token(self, api_client, staff_app_headers, app_access_token):
         """TC-GW-007: Token 认证 — 有效 Token"""
-        resp = api_client.get(f"/api/v1/auth/me?access_token={app_access_token}", **staff_auth_headers)
+        resp = api_client.get(f"/api/v1/auth/me?access_token={app_access_token}", **staff_app_headers)
         assert resp.status_code == 200
 
     def test_invalid_token(self, api_client, invalid_token_headers, app_access_token):
@@ -133,22 +133,22 @@ class TestPermissionCheck:
 class TestAuditLog:
     """TC-GW-016~018: 审计日志"""
 
-    def test_write_operation_records_log(self, api_client, staff_auth_headers, app_access_token):
+    def test_write_operation_records_log(self, api_client, staff_app_headers, app_access_token):
         """TC-GW-016: 审计日志 — 写操作记录"""
         before_count = AuditLog.objects.count()
         api_client.put(
             f"/api/v1/auth/me?access_token={app_access_token}",
             {"nickname": "审计测试"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         after_count = AuditLog.objects.count()
         assert after_count > before_count
 
-    def test_get_operation_not_recorded(self, api_client, staff_auth_headers, app_access_token):
+    def test_get_operation_not_recorded(self, api_client, staff_app_headers, app_access_token):
         """TC-GW-017: 审计日志 — GET 操作不记录"""
         before_count = AuditLog.objects.count()
-        api_client.get(f"/api/v1/auth/me?access_token={app_access_token}", **staff_auth_headers)
+        api_client.get(f"/api/v1/auth/me?access_token={app_access_token}", **staff_app_headers)
         after_count = AuditLog.objects.count()
         assert after_count == before_count
 

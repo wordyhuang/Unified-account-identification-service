@@ -484,7 +484,7 @@ class TestTokenRefresh:
         assert data["code"] < 0
 
     def test_refresh_token_rotation(self, api_client, staff_user, app_access_token):
-        """TC-AUTH-016: Token 刷新 — token 轮换策略（JWT 无状态模式，旧token在有效期内仍可刷新）"""
+        """TC-AUTH-016: Token 刷新 — 一次性轮换，旧 refresh_token 重用被拒绝并撤销会话"""
         login_resp = api_client.post(
             _url("/api/v1/auth/login", app_access_token),
             {"username": "staff_user", "password": "test1234"},
@@ -497,7 +497,9 @@ class TestTokenRefresh:
             {"refresh_token": refresh_token},
             content_type="application/json",
         )
-        assert json.loads(resp1.content)["code"] == 0
+        data1 = json.loads(resp1.content)
+        assert data1["code"] == 0
+        new_refresh_token = data1["data"]["refresh_token"]
 
         resp2 = api_client.post(
             _url("/api/v1/auth/token/refresh", app_access_token),
@@ -505,18 +507,25 @@ class TestTokenRefresh:
             content_type="application/json",
         )
         data2 = json.loads(resp2.content)
-        # JWT 模式的 refresh token 在有效期内无服务端状态，旧 token 仍可刷新
-        assert data2["code"] == 0
+        assert data2["code"] < 0
+
+        # 重放触发整会话撤销：新签发的 refresh_token 也失效
+        resp3 = api_client.post(
+            _url("/api/v1/auth/token/refresh", app_access_token),
+            {"refresh_token": new_refresh_token},
+            content_type="application/json",
+        )
+        assert json.loads(resp3.content)["code"] < 0
 
 
 class TestLogout:
     """TC-AUTH-017: 登出"""
 
-    def test_logout(self, api_client, staff_auth_headers, app_access_token):
+    def test_logout(self, api_client, staff_app_headers, app_access_token):
         """TC-AUTH-017: 登出成功"""
         resp = api_client.post(
             _url("/api/v1/auth/logout", app_access_token),
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
@@ -525,9 +534,9 @@ class TestLogout:
 class TestUserInfo:
     """TC-AUTH-018~020: 用户信息"""
 
-    def test_userinfo_success(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_userinfo_success(self, api_client, staff_user, staff_app_headers, app_access_token):
         """TC-AUTH-018: 获取用户信息 — 成功"""
-        resp = api_client.get(_url("/api/v1/auth/me", app_access_token), **staff_auth_headers)
+        resp = api_client.get(_url("/api/v1/auth/me", app_access_token), **staff_app_headers)
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert data["data"]["username"] == "staff_user"
@@ -556,13 +565,13 @@ class TestUserInfo:
 class TestUpdateUserInfo:
     """TC-AUTH-021: 修改用户信息"""
 
-    def test_update_userinfo_success(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_update_userinfo_success(self, api_client, staff_user, staff_app_headers, app_access_token):
         """TC-AUTH-021: 修改用户信息 — 成功"""
         resp = api_client.put(
             _url("/api/v1/auth/me", app_access_token),
             {"nickname": "新昵称", "email": "new@test.com"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
@@ -571,29 +580,23 @@ class TestUpdateUserInfo:
         assert staff_user.nickname == "新昵称"
         assert staff_user.email == "new@test.com"
 
-    def test_update_userinfo_phone_duplicate(self, api_client, staff_user, tenant_default, app_access_token):
+    def test_update_userinfo_phone_duplicate(self, api_client, staff_user, tenant_default, app_access_token, staff_app_headers):
         """TC-AUTH-022: 修改用户信息 — 手机号本租户内重复"""
         other = User.objects.create_user(
             tenant=tenant_default, username="other_user",
             password="test1234", phone="13800138000", user_type="internal",
         )
-        token = create_access_token({
-            "user_id": staff_user.id,
-            "tenant_id": staff_user.tenant_id,
-            "user_type": staff_user.user_type,
-        })
-        headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
         resp = api_client.put(
             _url("/api/v1/auth/me", app_access_token),
             {"phone": "13800138000"},
             content_type="application/json",
-            **headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
         assert "已被占用" in data["message"]
 
-    def test_update_userinfo_phone_same_user(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_update_userinfo_phone_same_user(self, api_client, staff_user, staff_app_headers, app_access_token):
         """TC-AUTH-023: 修改用户信息 — 手机号与自己相同（不报错）"""
         staff_user.phone = "13800138000"
         staff_user.save()
@@ -601,7 +604,7 @@ class TestUpdateUserInfo:
             _url("/api/v1/auth/me", app_access_token),
             {"phone": "13800138000"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
@@ -610,13 +613,13 @@ class TestUpdateUserInfo:
 class TestChangePassword:
     """TC-AUTH-022~024: 修改密码"""
 
-    def test_change_password_success(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_change_password_success(self, api_client, staff_user, staff_app_headers, app_access_token):
         """TC-AUTH-022: 修改密码 — 成功"""
         resp = api_client.patch(
             _url("/api/v1/auth/me/password", app_access_token),
             {"old_password": "test1234", "new_password": "newpass5678"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
@@ -624,24 +627,24 @@ class TestChangePassword:
         staff_user.refresh_from_db()
         assert staff_user.check_password("newpass5678")
 
-    def test_change_password_wrong_old(self, api_client, staff_auth_headers, app_access_token):
+    def test_change_password_wrong_old(self, api_client, staff_app_headers, app_access_token):
         """TC-AUTH-023: 修改密码 — 旧密码错误"""
         resp = api_client.patch(
             _url("/api/v1/auth/me/password", app_access_token),
             {"old_password": "wrong", "new_password": "newpass5678"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
 
-    def test_change_password_weak_new(self, api_client, staff_auth_headers, app_access_token):
+    def test_change_password_weak_new(self, api_client, staff_app_headers, app_access_token):
         """TC-AUTH-024: 修改密码 — 新密码强度不足（过短）"""
         resp = api_client.patch(
             _url("/api/v1/auth/me/password", app_access_token),
             {"old_password": "test1234", "new_password": "123"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
@@ -650,19 +653,19 @@ class TestChangePassword:
 class TestPasswordResetByCode:
     """验证码重置密码（手机号从 token 解析）"""
 
-    def test_send_pwd_code_no_phone(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_send_pwd_code_no_phone(self, api_client, staff_user, staff_app_headers, app_access_token):
         """发送改密验证码 — 用户未绑定手机号"""
         staff_user.phone = None
         staff_user.save(update_fields=["phone"])
         resp = api_client.post(
             _url("/api/v1/auth/sms/send/pwd", app_access_token),
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
 
-    def test_reset_password_success(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_reset_password_success(self, api_client, staff_user, staff_app_headers, app_access_token):
         """验证码重置密码 — 成功，且旧密码失效"""
         staff_user.phone = "13800138000"
         staff_user.save(update_fields=["phone"])
@@ -672,7 +675,7 @@ class TestPasswordResetByCode:
             _url("/api/v1/auth/me/password/reset", app_access_token),
             {"code": "888888", "new_password": "newpass5678"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0, data
@@ -682,7 +685,7 @@ class TestPasswordResetByCode:
         # 验证码已一次性删除
         assert cache.get("sms:pwd:13800138000") is None
 
-    def test_reset_password_wrong_code(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_reset_password_wrong_code(self, api_client, staff_user, staff_app_headers, app_access_token):
         """验证码重置密码 — 验证码错误"""
         staff_user.phone = "13800138000"
         staff_user.save(update_fields=["phone"])
@@ -692,12 +695,12 @@ class TestPasswordResetByCode:
             _url("/api/v1/auth/me/password/reset", app_access_token),
             {"code": "000000", "new_password": "newpass5678"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
 
-    def test_reset_password_expired(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_reset_password_expired(self, api_client, staff_user, staff_app_headers, app_access_token):
         """验证码重置密码 — 验证码过期/不存在"""
         staff_user.phone = "13800138000"
         staff_user.save(update_fields=["phone"])
@@ -707,12 +710,12 @@ class TestPasswordResetByCode:
             _url("/api/v1/auth/me/password/reset", app_access_token),
             {"code": "888888", "new_password": "newpass5678"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
 
-    def test_reset_password_not_bound(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_reset_password_not_bound(self, api_client, staff_user, staff_app_headers, app_access_token):
         """验证码重置密码 — 用户未绑定手机号"""
         staff_user.phone = None
         staff_user.save(update_fields=["phone"])
@@ -721,7 +724,7 @@ class TestPasswordResetByCode:
             _url("/api/v1/auth/me/password/reset", app_access_token),
             {"code": "888888", "new_password": "newpass5678"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
@@ -739,9 +742,9 @@ class TestPasswordResetByCode:
 class TestProfile:
     """TC-AUTH-025~029: 用户资料"""
 
-    def test_get_profile_success(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_get_profile_success(self, api_client, staff_user, staff_app_headers, app_access_token):
         """TC-AUTH-025: 获取用户资料 — 成功"""
-        resp = api_client.get(_url("/api/v1/auth/me/profile", app_access_token), **staff_auth_headers)
+        resp = api_client.get(_url("/api/v1/auth/me/profile", app_access_token), **staff_app_headers)
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert "id" in data["data"]
@@ -754,50 +757,50 @@ class TestProfile:
         resp = api_client.get(_url("/api/v1/auth/me/profile", app_access_token))
         assert resp.status_code == 401
 
-    def test_update_profile_success(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_update_profile_success(self, api_client, staff_user, staff_app_headers, app_access_token):
         """TC-AUTH-027: 更新用户资料 — 成功"""
         resp = api_client.put(
             _url("/api/v1/auth/me/profile", app_access_token),
             {"real_name": "张三", "gender": "male", "bio": "测试个人简介", "company": "测试公司"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert data["data"]["profile_id"] > 0
 
         # 验证数据已持久化
-        resp2 = api_client.get(_url("/api/v1/auth/me/profile", app_access_token), **staff_auth_headers)
+        resp2 = api_client.get(_url("/api/v1/auth/me/profile", app_access_token), **staff_app_headers)
         data2 = json.loads(resp2.content)
         assert data2["data"]["real_name"] == "张三"
         assert data2["data"]["gender"] == "male"
         assert data2["data"]["bio"] == "测试个人简介"
         assert data2["data"]["company"] == "测试公司"
 
-    def test_update_profile_partial(self, api_client, staff_user, staff_auth_headers, app_access_token):
+    def test_update_profile_partial(self, api_client, staff_user, staff_app_headers, app_access_token):
         """TC-AUTH-028: 更新用户资料 — 部分字段"""
         resp = api_client.put(
             _url("/api/v1/auth/me/profile", app_access_token),
             {"job_title": "高级工程师", "employee_id": "EMP001", "company": "测试公司"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] == 0
 
-        resp2 = api_client.get(_url("/api/v1/auth/me/profile", app_access_token), **staff_auth_headers)
+        resp2 = api_client.get(_url("/api/v1/auth/me/profile", app_access_token), **staff_app_headers)
         data2 = json.loads(resp2.content)
         assert data2["data"]["job_title"] == "高级工程师"
         assert data2["data"]["employee_id"] == "EMP001"
         assert data2["data"]["company"] == "测试公司"
 
-    def test_update_profile_invalid_gender(self, api_client, staff_auth_headers, app_access_token):
+    def test_update_profile_invalid_gender(self, api_client, staff_app_headers, app_access_token):
         """TC-AUTH-029: 更新用户资料 — 无效性别值"""
         resp = api_client.put(
             _url("/api/v1/auth/me/profile", app_access_token),
             {"gender": "unknown"},
             content_type="application/json",
-            **staff_auth_headers,
+            **staff_app_headers,
         )
         data = json.loads(resp.content)
         assert data["code"] < 0
@@ -861,9 +864,9 @@ class TestAppAuthForAuthEndpoints:
         data = json.loads(resp.content)
         assert data["code"] < 0
 
-    def test_me_endpoint_missing_access_token(self, api_client, staff_auth_headers):
+    def test_me_endpoint_missing_access_token(self, api_client, staff_app_headers):
         """TC-AUTH-034: 获取用户信息 — 缺少 access_token（有Bearer Token但无access_token）"""
-        resp = api_client.get("/api/v1/auth/me", **staff_auth_headers)
+        resp = api_client.get("/api/v1/auth/me", **staff_app_headers)
         assert resp.status_code == 401
         data = json.loads(resp.content)
         assert "access_token" in data["message"]

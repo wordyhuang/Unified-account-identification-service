@@ -1,7 +1,7 @@
 import uuid
 
 from django.db import models
-from common.fields import CompatibleJSONField
+from common.fields import CompatibleJSONField, EncryptedCharField
 
 
 class Application(models.Model):
@@ -9,7 +9,7 @@ class Application(models.Model):
     tenant = models.ForeignKey("accounts.Tenant", on_delete=models.CASCADE)
     name = models.CharField(max_length=128, verbose_name="应用名称")
     app_key = models.CharField(max_length=64, unique=True, verbose_name="AppKey")
-    app_secret = models.CharField(max_length=256, verbose_name="AppSecret")
+    app_secret = EncryptedCharField(max_length=512, verbose_name="AppSecret")
     # OAuth2 redirect_uri 白名单（精确 URL 匹配），仅供授权码流程使用
     callback_urls = CompatibleJSONField(null=True, blank=True, verbose_name="授权回调地址列表")
     # CORS 与页面对接信任基准（origin 级）：动态跨域放行、注册页/成功页/Webhook 同源校验
@@ -36,14 +36,14 @@ class Application(models.Model):
 
     # 微信登录配置
     wechat_mp_app_id = models.CharField(max_length=64, null=True, blank=True, verbose_name="微信小程序AppID")
-    wechat_mp_app_secret = models.CharField(max_length=256, null=True, blank=True, verbose_name="微信小程序AppSecret")
+    wechat_mp_app_secret = EncryptedCharField(max_length=512, null=True, blank=True, verbose_name="微信小程序AppSecret")
     wechat_web_app_id = models.CharField(max_length=64, null=True, blank=True, verbose_name="微信网页AppID")
-    wechat_web_app_secret = models.CharField(max_length=256, null=True, blank=True, verbose_name="微信网页AppSecret")
+    wechat_web_app_secret = EncryptedCharField(max_length=512, null=True, blank=True, verbose_name="微信网页AppSecret")
 
     # 企业微信登录配置
     wechat_work_corpid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信CorpID")
     wechat_work_agentid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信AgentId")
-    wechat_work_secret = models.CharField(max_length=256, null=True, blank=True, verbose_name="企业微信Secret")
+    wechat_work_secret = EncryptedCharField(max_length=512, null=True, blank=True, verbose_name="企业微信Secret")
 
     UNPERSISTED_USER_POLICY_CHOICES = (
         ("auto_create", "自动创建本地用户"),

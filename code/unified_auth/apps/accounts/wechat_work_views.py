@@ -10,7 +10,7 @@ from django.utils import timezone
 from apps.applications.models import Application
 from common.errors import ErrorCode, ERROR_MESSAGES
 from common.response import api_response
-from common.utils import create_access_token, generate_refresh_token
+from common.utils import create_access_token, generate_refresh_token, new_session_id
 from .models import SocialAccount, Tenant, User, WeChatWorkAuthState
 from .wechat_work_utils import (
     WeChatWorkAPIException,
@@ -300,6 +300,11 @@ def _handle_callback(request, state_record):
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
+        "app_id": app.id,
+        "app_key": app.app_key,
+        "provider": "wechat_work",
+        "login_mode": "oauth",
+        "sid": new_session_id(),
     }
     access_token_jwt = create_access_token(claims)
     refresh_token_jwt = generate_refresh_token(claims)
@@ -325,6 +330,8 @@ def _handle_transient_login(state_record, app, tenant, identity_type, identity_v
         "app_id": app.id,
         "app_key": app.app_key,
         "provider": "wechat_work",
+        "login_mode": "qr",
+        "sid": new_session_id(),
         "open_id": identity_value,
         "identity_type": identity_type,
         "user_type": "external",

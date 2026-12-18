@@ -3,6 +3,7 @@ from django.utils.deprecation import MiddlewareMixin
 from common.response import api_response
 from common.errors import ErrorCode
 from common.utils import decode_access_token
+from common.token_security import CacheUnavailableError, is_token_revoked
 from apps.accounts.models import User
 
 
@@ -48,6 +49,21 @@ class AdminAuthenticationMiddleware(MiddlewareMixin):
             if is_page:
                 return None
             return JsonResponse(api_response(ErrorCode.TOKEN_EXPIRED), status=401)
+
+        if is_api:
+            if payload.get("token_type") != "access" or not payload.get("jti"):
+                return JsonResponse(
+                    api_response(ErrorCode.TOKEN_INVALID, message="Token 类型无效"),
+                    status=401,
+                )
+            try:
+                if is_token_revoked(jti=payload.get("jti"), sid=payload.get("sid")):
+                    return JsonResponse(
+                        api_response(ErrorCode.TOKEN_INVALID, message="Token 已失效"),
+                        status=401,
+                    )
+            except CacheUnavailableError:
+                return JsonResponse(api_response(ErrorCode.INTERNAL_ERROR), status=503)
 
         if payload.get("is_superadmin"):
             request.is_superadmin = True

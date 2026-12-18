@@ -6,9 +6,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.contrib.auth import login as django_login
 from apps.accounts.models import User
 from apps.applications.models import Application
-from common.response import success, error
+from common.response import success, error, apply_no_store
 from common.errors import ErrorCode
-from common.utils import create_access_token, generate_refresh_token
+from common.utils import create_access_token, generate_refresh_token, new_session_id
 from .models import AuthCode
 from .utils import validate_redirect_uri, generate_auth_code, verify_app_secret
 
@@ -191,25 +191,24 @@ def token_exchange(request):
     auth_code.mark_used()
 
     user = auth_code.user
-    access_token = create_access_token({
+    claims = {
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
         "app_id": app.id,
-    })
-    refresh_token = generate_refresh_token({
-        "user_id": user.id,
-        "tenant_id": user.tenant_id,
-        "user_type": user.user_type,
-        # 保留应用上下文，刷新后的 access_token 仍需受应用准入约束
-        "app_id": app.id,
-    })
+        "app_key": app.app_key,
+        "provider": "oauth2",
+        "login_mode": "oauth",
+        "sid": new_session_id(),
+    }
+    access_token = create_access_token(claims)
+    refresh_token = generate_refresh_token(claims)
 
-    return JsonResponse(success({
+    return apply_no_store(JsonResponse(success({
         "access_token": access_token,
         "refresh_token": refresh_token,
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
         "expires_in": 7200,
-    }))
+    })))

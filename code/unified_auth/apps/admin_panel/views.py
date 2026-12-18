@@ -13,9 +13,9 @@ from django.http import HttpResponse
 from django.utils import timezone as tz
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from common.response import success, error
+from common.response import success, error, apply_no_store
 from common.errors import ErrorCode
-from common.utils import create_access_token, generate_refresh_token
+from common.utils import create_access_token, generate_refresh_token, new_session_id
 from apps.accounts.models import Tenant, User, Department, UserProfile
 from apps.applications.models import Application
 from apps.rbac.models import Role, ApiPermission, RolePermission, AppRoleBinding
@@ -730,7 +730,7 @@ def apps_view(request):
         resource_id=app.id,
         detail={"name": data["name"]},
     )
-    return Response(success(result), status=201)
+    return apply_no_store(Response(success(result), status=201))
 
 
 @api_view(["GET", "PUT"])
@@ -847,7 +847,7 @@ def app_secret_view(request, app_id):
     except Application.DoesNotExist:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
-    return Response(success({"app_id": app.id, "app_secret": app.app_secret}))
+    return apply_no_store(Response(success({"app_id": app.id, "app_secret": app.app_secret})))
 
 
 @api_view(["POST"])
@@ -868,7 +868,7 @@ def app_regenerate_secret_view(request, app_id):
         resource_type="application",
         resource_id=app_id,
     )
-    return Response(success({"app_id": app.id, "app_secret": app_secret}))
+    return apply_no_store(Response(success({"app_id": app.id, "app_secret": app_secret})))
 
 
 # ======================== 用户组与准入 ========================
@@ -1741,31 +1741,29 @@ def superadmin_impersonate(request, tenant_id):
     if not getattr(request, "is_superadmin", False):
         return Response(error(ErrorCode.PERMISSION_DENIED), status=403)
 
-    access_token = create_access_token({
+    claims = {
         "username": request.superadmin_username,
         "is_superadmin": True,
         "tenant_id": tenant.id,
         "impersonated": True,
         "impersonated_tenant_name": tenant.name,
-    })
-    refresh_token = generate_refresh_token({
-        "username": request.superadmin_username,
-        "is_superadmin": True,
-        "tenant_id": tenant.id,
-        "impersonated": True,
-        "impersonated_tenant_name": tenant.name,
-    })
+        "provider": "impersonate",
+        "login_mode": "superadmin",
+        "sid": new_session_id(),
+    }
+    access_token = create_access_token(claims)
+    refresh_token = generate_refresh_token(claims)
 
     superadmin_audit_log(request, "superadmin.impersonate", "tenant", tenant_id,
                           {"tenant_name": tenant.name})
 
-    return Response(success({
+    return apply_no_store(Response(success({
         "access_token": access_token,
         "refresh_token": refresh_token,
         "impersonated": True,
         "tenant_id": tenant.id,
         "tenant_name": tenant.name,
-    }))
+    })))
 
 
 @api_view(["POST"])
@@ -1773,22 +1771,22 @@ def superadmin_impersonate_exit(request):
     if not getattr(request, "is_superadmin", False):
         return Response(error(ErrorCode.PERMISSION_DENIED), status=403)
 
-    access_token = create_access_token({
+    claims = {
         "username": request.superadmin_username,
         "is_superadmin": True,
         "tenant_id": None,
-    })
-    refresh_token = generate_refresh_token({
-        "username": request.superadmin_username,
-        "is_superadmin": True,
-        "tenant_id": None,
-    })
+        "provider": "impersonate",
+        "login_mode": "superadmin",
+        "sid": new_session_id(),
+    }
+    access_token = create_access_token(claims)
+    refresh_token = generate_refresh_token(claims)
 
-    return Response(success({
+    return apply_no_store(Response(success({
         "access_token": access_token,
         "refresh_token": refresh_token,
         "impersonated": False,
-    }))
+    })))
 
 
 # ======================== 组织架构管理（部门） ========================
@@ -2716,17 +2714,16 @@ def admin_login_view(request):
     from common.utils import is_superadmin_credentials
     superadmin = is_superadmin_credentials(username, password)
     if superadmin:
-        from common.utils import create_access_token, generate_refresh_token
-        access_token = create_access_token({
+        claims = {
             "username": username,
             "is_superadmin": True,
             "tenant_id": None,
-        })
-        refresh_token = generate_refresh_token({
-            "username": username,
-            "is_superadmin": True,
-            "tenant_id": None,
-        })
+            "provider": "password",
+            "login_mode": "superadmin",
+            "sid": new_session_id(),
+        }
+        access_token = create_access_token(claims)
+        refresh_token = generate_refresh_token(claims)
         try:
             AuditLog.objects.create(
                 tenant=None,
@@ -2737,14 +2734,14 @@ def admin_login_view(request):
             )
         except Exception:
             pass
-        return Response(success({
+        return apply_no_store(Response(success({
             "access_token": access_token,
             "refresh_token": refresh_token,
             "username": username,
             "is_superadmin": True,
             "is_superuser": True,
             "is_staff": True,
-        }))
+        })))
 
     # 租户管理员登录（username 仅租户内唯一，跨租户可能同名）
     # 1) 先用密码收窄候选；2) 命中多个租户时返回候选租户，前端选择后带 tenant_id 重试
@@ -2792,17 +2789,16 @@ def admin_login_view(request):
     user.last_login_at = tz.now()
     user.save(update_fields=["last_login_at"])
 
-    from common.utils import create_access_token, generate_refresh_token
-    access_token = create_access_token({
+    claims = {
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
-    })
-    refresh_token = generate_refresh_token({
-        "user_id": user.id,
-        "tenant_id": user.tenant_id,
-        "user_type": user.user_type,
-    })
+        "provider": "password",
+        "login_mode": "admin",
+        "sid": new_session_id(),
+    }
+    access_token = create_access_token(claims)
+    refresh_token = generate_refresh_token(claims)
 
     try:
         AuditLog.objects.create(
@@ -2819,7 +2815,7 @@ def admin_login_view(request):
     from apps.tags.models import UserTagBinding
     tag_names = [b.tag.name for b in UserTagBinding.objects.filter(user=user)]
 
-    return Response(success({
+    return apply_no_store(Response(success({
         "access_token": access_token,
         "refresh_token": refresh_token,
         "user_id": user.id,
@@ -2833,7 +2829,7 @@ def admin_login_view(request):
         "tenant_name": user.tenant.name if user.tenant else None,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
-    }))
+    })))
 
 
 # ======================== 用户登录测试 ========================
@@ -2863,17 +2859,16 @@ def user_login_test_view(request):
     if not check_password(password, user.password):
         return Response(error(ErrorCode.PASSWORD_ERROR), status=400)
     
-    from common.utils import create_access_token, generate_refresh_token
-    access_token = create_access_token({
+    claims = {
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
-    })
-    refresh_token = generate_refresh_token({
-        "user_id": user.id,
-        "tenant_id": user.tenant_id,
-        "user_type": user.user_type,
-    })
+        "provider": "password",
+        "login_mode": "login_test",
+        "sid": new_session_id(),
+    }
+    access_token = create_access_token(claims)
+    refresh_token = generate_refresh_token(claims)
     
     from apps.tags.models import UserTagBinding
     tag_names = [b.tag.name for b in UserTagBinding.objects.filter(user=user)]
@@ -2888,7 +2883,7 @@ def user_login_test_view(request):
         detail={"username": user.username, "test_type": "password_login"},
     )
     
-    return Response(success({
+    return apply_no_store(Response(success({
         "access_token": access_token,
         "refresh_token": refresh_token,
         "user_id": user.id,
@@ -2898,7 +2893,7 @@ def user_login_test_view(request):
         "is_superuser": user.is_superuser,
         "is_staff": user.is_staff,
         "tags": tag_names,
-    }))
+    })))
 
 
 # ======================== 用户标签设置 ========================

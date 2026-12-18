@@ -5,9 +5,21 @@ from django.db import transaction
 from django.db.models import Q
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from common.response import success, error
+from common.response import success, error, apply_no_store
 from common.errors import ErrorCode
-from common.utils import decode_access_token, create_access_token, generate_refresh_token, is_superadmin_credentials
+from common.utils import (
+    decode_access_token, create_access_token, generate_refresh_token,
+    is_superadmin_credentials, new_session_id,
+)
+from common.token_security import (
+    CacheUnavailableError,
+    consume_refresh_jti,
+    is_token_revoked,
+    revoke_sid,
+    revoke_token_claims,
+    token_remaining_ttl,
+)
+from common.redaction import redact_text
 from services.sms_service import send_sms, generate_code
 from apps.applications.models import Application
 from .models import Tenant, User, SocialAccount, UserProfile
@@ -21,6 +33,24 @@ from .serializers import (
 from .password_change import (
     create_password_change_entry, exchange_password_change_ticket, submit_password_change,
 )
+
+
+def _app_claims(request):
+    app = getattr(request, "app", None)
+    if app is None:
+        return {}
+    return {"app_id": app.id, "app_key": app.app_key}
+
+
+def _issue_token_pair(base_claims, provider, login_mode, request=None, app_bound=True):
+    sid = new_session_id()
+    claims = dict(base_claims)
+    if app_bound and request is not None:
+        claims.update(_app_claims(request))
+    claims["provider"] = provider
+    claims["login_mode"] = login_mode
+    claims["sid"] = sid
+    return create_access_token(claims), generate_refresh_token(claims)
 
 
 @api_view(["POST"])
@@ -37,16 +67,10 @@ def login(request):
 
     superadmin = is_superadmin_credentials(username, password)
     if superadmin:
-        access_token = create_access_token({
-            "username": username,
-            "is_superadmin": True,
-            "tenant_id": None,
-        })
-        refresh_token = generate_refresh_token({
-            "username": username,
-            "is_superadmin": True,
-            "tenant_id": None,
-        })
+        access_token, refresh_token = _issue_token_pair(
+            {"username": username, "is_superadmin": True, "tenant_id": None},
+            provider="password", login_mode="superadmin",
+        )
 
         try:
             AuditLog.objects.create(
@@ -59,14 +83,14 @@ def login(request):
         except Exception:
             pass
 
-        return Response(success({
+        return apply_no_store(Response(success({
             "token": access_token,
             "refresh_token": refresh_token,
             "username": username,
             "is_superadmin": True,
             "is_superuser": True,
             "is_staff": True,
-        }))
+        })))
 
     # username/phone 仅租户内唯一，按当前应用所属租户查询
     user = User.objects.filter(
@@ -83,20 +107,15 @@ def login(request):
     user.last_login_at = timezone.now()
     user.save(update_fields=["last_login_at"])
 
-    access_token = create_access_token({
+    access_token, refresh_token = _issue_token_pair({
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
-    })
-    refresh_token = generate_refresh_token({
-        "user_id": user.id,
-        "tenant_id": user.tenant_id,
-        "user_type": user.user_type,
-    })
+    }, provider="password", login_mode="password", request=request)
 
     from apps.tags.models import UserTagBinding
     tag_names = [b.tag.name for b in UserTagBinding.objects.filter(user=user)]
-    return Response(success({
+    return apply_no_store(Response(success({
         "token": access_token,
         "refresh_token": refresh_token,
         "user_id": user.id,
@@ -107,7 +126,7 @@ def login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
-    }))
+    })))
 
 
 def _dispatch_sms_code(phone, ip, code_cache_key, app_key=None, tenant=None):
@@ -361,20 +380,15 @@ def sms_login(request):
     user.last_login_at = timezone.now()
     user.save(update_fields=["last_login_at"])
 
-    access_token = create_access_token({
+    access_token, refresh_token = _issue_token_pair({
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
-    })
-    refresh_token = generate_refresh_token({
-        "user_id": user.id,
-        "tenant_id": user.tenant_id,
-        "user_type": user.user_type,
-    })
+    }, provider="sms", login_mode="sms", request=request)
 
     from apps.tags.models import UserTagBinding
     tag_names = [b.tag.name for b in UserTagBinding.objects.filter(user=user)]
-    return Response(success({
+    return apply_no_store(Response(success({
         "token": access_token,
         "refresh_token": refresh_token,
         "user_id": user.id,
@@ -386,7 +400,7 @@ def sms_login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
-    }))
+    })))
 
 
 @api_view(["POST"])
@@ -492,20 +506,15 @@ def social_login(request):
     user.last_login_at = timezone.now()
     user.save(update_fields=["last_login_at"])
 
-    access_token = create_access_token({
+    access_token, refresh_token = _issue_token_pair({
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
-    })
-    refresh_token = generate_refresh_token({
-        "user_id": user.id,
-        "tenant_id": user.tenant_id,
-        "user_type": user.user_type,
-    })
+    }, provider=provider, login_mode="social", request=request)
 
     from apps.tags.models import UserTagBinding
     tag_names = [b.tag.name for b in UserTagBinding.objects.filter(user=user)]
-    return Response(success({
+    return apply_no_store(Response(success({
         "token": access_token,
         "refresh_token": refresh_token,
         "user_id": user.id,
@@ -517,7 +526,7 @@ def social_login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
-    }))
+    })))
 
 
 @api_view(["POST"])
@@ -577,7 +586,7 @@ def wechat_login(request):
         data = resp.json()
 
         if data.get("errcode") != 0:
-            logger.error("微信获取手机号失败: %s", data)
+            logger.error("微信获取手机号失败: %s", redact_text(data))
             return Response(
                 error(ErrorCode.WECHAT_API_ERROR, message=data.get("errmsg", "微信接口调用失败")),
                 status=502,
@@ -585,7 +594,7 @@ def wechat_login(request):
 
         phone = (data.get("phone_info", {}) or {}).get("purePhoneNumber", "")
         if not phone:
-            logger.error("微信未返回手机号: %s", data)
+            logger.error("微信未返回手机号: %s", redact_text(data))
             return Response(error(ErrorCode.WECHAT_API_ERROR, message="微信未返回手机号"), status=502)
 
     tenant = Tenant.objects.filter(id=tenant_id).first()
@@ -603,20 +612,15 @@ def wechat_login(request):
     user.last_login_at = timezone.now()
     user.save(update_fields=["last_login_at"])
 
-    access_token = create_access_token({
+    access_token, refresh_token = _issue_token_pair({
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
-    })
-    refresh_token = generate_refresh_token({
-        "user_id": user.id,
-        "tenant_id": user.tenant_id,
-        "user_type": user.user_type,
-    })
+    }, provider="wechat", login_mode="qr", request=request)
 
     from apps.tags.models import UserTagBinding
     tag_names = [b.tag.name for b in UserTagBinding.objects.filter(user=user)]
-    return Response(success({
+    return apply_no_store(Response(success({
         "token": access_token,
         "refresh_token": refresh_token,
         "user_id": user.id,
@@ -628,7 +632,7 @@ def wechat_login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
-    }))
+    })))
 
 
 def _exchange_wechat_code(provider, code, config):
@@ -675,8 +679,8 @@ def _exchange_wechat_code(provider, code, config):
         raise
     except Exception as e:
         import logging
-        logging.getLogger(__name__).error("微信登录接口调用失败: %s", str(e))
-        raise ValueError(f"微信登录接口调用失败: {str(e)}")
+        logging.getLogger(__name__).error("微信登录接口调用失败: %s", redact_text(e))
+        raise ValueError("微信登录接口调用失败")
 
 
 @api_view(["POST"])
@@ -689,57 +693,80 @@ def refresh(request):
     if len(refresh_token) < 32:
         return Response(error(ErrorCode.TOKEN_INVALID), status=401)
 
-    # 解码 refresh_token（JWT 自包含，无需服务端存储）
+    # 解码 refresh_token
     user_payload = decode_access_token(refresh_token)
     if not user_payload or user_payload.get("token_type") != "refresh":
         return Response(error(ErrorCode.TOKEN_INVALID), status=401)
 
+    jti = user_payload.get("jti")
+    sid = user_payload.get("sid")
+    if not jti or not sid:
+        return Response(error(ErrorCode.TOKEN_INVALID, message="refresh_token 版本已失效"), status=401)
+
+    try:
+        if is_token_revoked(jti=jti, sid=sid):
+            return Response(error(ErrorCode.TOKEN_INVALID, message="refresh_token 已失效"), status=401)
+        # 一次性轮换：首次消费成功，重复使用判定为重放并撤销整会话
+        if not consume_refresh_jti(jti, ttl=token_remaining_ttl(user_payload)):
+            revoke_sid(sid, int(settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS) * 86400)
+            return Response(error(ErrorCode.TOKEN_INVALID, message="refresh_token 已失效"), status=401)
+    except CacheUnavailableError:
+        return Response(error(ErrorCode.INTERNAL_ERROR), status=503)
+
+    base_payload = {
+        k: v for k, v in user_payload.items()
+        if k not in ("exp", "iat", "jti", "token_type")
+    }
+
     # 临时身份 Token：保留全部 transient 声明重新签发，不落库
     if user_payload.get("transient") is True:
-        transient_payload = {
-            k: v for k, v in user_payload.items()
-            if k not in ("exp", "iat", "token_type")
-        }
-        return Response(success({
-            "token": create_access_token(transient_payload),
-            "refresh_token": generate_refresh_token(transient_payload),
-        }))
+        tenant = Tenant.objects.filter(id=user_payload.get("tenant_id"), status=True).first()
+        if tenant is None:
+            return Response(error(ErrorCode.TENANT_DISABLED), status=403)
+        app = Application.objects.filter(id=user_payload.get("app_id")).first()
+        if app is None or app.tenant_id != tenant.id:
+            return Response(error(ErrorCode.APP_KEY_INVALID), status=403)
+        if not app.status:
+            return Response(error(ErrorCode.APP_DISABLED), status=403)
+        return apply_no_store(Response(success({
+            "token": create_access_token(base_payload),
+            "refresh_token": generate_refresh_token(base_payload),
+        })))
 
     if user_payload.get("is_superadmin"):
-        return Response(success({
-            "token": create_access_token({
-                "username": user_payload["username"],
-                "is_superadmin": True,
-                "tenant_id": None,
-            }),
-            "refresh_token": generate_refresh_token({
-                "username": user_payload["username"],
-                "is_superadmin": True,
-                "tenant_id": None,
-            }),
-        }))
+        return apply_no_store(Response(success({
+            "token": create_access_token(base_payload),
+            "refresh_token": generate_refresh_token(base_payload),
+        })))
 
-    # 保留刷新前的应用上下文：OAuth2 签发的 refresh_token 携带 app_id，
-    # 刷新出的 access_token 必须继续受该应用准入约束（否则刷新可绕过用户组校验）。
-    # app_id 只从服务端签发的 refresh 载荷读取，不接受客户端传入。
-    access_payload = {
-        "user_id": user_payload["user_id"],
-        "tenant_id": user_payload["tenant_id"],
-        "user_type": user_payload["user_type"],
-    }
-    refresh_payload = dict(access_payload)
+    # 保留刷新前的应用上下文与登录声明；app_id 只读取服务端签发载荷
+    try:
+        user = User.objects.get(id=user_payload["user_id"], status=1)
+    except (User.DoesNotExist, KeyError):
+        return Response(error(ErrorCode.USER_NOT_FOUND), status=401)
+    if user_payload.get("tenant_id") and user.tenant_id != user_payload.get("tenant_id"):
+        return Response(error(ErrorCode.TOKEN_INVALID, message="Token 租户不匹配"), status=401)
     if user_payload.get("app_id"):
-        access_payload["app_id"] = user_payload["app_id"]
-        refresh_payload["app_id"] = user_payload["app_id"]
+        app = Application.objects.filter(id=user_payload["app_id"], status=True).first()
+        if app is None:
+            return Response(error(ErrorCode.APP_KEY_INVALID), status=403)
+        if app.tenant_id != user.tenant_id:
+            return Response(error(ErrorCode.USER_ACCESS_DENIED), status=403)
 
-    return Response(success({
-        "token": create_access_token(access_payload),
-        "refresh_token": generate_refresh_token(refresh_payload),
-    }))
+    return apply_no_store(Response(success({
+        "token": create_access_token(base_payload),
+        "refresh_token": generate_refresh_token(base_payload),
+    })))
 
 
 @api_view(["POST"])
 def logout(request):
+    payload = getattr(request, "token_payload", None)
+    if payload:
+        try:
+            revoke_token_claims(payload)
+        except CacheUnavailableError:
+            return Response(error(ErrorCode.INTERNAL_ERROR), status=503)
     return Response(success())
 
 

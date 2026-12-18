@@ -133,8 +133,8 @@ class TestAdminPasswordChangeConfig:
 
 
 class TestPasswordChangeEntry:
-    def test_entry_builtin(self, api_client, internal_app, app_access_token, normal_auth_headers):
-        resp = _entry(api_client, app_access_token, normal_auth_headers)
+    def test_entry_builtin(self, api_client, internal_app, app_access_token, normal_app_headers):
+        resp = _entry(api_client, app_access_token, normal_app_headers)
         assert resp.status_code == 200, resp.content
         body = resp.json()
         assert body["code"] == 0
@@ -147,8 +147,8 @@ class TestPasswordChangeEntry:
         assert resp["Cache-Control"] == "no-store"
 
     @override_settings(DEBUG=True)
-    def test_entry_custom_signed(self, api_client, custom_app, app_access_token, normal_auth_headers):
-        resp = _entry(api_client, app_access_token, normal_auth_headers)
+    def test_entry_custom_signed(self, api_client, custom_app, app_access_token, normal_app_headers):
+        resp = _entry(api_client, app_access_token, normal_app_headers)
         assert resp.status_code == 200, resp.content
         data = resp.json()["data"]
         assert data["mode"] == "custom"
@@ -161,31 +161,31 @@ class TestPasswordChangeEntry:
 
     @override_settings(DEBUG=True)
     def test_entry_custom_invalid_url_falls_back_to_builtin(
-        self, api_client, custom_app, app_access_token, normal_auth_headers
+        self, api_client, custom_app, app_access_token, normal_app_headers
     ):
         custom_app.password_change_page_url = "https://evil.example.com/password-change"
         custom_app.save(update_fields=["password_change_page_url"])
-        resp = _entry(api_client, app_access_token, normal_auth_headers)
+        resp = _entry(api_client, app_access_token, normal_app_headers)
         assert resp.status_code == 200, resp.content
         assert resp.json()["data"]["mode"] == "builtin"
 
-    def test_entry_requires_app_access_token(self, api_client, internal_app, normal_auth_headers):
+    def test_entry_requires_app_access_token(self, api_client, internal_app, normal_app_headers):
         resp = api_client.post(
             "/api/v1/auth/me/password/entry",
             data={},
             content_type="application/json",
-            **normal_auth_headers,
+            **normal_app_headers,
         )
         assert resp.status_code == 401
 
-    def test_entry_tenant_mismatch_denied(self, api_client, internal_app, app_b_access_token_fixture, normal_auth_headers):
-        resp = _entry(api_client, app_b_access_token_fixture, normal_auth_headers)
+    def test_entry_tenant_mismatch_denied(self, api_client, internal_app, app_b_access_token_fixture, normal_app_headers):
+        resp = _entry(api_client, app_b_access_token_fixture, normal_app_headers)
         assert resp.status_code == 403
 
-    def test_entry_user_not_allowed_denied(self, api_client, app, app_access_token, normal_auth_headers):
+    def test_entry_user_not_allowed_denied(self, api_client, app, app_access_token, normal_app_headers):
         app.default_access_user_types = ["external"]
         app.save(update_fields=["default_access_user_types"])
-        resp = _entry(api_client, app_access_token, normal_auth_headers)
+        resp = _entry(api_client, app_access_token, normal_app_headers)
         assert resp.status_code == 403
 
     def test_entry_token_bound_to_other_app_denied(self, api_client, internal_app, tenant_default, app_access_token):
@@ -208,10 +208,10 @@ class TestPasswordChangeEntry:
         resp = _entry(api_client, app_access_token, {"HTTP_AUTHORIZATION": f"Bearer {token}"})
         assert resp.status_code == 403
 
-    def test_entry_allowed_when_must_change_password(self, api_client, internal_app, app_access_token, normal_auth_headers, normal_user):
+    def test_entry_allowed_when_must_change_password(self, api_client, internal_app, app_access_token, normal_app_headers, normal_user):
         normal_user.must_change_password = True
         normal_user.save(update_fields=["must_change_password"])
-        resp = _entry(api_client, app_access_token, normal_auth_headers)
+        resp = _entry(api_client, app_access_token, normal_app_headers)
         assert resp.status_code == 200, resp.content
 
 
@@ -230,8 +230,8 @@ class TestPasswordChangePublicFlow:
         assert resp.status_code == 200, resp.content
         return parse_qs(urlparse(resp.json()["data"]["url"]).query)["ticket"][0]
 
-    def test_exchange_one_time(self, api_client, internal_app, app_access_token, normal_auth_headers, normal_user):
-        ticket = self._entry_ticket(api_client, app_access_token, normal_auth_headers)
+    def test_exchange_one_time(self, api_client, internal_app, app_access_token, normal_app_headers, normal_user):
+        ticket = self._entry_ticket(api_client, app_access_token, normal_app_headers)
         resp = api_client.post(
             "/api/v1/public/password-change/exchange",
             {"ticket": ticket},
@@ -260,8 +260,8 @@ class TestPasswordChangePublicFlow:
         )
         assert resp.status_code == 400
 
-    def test_full_submit_flow_and_audit(self, api_client, internal_app, app_access_token, normal_auth_headers, normal_user):
-        ticket = self._entry_ticket(api_client, app_access_token, normal_auth_headers)
+    def test_full_submit_flow_and_audit(self, api_client, internal_app, app_access_token, normal_app_headers, normal_user):
+        ticket = self._entry_ticket(api_client, app_access_token, normal_app_headers)
         exchange = api_client.post(
             "/api/v1/public/password-change/exchange",
             {"ticket": ticket},
@@ -303,8 +303,8 @@ class TestPasswordChangePublicFlow:
         assert replay.status_code == 401
         assert replay.json()["code"] == -10706
 
-    def test_old_password_attempt_limit(self, api_client, internal_app, app_access_token, normal_auth_headers):
-        ticket = self._entry_ticket(api_client, app_access_token, normal_auth_headers)
+    def test_old_password_attempt_limit(self, api_client, internal_app, app_access_token, normal_app_headers):
+        ticket = self._entry_ticket(api_client, app_access_token, normal_app_headers)
         session_token = api_client.post(
             "/api/v1/public/password-change/exchange",
             {"ticket": ticket},
@@ -343,8 +343,8 @@ class TestPasswordChangePublicFlow:
         assert resp.status_code == 401
         assert resp.json()["code"] == -10706
 
-    def test_submit_short_password_rejected(self, api_client, internal_app, app_access_token, normal_auth_headers):
-        ticket = self._entry_ticket(api_client, app_access_token, normal_auth_headers)
+    def test_submit_short_password_rejected(self, api_client, internal_app, app_access_token, normal_app_headers):
+        ticket = self._entry_ticket(api_client, app_access_token, normal_app_headers)
         session_token = api_client.post(
             "/api/v1/public/password-change/exchange",
             {"ticket": ticket},
@@ -460,11 +460,11 @@ class TestPasswordChangeReturnUrl:
         assert self._exchange_return_url(api_client, entry) == ""
 
     @override_settings(DEBUG=True)
-    def test_app_return_url_whitelist(self, api_client, custom_app, app_access_token, normal_auth_headers):
+    def test_app_return_url_whitelist(self, api_client, custom_app, app_access_token, normal_app_headers):
         ok = _entry_with_body(
             api_client,
             app_access_token,
-            normal_auth_headers,
+            normal_app_headers,
             {"return_url": "https://pages.example.com/app/home"},
         )
         assert ok.status_code == 200, ok.content
@@ -473,18 +473,18 @@ class TestPasswordChangeReturnUrl:
         bad = _entry_with_body(
             api_client,
             app_access_token,
-            normal_auth_headers,
+            normal_app_headers,
             {"return_url": "https://evil.example.com/app/home"},
         )
         assert bad.status_code == 200, bad.content
         assert self._exchange_return_url(api_client, bad) == ""
 
     @override_settings(DEBUG=True)
-    def test_app_relative_return_url_kept(self, api_client, custom_app, app_access_token, normal_auth_headers):
+    def test_app_relative_return_url_kept(self, api_client, custom_app, app_access_token, normal_app_headers):
         ok = _entry_with_body(
             api_client,
             app_access_token,
-            normal_auth_headers,
+            normal_app_headers,
             {"return_url": "/settings/security"},
         )
         assert ok.status_code == 200, ok.content

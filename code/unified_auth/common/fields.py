@@ -1,5 +1,20 @@
 import json
 from django.db import models
+from common.field_crypto import decrypt_value, encrypt_value
+
+
+class EncryptedCharField(models.CharField):
+    """落库 AES-256-GCM 加密、读取透明解密的字符串字段（兼容历史明文）"""
+
+    def from_db_value(self, value, expression, connection):
+        if value is None:
+            return value
+        return decrypt_value(value)
+
+    def get_prep_value(self, value):
+        if value is None:
+            return value
+        return encrypt_value(value)
 
 
 class CompatibleJSONField(models.TextField):

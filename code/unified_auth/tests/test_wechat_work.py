@@ -53,6 +53,16 @@ def pass_app(ww_app):
     return ww_app
 
 
+@pytest.fixture
+def pass_app_token(pass_app):
+    return create_access_token({
+        "app_id": pass_app.id,
+        "app_key": pass_app.app_key,
+        "tenant_id": pass_app.tenant_id,
+        "token_type": "app",
+    })
+
+
 class FakeWeChat:
     """可编排的企业微信 API mock"""
 
@@ -831,9 +841,9 @@ def bearer(token):
     return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
 
 
-def auth_url(path, app_access_token):
+def auth_url(path, pass_app_token):
     sep = "&" if "?" in path else "?"
-    return f"{path}{sep}access_token={app_access_token}"
+    return f"{path}{sep}access_token={pass_app_token}"
 
 
 def transient_login_params(api_client, pass_app, monkeypatch, userinfo=None):
@@ -947,18 +957,18 @@ class TestPassWithoutPersistCallback:
 
 
 class TestTransientMiddleware:
-    def test_whitelist_allows_me_get(self, api_client, pass_app, app_access_token):
+    def test_whitelist_allows_me_get(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app)
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 200
         assert _json(resp)["code"] == 0
 
-    def test_whitelist_allows_me_profile_get(self, api_client, pass_app, app_access_token):
+    def test_whitelist_allows_me_profile_get(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app)
         resp = api_client.get(
-            auth_url("/api/v1/auth/me/profile", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me/profile", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 200
         assert _json(resp)["code"] == 0
@@ -972,7 +982,7 @@ class TestTransientMiddleware:
         ("get", "/api/v1/auth/me/tags"),
     ])
     def test_whitelist_rejects_other_paths(
-        self, api_client, pass_app, app_access_token, method, path
+        self, api_client, pass_app, pass_app_token, method, path
     ):
         token = transient_token(pass_app)
         fn = getattr(api_client, method)
@@ -980,16 +990,16 @@ class TestTransientMiddleware:
         if method in ("put", "patch", "post"):
             kwargs["data"] = json.dumps({"password": "newpass123"})
             kwargs["content_type"] = "application/json"
-        resp = fn(auth_url(path, app_access_token), **kwargs)
+        resp = fn(auth_url(path, pass_app_token), **kwargs)
         data = _json(resp)
         assert resp.status_code == 403
         assert data["code"] == -10106
         assert data["message"] == "未落库用户不支持该操作"
 
-    def test_transient_logout(self, api_client, pass_app, app_access_token):
+    def test_transient_logout(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app)
         resp = api_client.post(
-            auth_url("/api/v1/auth/logout", app_access_token),
+            auth_url("/api/v1/auth/logout", pass_app_token),
             content_type="application/json",
             data=json.dumps({}), **bearer(token),
         )
@@ -998,86 +1008,98 @@ class TestTransientMiddleware:
 
     @pytest.mark.parametrize("field", ["tenant_id", "app_id", "provider", "open_id"])
     @pytest.mark.parametrize("value", [None, ""])
-    def test_claims_incomplete(self, api_client, pass_app, app_access_token, field, value):
+    def test_claims_incomplete(self, api_client, pass_app, pass_app_token, field, value):
         token = transient_token(pass_app, **{field: value})
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 401
         assert _json(resp)["code"] == -10002
 
     @pytest.mark.parametrize("claim", ["is_superadmin", "is_staff"])
     def test_conflict_claims_rejected(
-        self, api_client, pass_app, app_access_token, claim
+        self, api_client, pass_app, pass_app_token, claim
     ):
         token = transient_token(pass_app, **{claim: True})
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 401
         assert _json(resp)["code"] == -10002
 
     def test_tenant_disabled(
-        self, api_client, pass_app, app_access_token, tenant_default
+        self, api_client, pass_app, pass_app_token, tenant_default
     ):
         token = transient_token(pass_app)
         tenant_default.status = False
         tenant_default.save()
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 403
         assert _json(resp)["code"] == -10205
 
-    def test_app_disabled(self, api_client, pass_app, app_access_token):
+    def test_app_disabled(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app)
         pass_app.status = False
         pass_app.save()
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
-        assert resp.status_code == 403
-        assert _json(resp)["code"] == -10502
+        # URL 应用认证先于 Token 中间件拦截已禁用的应用
+        assert resp.status_code == 401
+        assert _json(resp)["code"] == -10501
 
-    def test_app_not_found(self, api_client, pass_app, app_access_token):
+        # 直接调用 Token 中间件验证 transient 分支的 APP_DISABLED 兜底
+        from django.test import RequestFactory
+        from middlewares.token_auth import TokenAuthenticationMiddleware
+
+        request = RequestFactory().get("/api/v1/auth/me")
+        request.META["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        request.app = pass_app
+        result = TokenAuthenticationMiddleware(lambda req: None).process_request(request)
+        assert result.status_code == 403
+        assert json.loads(result.content)["code"] == -10502
+
+    def test_app_not_found(self, api_client, pass_app, pass_app_token):
         app_id = pass_app.id
         token = transient_token(pass_app, app_id=app_id + 99999)
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 403
         assert _json(resp)["code"] == -10501
 
-    def test_app_cross_tenant(self, api_client, pass_app, app_access_token, tenant_b):
+    def test_app_cross_tenant(self, api_client, pass_app, pass_app_token, tenant_b):
         token = transient_token(pass_app, tenant_id=tenant_b.id)
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 403
         assert _json(resp)["code"] == -10501
 
-    def test_policy_changed(self, api_client, pass_app, app_access_token):
+    def test_policy_changed(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app)
         pass_app.unpersisted_user_policy = "auto_create"
         pass_app.save()
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 403
         assert _json(resp)["code"] == -10103
 
-    def test_external_removed(self, api_client, pass_app, app_access_token):
+    def test_external_removed(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app)
         pass_app.default_access_user_types = ["internal"]
         pass_app.save()
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 403
         assert _json(resp)["code"] == -10103
 
     def test_transient_refresh_preserves_claims(
-        self, api_client, pass_app, app_access_token, monkeypatch
+        self, api_client, pass_app, pass_app_token, monkeypatch
     ):
         params = transient_login_params(api_client, pass_app, monkeypatch)
         refresh_token = params["refresh_token"][0]
@@ -1108,20 +1130,20 @@ class TestTransientMiddleware:
         assert new_refresh["open_id"] == "oEXT"
         # 刷新后的 Token 可继续访问白名单接口
         resp2 = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(data["token"])
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(data["token"])
         )
         assert resp2.status_code == 200
 
 
 class TestTransientAuthContracts:
-    def test_auth_me_transient_contract(self, api_client, pass_app, app_access_token):
+    def test_auth_me_transient_contract(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app, profile={
             "nickname": "张三", "avatar": "https://wx/a.png",
             "mobile": "13800138000", "email": "z@example.com",
             "department": None,
         })
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 200
         data = _json(resp)["data"]
@@ -1148,10 +1170,10 @@ class TestTransientAuthContracts:
         assert data["app_id"] == pass_app.id
         assert data["app_key"] == pass_app.app_key
 
-    def test_auth_me_transient_missing_profile_nulls(self, api_client, pass_app, app_access_token):
+    def test_auth_me_transient_missing_profile_nulls(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app, profile={})
         resp = api_client.get(
-            auth_url("/api/v1/auth/me", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me", pass_app_token), **bearer(token)
         )
         data = _json(resp)["data"]
         assert data["nickname"] == "企业微信用户"
@@ -1160,14 +1182,14 @@ class TestTransientAuthContracts:
         assert data["avatar"] is None
         assert data["department"] is None
 
-    def test_auth_profile_transient_contract(self, api_client, pass_app, app_access_token):
+    def test_auth_profile_transient_contract(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app, profile={
             "nickname": "张三", "avatar": "https://wx/a.png",
             "mobile": "13800138000", "email": "z@example.com",
             "department": "研发部",
         })
         resp = api_client.get(
-            auth_url("/api/v1/auth/me/profile", app_access_token), **bearer(token)
+            auth_url("/api/v1/auth/me/profile", pass_app_token), **bearer(token)
         )
         assert resp.status_code == 200
         data = _json(resp)["data"]
@@ -1200,10 +1222,10 @@ class TestTransientAuthContracts:
         assert data["app_id"] == pass_app.id
         assert data["app_key"] == pass_app.app_key
 
-    def test_auth_profile_transient_put_forbidden(self, api_client, pass_app, app_access_token):
+    def test_auth_profile_transient_put_forbidden(self, api_client, pass_app, pass_app_token):
         token = transient_token(pass_app)
         resp = api_client.put(
-            auth_url("/api/v1/auth/me/profile", app_access_token),
+            auth_url("/api/v1/auth/me/profile", pass_app_token),
             json.dumps({"real_name": "改名"}),
             content_type="application/json",
             **bearer(token),
