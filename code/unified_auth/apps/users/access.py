@@ -1,6 +1,6 @@
 """应用准入判定（单一事实来源）。
 
-判定链（详见 document/用户组与应用准入控制方案_v1.0.md 第 5 章）：
+判定链（详见 document/archive/用户组与应用准入控制方案_v1.0.md 第 5 章）：
 
 1. 开放应用（default_access_user_types 含 external）：组不参与，
    沿用 UserAppAccess 显式授权 OR 用户类型匹配。
