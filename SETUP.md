@@ -1,0 +1,445 @@
+# 统一账户认证服务 - 宝塔面板站点初始化指南
+
+> 文档创建时间：2026-07-06 20:37:30
+> 最后修改时间：2026-12-19 10:00:00
+> 当前版本：V_2.3
+> 适用对象：负责服务器部署的运维 / 实施人员
+> 核心目标：用一条命令完成部署后的全部初始化操作
+> 文档简略描述：说明 `install.sh` 一键安装用法，并保留手工初始化步骤作为备用方案
+
+## 快速开始（一键安装，推荐）
+
+代码拷贝到服务器后，进入项目目录执行一次即可：
+
+```bash
+cd /www/wwwroot/你的站点目录/unified_auth
+bash install.sh
+```
+
+脚本会依次完成：创建虚拟环境 → 安装依赖 → 生成 `.env`（随机密钥与管理员密码）→ 数据库迁移 → 初始化基础数据 → 收集静态文件 → 目录授权 → 启动服务。
+
+常用参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--host <域名>` | 写入 `ALLOWED_HOSTS`，默认 `*` |
+| `--db-mysql` | 使用 MySQL（交互模式下会提示输入数据库信息） |
+| `--db-name/--db-user/--db-password/--db-host/--db-port` | 非交互式指定 MySQL 连接参数 |
+| `--port <端口>` | Gunicorn 监听端口，默认 `8001` |
+| `--skip-deps` | 跳过依赖安装（依赖已装好时使用） |
+| `--no-service` | 只初始化，不启动服务 |
+| `--force-env` | 重新生成 `.env`（原文件自动备份） |
+
+MySQL 部署示例：
+
+```bash
+bash install.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-password '你的数据库密码' --host auth.example.com
+```
+
+> 脚本可重复执行：已存在的 `.env` 不会被覆盖；中途失败后重跑 `bash install.sh --skip-deps` 即可继续。
+> 执行完成后会输出后台地址、管理员账号与本次生成的管理员密码（同时写入 `.env` 的 `ADMIN_INIT_PASSWORD`）。
+> 安装过程日志保存在 `logs/install_<时间戳>.log`，便于排查。
+
+安全提示（生产环境务必遵守）：
+
+- 必须用 `--host` 传入实际域名，默认 `ALLOWED_HOSTS=*` 仅适合内网验证
+- `--db-password` 以明文进入 shell 历史，用完后执行 `history -c`，或改用交互式输入
+- `.env` 与安装日志都含密码，权限已设为 `600`，不要提交到代码库、不要转发外传
+- 首次登录后立即修改 `admin` 密码；`SUPERADMIN_ACCOUNTS` 与 `ADMIN_INIT_PASSWORD` 为同一份随机密码
+- 脚本不自动备份数据库，升级前先 `mysqldump`
+
+***
+
+## 代码更新（覆盖升级）
+
+同一脚本可直接用于已上线站点的代码更新：覆盖拷贝新版本代码后执行：
+
+```bash
+bash install.sh                # 依赖有变化时：重装依赖 -> 应用新迁移 -> 刷新静态文件 -> 重启服务
+bash install.sh --skip-deps    # 依赖未变化时更快
+```
+
+幂等说明（重复执行不会破坏已有数据）：
+
+| 步骤 | 重复执行行为 |
+| --- | --- |
+| 虚拟环境 / 依赖 | 复用现有 venv，按 `requirements.txt` 增量安装 |
+| `.env` | 已存在则沿用，不覆盖；新版新增配置项只提示，不自动写入 |
+| `migrate` | 只应用尚未执行的迁移 |
+| `init_data` | 只补新增权限与角色；admin 用户已存在则跳过，不重置密码 |
+| `collectstatic` | 覆盖同名静态文件 |
+| 服务启动 | Supervisor / systemd 重启；端口被其他进程占用时跳过并提示 |
+
+升级注意：
+
+- 脚本**不自动备份数据库**，涉及表结构变更的版本请先做 `mysqldump` 备份
+- 服务由宝塔面板「Python 项目」托管时使用 `--no-service`，升级后在面板点「重启」
+- 覆盖上传前建议先停止服务，避免旧进程以旧代码读新库造成短暂异常
+
+***
+
+## 手动初始化（脚本不可用时参考）
+
+### 前提条件
+
+> 以下步骤假设你**已在宝塔面板创建好 Python 站点**，项目代码已上传到站点根目录，依赖尚未安装，数据库尚未初始化。
+
+***
+
+## 第一步：安装依赖
+
+### 方式 A：使用宝塔面板的 Python 管理器（推荐）
+
+1. 进入宝塔面板 → 「软件商店」→ 找到已安装的「Python 管理器」
+2. 点击「设置」→「版本管理」
+3. 找到你的站点，点击右侧「依赖管理」
+4. 在「项目依赖」中添加以下包（每行一个）：
+
+```
+django>=3.2,<4.0
+djangorestframework>=3.14,<3.15
+django-cors-headers>=3.13,<4.0
+PyJWT>=2.8,<3.0
+cryptography>=42.0,<43.0
+pymysql>=1.0,<2.0
+redis>=5.0,<6.0
+requests>=2.31,<3.0
+python-dotenv>=1.0,<2.0
+gunicorn>=22.0,<23.0
+aliyun-python-sdk-dysmsapi>=2.1.2,<3.0
+```
+
+1. 点击「安装」，等待安装完成
+
+### 方式 B：通过 SSH 终端手动安装
+
+```bash
+# 进入站点目录（路径根据实际情况修改）
+cd /www/wwwroot/unified_auth
+
+# 激活虚拟环境（宝塔面板创建的 Python 项目通常有独立虚拟环境）
+# 方式 1：宝塔自动创建的 venv
+source /www/wwwroot/unified_auth/venv/bin/activate
+
+# 方式 2：宝塔面板的 Python 管理器创建的虚拟环境
+# 路径通常为 ~/.pyenv/versions/x.x.x/envs/站点名/
+source ~/.pyenv/versions/3.10/envs/unified_auth/bin/activate
+
+# 升级 pip
+pip install --upgrade pip
+
+# 安装依赖
+pip install -r requirements.txt
+```
+
+> **提示**：如果 cryptography 安装失败（提示缺少 Rust 编译器），先升级 pip 再重试：
+>
+> ```bash
+> pip install --upgrade pip
+> pip install cryptography==42.0.5
+> ```
+
+***
+
+## 第二步：配置 .env 文件
+
+在站点目录下创建 `.env` 文件（从 `.env.example` 复制后修改）：
+
+```bash
+cd /www/wwwroot/unified_auth
+cp .env.example .env
+```
+
+编辑 `.env`，参考以下配置按实际情况修改：
+
+```ini
+# ==================== Django ====================
+# 必填：Django 密钥，建议使用随机 50 位以上的字符串
+# 生成方法：python -c "import secrets; print(secrets.token_urlsafe(50))"
+DJANGO_SECRET_KEY=your-secret-key-here
+
+# 必填：生产环境必须设为 False
+DJANGO_DEBUG=False
+
+# 必填：允许访问的域名，多个用逗号分隔
+ALLOWED_HOSTS=your-domain.com,www.your-domain.com
+
+# ==================== 数据库 ====================
+# 开发环境使用 SQLite（无需修改）
+DB_ENGINE=sqlite
+DB_NAME=db.sqlite3
+
+# 生产环境使用 MySQL（使用宝塔面板创建的数据库）
+# DB_ENGINE=django.db.backends.mysql
+# DB_NAME=unified_auth          # 与宝塔面板创建的数据库名一致
+# DB_USER=unified_auth          # 与宝塔面板创建的数据库用户名一致
+# DB_PASSWORD=your-db-password   # 宝塔面板设置的数据库密码
+# DB_HOST=127.0.0.1
+# DB_PORT=3306
+
+# ==================== JWT ====================
+# 必填：JWT 密钥，建议使用随机 32 位以上的字符串
+# 生成方法：python -c "import secrets; print(secrets.token_urlsafe(32))"
+JWT_SECRET_KEY=your-jwt-secret-key
+
+# ==================== 超级管理员账户 ====================
+# 必填：超管账号和密码，JSON 数组格式
+# 注意：密码强度需符合下面的 PASSWORD_MIN_LENGTH 要求
+SUPERADMIN_ACCOUNTS=[{"username":"admin","password":"YourStrongPassword123!"}]
+
+# 初始化管理员密码（执行 init_data 时创建的管理员用户密码）
+ADMIN_INIT_PASSWORD=YourStrongPassword123!
+
+# ==================== 敏感字段加密与安全缓存 ====================
+# 必填：敏感字段加密密钥（64 位 hex，32 字节），用于加密应用 Secret、企业微信 Secret 等
+# 生成方法：python -c "import secrets; print(secrets.token_hex(32))"
+# 生产环境（DJANGO_DEBUG=False）未配置会直接启动失败；更换密钥后旧密文将无法解密
+FIELD_ENCRYPTION_KEY=your-64-hex-field-encryption-key
+
+# 生产必填：共享缓存（Redis），承载 nonce 防重放、限流、Token 撤销等安全状态
+# 例如：redis://127.0.0.1:6379/0（宝塔：软件商店安装 Redis 后查看连接地址）
+REDIS_URL=redis://127.0.0.1:6379/0
+
+# 是否允许本地内存缓存承载安全状态：生产环境必须为 False
+ALLOW_LOCAL_SECURITY_CACHE=False
+
+# ==================== 企业微信登录（可选） ====================
+# 企业微信 JS SDK（WwLogin）地址，自托管二维码登录接口下发给前端
+# 仅允许企业微信官方 HTTPS 地址（启动时校验白名单），默认如下，通常无需修改
+# WECHAT_WORK_JS_SDK_URL=https://wwcdn.weixin.qq.com/node/wework/wwopen/js/wwLogin-1.2.4.js
+
+# UAIS 托管登录回调地址（可选，留空默认 https://<当前域名>/api/v1/auth/wechat_work/callback）
+# WECHAT_WORK_CALLBACK_URL=
+
+# 未落库临时身份（persisted=false）的 Refresh Token 有效期（秒）
+# WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS=7200
+
+# 租户自托管二维码登录接口限流（每应用每分钟）
+# WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT=60
+# WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT=30
+
+# ==================== 短信配置（可选） ====================
+# 如果需要短信登录功能，配置阿里云短信
+# SMS_PROVIDER=aliyun
+# SMS_ACCESS_KEY_ID=your-access-key-id
+# SMS_ACCESS_KEY_SECRET=your-access-key-secret
+# SMS_SIGN_NAME=你的公司
+# SMS_TEMPLATE_CODE=SMS_xxxxxxx
+
+# ==================== 安全策略（可选） ====================
+# 密码最小长度（默认 8）
+# PASSWORD_MIN_LENGTH=8
+# 密码必须包含大写字母（默认 True）
+# PASSWORD_MUST_HAVE_UPPER=True
+# 登录锁定阈值（默认 5 次）
+# ACCOUNT_LOCKOUT_THRESHOLD=5
+```
+
+> **安全提醒**：
+>
+> - `DJANGO_SECRET_KEY`、`JWT_SECRET_KEY`、`FIELD_ENCRYPTION_KEY` 必须修改为随机字符串，切勿使用默认值
+> - `FIELD_ENCRYPTION_KEY` 用于加密应用 Secret 与企业微信 Secret；生产环境未配置会启动失败，且更换后旧密文无法解密（需重新保存应用 Secret）
+> - 生产环境需配置 `REDIS_URL` 并将 `ALLOW_LOCAL_SECURITY_CACHE=False`，否则自托管企业微信登录、Token 撤销等安全校验会按 fail-closed 返回 503
+> - `SUPERADMIN_ACCOUNTS` 中的管理员密码必须符合密码策略要求（长度≥8，需包含大写字母）
+> - 数据库密码使用宝塔面板设置的强密码
+> - 从旧版本升级时，`install.sh` 不会自动改写已有 `.env`，只会提示新增配置项；请参照 `.env.example` 手工补充 `FIELD_ENCRYPTION_KEY`、`REDIS_URL`、`ALLOW_LOCAL_SECURITY_CACHE=False` 后再重启服务，并执行 `python manage.py migrate` 应用新增迁移（`SocialAccount.identity_type`、企业微信 CorpID 唯一约束）
+
+***
+
+## 第三步：初始化数据库
+
+```bash
+cd /www/wwwroot/unified_auth
+
+# 激活虚拟环境（路径根据实际情况调整）
+source /www/wwwroot/unified_auth/venv/bin/activate
+
+# 生成数据库迁移文件
+python manage.py makemigrations
+
+# 执行数据库迁移
+python manage.py migrate
+
+# 初始化预置数据（创建默认租户、权限、角色、管理员用户等）
+python manage.py init_data
+
+# 收集静态文件（让 Nginx 能正确访问）
+python manage.py collectstatic --noinput
+```
+
+> **如果使用 MySQL 数据库**，在执行迁移前确保：
+>
+> 1. 宝塔面板中 MySQL 服务已启动
+> 2. 已创建 `unified_auth` 数据库
+> 3. `.env` 中 `DB_ENGINE` 已切换为 `django.db.backends.mysql` 且配置正确
+
+***
+
+## 第四步：验证服务
+
+### 检查数据库连接
+
+```bash
+source /www/wwwroot/unified_auth/venv/bin/activate
+cd /www/wwwroot/unified_auth
+python manage.py dbshell
+# 如果连接成功，会进入 MySQL/SQLite 命令行，输入 \q 退出
+```
+
+### 测试 Django 服务
+
+```bash
+# 临时启动 Django 开发服务器测试
+python manage.py runserver 0.0.0.0:8000
+# 访问 http://your-domain.com:8000/admin-panel/ 查看是否正常
+# 按 Ctrl+C 停止开发服务器
+```
+
+### 验证静态文件
+
+```bash
+curl http://your-domain.com/static/admin_panel/js/admin.js
+# 如果返回 JavaScript 内容，说明静态文件配置正确
+```
+
+***
+
+## 第五步：配置宝塔面板 Python 项目
+
+> 以下步骤在宝塔面板「网站」中找到你的站点，进入站点设置完成配置。
+
+| 配置项         | 推荐值                              | 说明             |
+| ----------- | -------------------------------- | -------------- |
+| 项目路径        | `/www/wwwroot/unified_auth`      | 代码所在目录         |
+| 启动脚本        | `config/wsgi.py`                 | Django WSGI 入口 |
+| 监听端口        | `8000`                           | Gunicorn 监听端口  |
+| 虚拟环境        | `/www/wwwroot/unified_auth/venv` | pip 安装依赖的虚拟环境  |
+| Gunicorn 配置 | `gunicorn.conf.py`               | 项目根目录下的配置文件    |
+
+点击「提交」后，宝塔面板会自动启动 Gunicorn 进程。
+
+***
+
+## 常见问题排查
+
+### Q1：访问页面显示 502 Bad Gateway
+
+**原因**：Gunicorn 未启动或启动失败
+
+**排查步骤**：
+
+```bash
+# 1. 检查 Gunicorn 进程是否运行
+ps aux | grep gunicorn
+
+# 2. 查看 Gunicorn 错误日志
+cat /www/wwwroot/unified_auth/logs/gunicorn_error.log
+
+# 3. 手动启动测试
+cd /www/wwwroot/unified_auth
+source venv/bin/activate
+gunicorn config.wsgi:application --bind 0.0.0.0:8000 --log-level debug
+# 观察是否有报错信息
+```
+
+### Q2：数据库连接失败（MySQL）
+
+**原因**：数据库配置错误或 MySQL 服务未启动
+
+**排查步骤**：
+
+```bash
+# 1. 检查 MySQL 服务状态
+systemctl status mysql   # Ubuntu/Debian
+systemctl status mysqld  # CentOS
+
+# 2. 测试数据库连接
+mysql -u unified_auth -p -h 127.0.0.1 unified_auth
+
+# 3. 确认 .env 中 DB_HOST 是否为 127.0.0.1（不是 localhost）
+```
+
+### Q3：静态文件显示 404
+
+**原因**：`collectstatic` 未执行或 Nginx 静态文件目录配置错误
+
+**排查步骤**：
+
+```bash
+# 1. 确认静态文件目录存在
+ls /www/wwwroot/unified_auth/static/
+
+# 2. 确认 Nginx 配置中的静态文件路径
+# 宝塔面板「网站目录」中：静态文件目录 -> /www/wwwroot/unified_auth/static
+```
+
+### Q4：cryptography 安装失败
+
+**原因**：pip 版本过低，无法获取预编译 wheel
+
+**解决方法**：
+
+```bash
+pip install --upgrade pip
+pip install cryptography==42.0.5
+```
+
+***
+
+## 快速检查清单
+
+- [ ] 依赖已通过 pip 安装完成
+- [ ] `.env` 文件已创建且 `DJANGO_SECRET_KEY` 已修改为随机密钥
+- [ ] `.env` 中 `DB_ENGINE` 配置正确（MySQL 或 SQLite）
+- [ ] `python manage.py migrate` 执行成功
+- [ ] `python manage.py init_data` 执行成功
+- [ ] `python manage.py collectstatic --noinput` 执行成功
+- [ ] 宝塔面板 Python 项目配置正确（端口 8000、启动脚本 wsgi.py）
+- [ ] 宝塔面板 Nginx 已配置反向代理到 8000 端口
+- [ ] 管理后台 <http://your-domain.com/admin-panel/> 可正常访问
+
+> 使用一键安装脚本时，以上自动化项均已由 `install.sh` 完成，只需确认最后的访问检查项。
+
+***
+
+## 登录信息
+
+| 项目       | 值                                     |
+| -------- | ------------------------------------- |
+| 管理后台地址   | `http://your-domain.com/admin-panel/` |
+| 默认管理员用户名 | `admin`（由 `SUPERADMIN_ACCOUNTS` 配置）   |
+| 默认管理员密码  | 由 `.env` 中的 `ADMIN_INIT_PASSWORD` 指定  |
+
+> **首次登录后请立即修改默认密码！**
+
+***
+
+## 版本变更记录
+
+### V_2.2（2026-12-14）
+
+- 新增「安全提示」：域名必传、数据库密码历史、`.env`/日志权限、首次登录改密、升级前备份
+- `install.sh` 安全加固：安装日志结束前 `chmod 600`（日志含初始密码），并在结尾提示勿外传
+- `install.sh` 安全加固：后台启动分支在 root 下以 `su` 降权为站点用户（www / www-data）运行 Gunicorn，避免 Django 以 root 进程
+- `install.sh` 安全加固：`--db-password` 命令行传参时提示密码会留在 `history`
+- `.gitignore` 补充 `logs/`、`*.pid`，避免运行期日志与 PID 文件进入版本库
+
+### V_2.1（2026-12-14）
+
+- 新增「代码更新（覆盖升级）」章节：明确同一脚本可用于更新，列出各步骤的幂等行为与升级注意事项
+- `install.sh` 增强更新场景：已有 `.env` 时检测新版 `.env.example` 新增配置项并提示补充（不覆盖现有值）
+- `install.sh` 后台启动分支增加端口占用检测：端口被其他进程占用（如宝塔 Python 项目管理）时跳过启动并提示，避免更新时起重复进程
+
+### V_2.0（2026-12-14）
+
+- 新增一键安装脚本 `install.sh`：一次执行完成依赖安装、`.env` 生成、数据库迁移、数据初始化、静态文件收集、目录授权与服务启动
+- 脚本自动生成随机 `DJANGO_SECRET_KEY`、`JWT_SECRET_KEY` 与管理员密码，避免使用示例默认值上线
+- 支持交互式选择 MySQL / SQLite，也支持 `--db-*`、`--host`、`--port` 等参数非交互式部署
+- 支持 Supervisor / systemd / 后台进程三种服务启动方式自动探测
+- 移除旧的 `linux_setup.sh`（功能已合并到 `install.sh`）
+- 清理 `.env.example` 中遗留的真实数据库密码占位
+
+### V_1.0
+
+- 初版：手工初始化步骤说明（依赖安装、`.env` 配置、数据库初始化、静态文件收集、宝塔面板配置）
+

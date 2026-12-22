@@ -1,0 +1,267 @@
+{% extends "admin_panel/base.html" %}
+{% load static %}
+
+{% block title %}租户管理{% endblock %}
+
+{% block head %}
+<style>
+  .page-card { margin-bottom: 12px; }
+  .page-card:last-child { margin-bottom: 0; }
+  .detail-section-title { font-weight: 600; margin: 14px 0 8px; color: #303133; }
+  .detail-section-title:first-child { margin-top: 0; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-flex">
+<wd-tips type="box" class="page-tips">租户管理用于维护平台接入的租户，支持新增、详情查看、模拟登录、暂停/恢复与删除；暂停租户会立即撤销该租户的全部活跃会话。</wd-tips>
+<wd-panel shadow="never" class="page-card">
+  <wd-search-panel head-refresh-datagrid="tenants" :default-expand="true" label-width="70px">
+    <template #default="{ model }">
+      <wd-search-item label="关键词" prop="search">
+        <el-input v-model="model.search" placeholder="租户名称 / Slug" clearable style="width: 200px" ></el-input>
+      </wd-search-item>
+      <wd-search-item label="状态" prop="status">
+        <wd-select v-model="model.status" placeholder="全部" clearable style="width: 120px"
+          :data-source="[{ text: '正常', value: 'true' }, { text: '停用', value: 'false' }]" ></wd-select>
+      </wd-search-item>
+    </template>
+  </wd-search-panel>
+</wd-panel>
+
+<wd-panel shadow="never" class="page-card grid-panel">
+  <wd-data-grid ref="gridRef" api="/api/v1/superadmin/tenants" api-method="get" active
+    row-key="id" :tools="{ add: true, refresh: true }" height="fix" filter="tenants"
+    @add="openCreate">
+    <el-table-column prop="name" label="租户名称" min-width="140" show-overflow-tooltip ></el-table-column>
+    <el-table-column prop="slug" label="Slug" min-width="120" show-overflow-tooltip>
+      <template #default="{ row }"><code>[[ row.slug ]]</code></template>
+    </el-table-column>
+    <el-table-column label="来源" width="90" align="center">
+      <template #default="{ row }">
+        <el-tag :type="row.source === 'self_service' ? 'success' : 'info'" size="small">
+          [[ row.source === 'self_service' ? '自助注册' : '手工创建' ]]
+        </el-tag>
+      </template>
+    </el-table-column>
+    <el-table-column prop="admin_username" label="管理员" min-width="120" show-overflow-tooltip></el-table-column>
+    <el-table-column label="用户数" width="80" align="center">
+      <template #default="{ row }">[[ row.user_count ]]</template>
+    </el-table-column>
+    <el-table-column label="应用数" width="80" align="center">
+      <template #default="{ row }">[[ row.app_count ]]</template>
+    </el-table-column>
+    <el-table-column label="状态" width="80" align="center">
+      <template #default="{ row }">
+        <wd-switch v-model="row.status" :api="'/api/v1/superadmin/tenants/' + row.id"
+          api-method="put" :active-value="true" :inactive-value="false" ></wd-switch>
+      </template>
+    </el-table-column>
+    <el-table-column label="创建时间" width="150">
+      <template #default="{ row }">[[ fmtTime(row.created_at) ]]</template>
+    </el-table-column>
+    <el-table-column label="更新时间" width="150">
+      <template #default="{ row }">[[ fmtTime(row.updated_at) ]]</template>
+    </el-table-column>
+    <el-table-column label="操作" width="330" align="center" fixed="right">
+      <template #default="{ row }">
+        <el-button-group size="small">
+          <el-button type="info" @click="onRowAction({ command: 'detail', row: row })">详情</el-button>
+          <el-button type="primary" @click="onRowAction({ command: 'edit', row: row })">编辑</el-button>
+          <el-button v-if="row.status" type="warning" @click="onRowAction({ command: 'suspend', row: row })">暂停</el-button>
+          <el-button v-else type="success" @click="onRowAction({ command: 'resume', row: row })">恢复</el-button>
+          <el-button type="warning" @click="onRowAction({ command: 'impersonate', row: row })">模拟登录</el-button>
+          <el-button type="danger" @click="onRowAction({ command: 'delete', row: row })">删除</el-button>
+        </el-button-group>
+      </template>
+    </el-table-column>
+  </wd-data-grid>
+</wd-panel>
+</div>
+
+<!-- 新增 / 编辑租户 -->
+<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增租户' : '编辑租户'" size="420px" destroy-on-close>
+  <wd-data-form v-if="drawerVisible" size="default" :mode="formMode"
+    :api="formMode === 'edit' ? '/api/v1/superadmin/tenants/' + formTenantId : ''"
+    :submit-api="formMode === 'edit' ? '/api/v1/superadmin/tenants/' + formTenantId : '/api/v1/superadmin/tenants'"
+    :submit-method="formMode === 'edit' ? 'put' : 'post'"
+    :submit-keys="formMode === 'edit' ? 'name,slug,status' : 'name,slug'"
+    :active="true" :rules="formRules" head-refresh-datagrid
+    @submit-success="drawerVisible = false" @close="drawerVisible = false">
+    <template #default="{ model }">
+      <el-form-item label="租户名称" prop="name">
+        <el-input v-model="model.name" maxlength="128" clearable ></el-input>
+      </el-form-item>
+      <el-form-item label="Slug" prop="slug">
+        <el-input v-model="model.slug" maxlength="64" placeholder="全局唯一标识，字母/数字/下划线/连字符" clearable ></el-input>
+      </el-form-item>
+      <el-form-item v-if="formMode === 'edit'" label="状态" prop="status">
+        <el-switch v-model="model.status" active-text="正常" inactive-text="停用" ></el-switch>
+      </el-form-item>
+    </template>
+  </wd-data-form>
+</el-drawer>
+
+<!-- 租户详情 -->
+<el-drawer v-model="detailVisible" title="租户详情" size="480px" destroy-on-close>
+  <div v-loading="detailLoading">
+    <template v-if="detailData">
+      <div class="detail-section-title">基本信息</div>
+      <el-descriptions :column="1" border size="small">
+        <el-descriptions-item label="租户名称">[[ detailData.name ]]</el-descriptions-item>
+        <el-descriptions-item label="Slug"><code>[[ detailData.slug ]]</code></el-descriptions-item>
+        <el-descriptions-item label="状态">
+          <el-tag :type="detailData.status ? 'success' : 'danger'" size="small">[[ detailData.status ? '正常' : '已暂停' ]]</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="停用原因">[[ detailData.suspend_reason || '-' ]]</el-descriptions-item>
+        <el-descriptions-item label="来源">[[ detailData.source === 'self_service' ? '自助注册' : '手工创建' ]]</el-descriptions-item>
+        <el-descriptions-item label="管理员">[[ detailData.admin_username || '-' ]]</el-descriptions-item>
+        <el-descriptions-item label="联系邮箱">[[ detailData.contact_email || '-' ]]</el-descriptions-item>
+        <el-descriptions-item label="联系电话">[[ detailData.contact_phone || '-' ]]</el-descriptions-item>
+        <el-descriptions-item label="协议版本">[[ detailData.terms_version || '-' ]]</el-descriptions-item>
+        <el-descriptions-item label="注册 IP">[[ detailData.registered_ip || '-' ]]</el-descriptions-item>
+        <el-descriptions-item label="创建时间">[[ fmtTime(detailData.created_at) ]]</el-descriptions-item>
+        <el-descriptions-item label="更新时间">[[ fmtTime(detailData.updated_at) ]]</el-descriptions-item>
+      </el-descriptions>
+
+      <div class="detail-section-title">配额用量</div>
+      <el-descriptions :column="1" border size="small" v-if="detailData.quota_usage">
+        <el-descriptions-item label="应用数">[[ detailData.quota_usage.apps.used ]] / [[ detailData.quota_usage.apps.limit ]]</el-descriptions-item>
+        <el-descriptions-item label="用户数">[[ detailData.quota_usage.users.used ]] / [[ detailData.quota_usage.users.limit ]]</el-descriptions-item>
+        <el-descriptions-item label="今日 API 调用">[[ detailData.quota_usage.daily_api_calls.used ]] / [[ detailData.quota_usage.daily_api_calls.limit ]]</el-descriptions-item>
+        <el-descriptions-item label="今日短信">[[ detailData.quota_usage.daily_sms.used ]] / [[ detailData.quota_usage.daily_sms.limit ]]</el-descriptions-item>
+        <el-descriptions-item label="租户配额覆盖">[[ formatOverrides(detailData.quota_overrides) ]]</el-descriptions-item>
+      </el-descriptions>
+    </template>
+  </div>
+</el-drawer>
+{% endblock %}
+
+{% block script %}
+<script>
+AdminUI.start('/admin-panel/superadmin/tenants/', {
+  data: function () {
+    return {
+      drawerVisible: false,
+      formMode: 'create',
+      formTenantId: null,
+      detailVisible: false,
+      detailLoading: false,
+      detailData: null,
+      formRules: {
+        name: [{ required: true, message: '请输入租户名称', trigger: 'blur' }],
+        slug: [
+          { required: true, message: '请输入 Slug', trigger: 'blur' },
+          { pattern: /^[a-zA-Z0-9_-]+$/, message: '仅支持字母、数字、下划线、连字符', trigger: 'blur' }
+        ]
+      }
+    };
+  },
+  methods: {
+    fmtTime: AdminUI.fmtTime,
+    formatOverrides: function (overrides) {
+      if (!overrides || typeof overrides !== 'object' || !Object.keys(overrides).length) return '无';
+      return Object.keys(overrides).map(function (key) {
+        return key + ': ' + overrides[key];
+      }).join('，');
+    },
+    openCreate: function () {
+      this.formMode = 'create';
+      this.formTenantId = null;
+      this.drawerVisible = true;
+    },
+    onRowAction: function (e) {
+      var row = e.row || e;
+      var cmd = e.command || '';
+      if (cmd === 'detail') return this.openDetail(row);
+      if (cmd === 'edit') return this.openEdit(row);
+      if (cmd === 'suspend') return this.onSuspend(row);
+      if (cmd === 'resume') return this.onResume(row);
+      if (cmd === 'impersonate') return this.onImpersonate(row);
+      if (cmd === 'delete') return this.onDelete(row);
+    },
+    openDetail: function (row) {
+      var self = this;
+      self.detailVisible = true;
+      self.detailLoading = true;
+      self.detailData = null;
+      WorkDesktop.request.get('/api/v1/superadmin/tenants/' + row.id).then(function (res) {
+        if (res && res.success) {
+          self.detailData = res.data || null;
+        } else {
+          AdminUI.toastFail(res, '加载租户详情失败');
+        }
+      }).catch(function () {}).finally(function () {
+        self.detailLoading = false;
+      });
+    },
+    onSuspend: function (row) {
+      var self = this;
+      ElementPlus.ElMessageBox.prompt(
+        '请输入暂停原因（可选）：', '暂停租户「' + row.name + '」',
+        {
+          confirmButtonText: '确认暂停',
+          cancelButtonText: '取消',
+          inputPlaceholder: '如：违规使用、欠费等',
+          inputType: 'textarea',
+          inputValidator: function (value) {
+            return !value || value.length <= 255 || '暂停原因不能超过 255 个字符';
+          }
+        }
+      ).then(function (result) {
+        var reason = (result && result.value) ? result.value : '';
+        return WorkDesktop.request.post('/api/v1/superadmin/tenants/' + row.id + '/suspend', { reason: reason });
+      }).then(function (res) {
+        if (!res) return;
+        if (AdminUI.toastFail(res, '暂停失败')) return;
+        ElementPlus.ElMessage.success('已暂停，并撤销该租户 ' + ((res.data && res.data.revoked_sessions) || 0) + ' 个活跃会话');
+        self.$refs.gridRef.refresh();
+      }).catch(function () {});
+    },
+    onResume: function (row) {
+      var self = this;
+      ElementPlus.ElMessageBox.confirm(
+        '恢复租户「' + row.name + '」后可重新登录使用，确定恢复吗？', '恢复租户',
+        { type: 'warning', confirmButtonText: '确认恢复', cancelButtonText: '取消' }
+      ).then(function () {
+        return WorkDesktop.request.post('/api/v1/superadmin/tenants/' + row.id + '/resume', {});
+      }).then(function (res) {
+        if (!res) return;
+        if (AdminUI.toastFail(res, '恢复失败')) return;
+        ElementPlus.ElMessage.success('已恢复');
+        self.$refs.gridRef.refresh();
+      }).catch(function () {});
+    },
+    openEdit: function (row) {
+      this.formMode = 'edit';
+      this.formTenantId = row.id;
+      this.drawerVisible = true;
+    },
+    onImpersonate: function (row) {
+      ElementPlus.ElMessageBox.confirm(
+        '将以租户「' + row.name + '」的管理员身份进入租户后台，确定吗？', '模拟登录',
+        { type: 'warning', confirmButtonText: '进入', cancelButtonText: '取消' }
+      ).then(function () {
+        return AdminUI.impersonate(row.id);
+      }).then(function (res) {
+        if (res && !res.success) AdminUI.toastFail(res, '模拟登录失败');
+      }).catch(function () {});
+    },
+    onDelete: function (row) {
+      var self = this;
+      ElementPlus.ElMessageBox.confirm(
+        '删除租户「' + row.name + '」将同时删除其下所有用户、应用与数据，且不可恢复。确定删除吗？', '删除租户',
+        { type: 'error', confirmButtonText: '删除', cancelButtonText: '取消' }
+      ).then(function () {
+        return WorkDesktop.request.delete('/api/v1/superadmin/tenants/' + row.id);
+      }).then(function (res) {
+        if (!res) return;
+        if (AdminUI.toastFail(res, '删除失败')) return;
+        ElementPlus.ElMessage.success('已删除');
+        self.$refs.gridRef.refresh();
+      }).catch(function () {});
+    }
+  }
+});
+</script>
+{% endblock %}

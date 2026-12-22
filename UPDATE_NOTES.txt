@@ -1,0 +1,71 @@
+============================================================
+更新说明 - 2026-12-22
+============================================================
+
+【数据库更新】
+检测到以下迁移文件，请根据需要执行数据库更新：
+
+  - accounts: 0001_initial.py
+  - accounts: 0002_auto_20260525_2221.py
+  - accounts: 0003_auto_20260526_1539.py
+  - accounts: 0004_department_code.py
+  - accounts: 0005_auto_20260526_2157.py
+  - accounts: 0006_backfill_uuids.py
+  - accounts: 0007_userprofile.py
+  - accounts: 0008_userprofile_avatar.py
+  - accounts: 0009_userprofile_company.py
+  - accounts: 0010_alter_user_username.py
+  - accounts: 0011_user_must_change_password.py
+  - accounts: 0012_auto_20261125_2124.py
+  - accounts: 0013_auto_20261125_2318.py
+  - accounts: 0014_auto_20261126_1157.py
+  - accounts: 0015_tenant_completion_appearance.py
+  - accounts: 0016_auto_20261207_1909.py
+  - accounts: 0017_delete_tokensession.py
+  - accounts: 0018_auto_20261217_2356.py
+  - accounts: 0019_socialaccount_identity_type.py
+  - accounts: 0020_auto_20261220_0112.py
+  - accounts: 0021_alter_wechatworkauthstate_mode.py
+  - applications: 0001_initial.py
+  - applications: 0002_appapicallstat.py
+  - applications: 0003_auto_20260526_1539.py
+  - applications: 0004_application_uuid.py
+  - applications: 0005_backfill_uuids.py
+  - applications: 0006_tenantapicallstat.py
+  - applications: 0007_auto_20260625_1337.py
+  - applications: 0008_alter_application_app_secret.py
+  - applications: 0009_auto_20261125_2318.py
+  - applications: 0010_callback_cors_separation.py
+  - applications: 0011_application_password_change_page.py
+  - applications: 0012_auto_20261217_2356.py
+  - applications: 0013_encrypt_application_secrets.py
+  - applications: 0014_wechat_work_corpid_unique.py
+  - audit: 0001_initial.py
+  - audit: 0002_alter_auditlog_tenant.py
+  - invites: 0001_initial.py
+  - invites: 0002_auto_20261125_2318.py
+  - invites: 0003_auto_20261126_1157.py
+  - invites: 0004_invitecode_auto_group_ids.py
+  - invites: 0005_wechatbindcode.py
+  - invites: 0006_auto_20261213_1152.py
+  - oauth2: 0001_initial.py
+  - rbac: 0001_initial.py
+  - rbac: 0002_approlebinding_role.py
+  - rbac: 0003_alter_approlebinding_options.py
+  - saas: 0001_initial.py
+  - tags: 0001_initial.py
+  - users: 0001_initial.py
+  - users: 0002_appgroupbinding_usergroup_usergroupmember.py
+
+执行数据库更新的命令：
+  cd dist
+  python manage.py migrate
+
+【部署步骤】
+1. 备份现有数据库和配置文件
+2. 停止服务
+3. 替换文件
+4. 执行数据库迁移: python manage.py migrate
+5. 启动服务
+
+============================================================

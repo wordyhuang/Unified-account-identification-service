@@ -1,0 +1,971 @@
+{% extends "admin_panel/base.html" %}
+{% load static %}
+
+{% block title %}应用管理{% endblock %}
+
+{% block head %}
+<style>
+  .page-card { margin-bottom: 12px; }
+  .page-card:last-child { margin-bottom: 0; }
+  .url-row { display: flex; margin-bottom: 6px; }
+  .url-row .el-input { flex: 1; }
+  .url-row .el-button { margin-left: 6px; }
+  .secret-value { font-family: monospace; word-break: break-all; background: var(--el-fill-color-light); padding: 8px 10px; border-radius: 4px; }
+  .stats-chart { width: 100%; height: auto; display: block; }
+  .muted { color: var(--el-text-color-secondary); font-size: 12px; }
+  .form-hint { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
+  .form-hint.warning { color: var(--el-color-warning); }
+  .app-key { font-family: monospace; }
+  .integration-guide { padding-left: 100px; font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; }
+  .integration-guide.guide-dialog { padding-left: 0; font-size: 13px; }
+  .wechat-guide-tabs .el-tabs__header { margin-bottom: 12px; }
+  .tab-help-btn { margin-left: 4px; vertical-align: middle; }
+  .integration-guide .guide-title { margin: 8px 0 2px; color: var(--el-text-color-primary); font-weight: 600; }
+  .integration-guide .guide-text { margin: 0 0 6px; }
+  .integration-guide .guide-code { margin: 0 0 8px; padding: 8px 10px; background: var(--el-fill-color-light); border-radius: 4px; font-family: monospace; white-space: pre-wrap; word-break: break-all; }
+  .integration-guide code { font-family: monospace; color: var(--el-color-primary); }
+  .quota-limit-hint { margin-bottom: 10px; padding: 8px 12px; border-radius: 6px; background: var(--el-color-warning-light-9);
+    border: 1px solid var(--el-color-warning-light-7); color: var(--el-color-warning-dark-2); font-size: 13px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-flex">
+<wd-tips type="box" class="page-tips">应用管理用于接入第三方应用，维护授权回调地址（OAuth2）与跨域/页面对接域白名单；密钥、权限与调用统计在行内操作中查看。</wd-tips>
+<wd-panel shadow="never" class="page-card">
+  <wd-search-panel head-refresh-datagrid="apps" :default-expand="true" label-width="70px">
+    <template #default="{ model }">
+      <wd-search-item label="应用名称" prop="search">
+        <el-input v-model="model.search" placeholder="按名称搜索" clearable style="width: 200px" ></el-input>
+      </wd-search-item>
+      <wd-search-item label="状态" prop="status">
+        <wd-select v-model="model.status" placeholder="全部" clearable style="width: 120px"
+          :data-source="[{ text: '正常', value: 'true' }, { text: '停用', value: 'false' }]" ></wd-select>
+      </wd-search-item>
+    </template>
+  </wd-search-panel>
+</wd-panel>
+
+<wd-panel shadow="never" class="page-card grid-panel">
+  <div v-if="appQuotaFull" class="quota-limit-hint">
+    已达免费版应用数量上限（[[ quota.apps.limit ]] 个），如需更多应用请删除不再使用的应用或联系平台升级配额。
+  </div>
+  <wd-data-grid ref="gridRef" api="/api/v1/admin/applications" api-method="get" active row-key="id"
+    :tools="{ add: true, refresh: true }" height="fix" filter="apps"
+    @add="openCreate">
+    <template #empty>
+      <el-empty description="还没有应用，创建第一个应用开始接入账号服务">
+        <el-button type="primary" @click="openCreate"><el-icon><Plus></Plus></el-icon>新增应用</el-button>
+      </el-empty>
+    </template>
+    <el-table-column prop="name" label="应用名称" min-width="140" show-overflow-tooltip ></el-table-column>
+    <el-table-column prop="app_key" label="App Key" min-width="210">
+      <template #default="{ row }">
+        <span class="app-key">[[ maskAppKey(row.app_key) ]]</span>
+        <el-button link type="primary" size="small" style="margin-left: 6px"
+          @click="onCopyAppKey(row)">复制</el-button>
+      </template>
+    </el-table-column>
+    <el-table-column label="默认用户类型" min-width="130">
+      <template #default="{ row }">
+        <template v-if="row.default_access_user_types && row.default_access_user_types.length">
+          <el-tag v-for="t in row.default_access_user_types" :key="t" size="default"
+            :type="t === 'internal' ? 'primary' : 'success'" style="margin-right: 4px">
+            [[ t === 'internal' ? '内部' : '外部' ]]
+          </el-tag>
+        </template>
+        <span v-else>-</span>
+      </template>
+    </el-table-column>
+    <el-table-column label="访问用户组" min-width="150" show-overflow-tooltip>
+      <template #default="{ row }">
+        <template v-if="row.group_names && row.group_names.length">
+          <el-tag v-for="(name, idx) in row.group_names.slice(0, 3)" :key="name + idx" size="default"
+            :type="row.group_mode ? 'warning' : 'info'" style="margin-right: 4px">[[ name ]]</el-tag>
+          <span v-if="row.group_names.length > 3" class="muted">+[[ row.group_names.length - 3 ]]</span>
+        </template>
+        <span v-else>-</span>
+      </template>
+    </el-table-column>
+    <el-table-column label="角色" min-width="140" show-overflow-tooltip>
+      <template #default="{ row }">
+        <template v-if="row.roles && row.roles.length">
+          <el-tag v-for="r in row.roles" :key="r.id" size="default" style="margin-right: 4px">[[ r.name ]]</el-tag>
+        </template>
+        <span v-else>-</span>
+      </template>
+    </el-table-column>
+    <el-table-column label="状态" width="80" align="center">
+      <template #default="{ row }">
+        <wd-switch v-model="row.status" :api="'/api/v1/admin/applications/' + row.id + '/status'"
+          api-method="patch" :active-value="true" :inactive-value="false" ></wd-switch>
+      </template>
+    </el-table-column>
+    <el-table-column label="创建时间" width="150">
+      <template #default="{ row }">[[ fmtTime(row.created_at) ]]</template>
+    </el-table-column>
+    <el-table-column label="操作" width="300" align="center" fixed="right">
+      <template #default="{ row }">
+        <el-button-group size="small">
+          <el-button type="primary" @click="onRowAction({ command: 'edit', row: row })">编辑</el-button>
+          <el-button @click="onRowAction({ command: 'secret', row: row })">密钥</el-button>
+          <el-button @click="onRowAction({ command: 'diagnosis', row: row })">准入诊断</el-button>
+          <el-button @click="onRowAction({ command: 'perms', row: row })">权限</el-button>
+          <el-button @click="onRowAction({ command: 'stats', row: row })">统计</el-button>
+        </el-button-group>
+      </template>
+    </el-table-column>
+  </wd-data-grid>
+</wd-panel>
+</div>
+
+<!-- 新增 / 编辑应用 -->
+<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增应用' : '编辑应用'" size="960px" destroy-on-close>
+  <wd-data-form v-if="drawerVisible" size="default" :mode="formMode"
+    :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
+    :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
+    :submit-method="formMode === 'edit' ? 'put' : 'post'"
+    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,unpersisted_user_policy' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
+    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create' }"
+    :active="true" :rules="formRules" head-refresh-datagrid
+    @submit-success="onFormSuccess" @close="drawerVisible = false">
+    <template #default="{ model }">
+      <el-tabs v-model="formTab">
+        <el-tab-pane label="基础配置" name="basic">
+          <el-form-item label="应用名称" prop="name">
+            <el-input v-model="model.name" clearable ></el-input>
+          </el-form-item>
+          <el-form-item label="授权回调地址" prop="callback_urls">
+            <div style="width: 100%">
+              <div v-for="(url, idx) in (model.callback_urls || [])" :key="idx" class="url-row">
+                <el-input v-model="model.callback_urls[idx]" placeholder="https://example.com/callback" clearable ></el-input>
+                <el-button size="default" type="danger" plain @click="model.callback_urls.splice(idx, 1)">删除</el-button>
+              </div>
+              <el-button size="default" @click="onAddCallbackUrl(model)">添加地址</el-button>
+            </div>
+            <div style="width: 100%; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px">
+              OAuth2 授权码与自托管二维码登录的 redirect_uri 白名单（精确地址匹配，仅支持 https:// 绝对地址，不支持通配符和前缀匹配）；自托管模式的企业微信回调地址也必须登记在此列表中，且需与企业微信可信域名一致
+            </div>
+          </el-form-item>
+          <el-form-item label="跨域/页面对接域" prop="cors_origins">
+            <div style="width: 100%">
+              <div v-for="(url, idx) in (model.cors_origins || [])" :key="idx" class="url-row">
+                <el-input v-model="model.cors_origins[idx]" placeholder="https://app.example.com" clearable ></el-input>
+                <el-button size="default" type="danger" plain @click="model.cors_origins.splice(idx, 1)">删除</el-button>
+              </div>
+              <el-button size="default" @click="onAddCorsOrigin(model)">添加域</el-button>
+            </div>
+            <div style="width: 100%; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px">
+              应用前端的跨域访问白名单（按域名放行），同时作为注册页/Webhook 地址的同源信任基准
+            </div>
+          </el-form-item>
+          <el-form-item label="默认用户类型" prop="default_access_user_types">
+            <el-checkbox-group v-model="model.default_access_user_types">
+              <el-checkbox value="internal">内部用户</el-checkbox>
+              <el-checkbox value="external">外部用户</el-checkbox>
+            </el-checkbox-group>
+          </el-form-item>
+          <el-form-item label="未落库用户处理方式" prop="unpersisted_user_policy">
+            <el-radio-group v-model="model.unpersisted_user_policy">
+              <el-radio value="auto_create">自动创建本地用户</el-radio>
+              <el-radio value="pass_without_persist">登录放行不落库</el-radio>
+            </el-radio-group>
+            <div class="form-hint">
+              企业微信登录未匹配到本地用户时的处理方式；选择「登录放行不落库」前须先勾选「外部用户」。
+            </div>
+          </el-form-item>
+          <el-form-item v-if="formMode === 'edit'" label="访问用户组" prop="group_ids">
+            <div style="width: 100%">
+              <el-select v-model="model.group_ids" multiple filterable clearable
+                :disabled="isOpenAppModel(model)" placeholder="留空表示不按用户组限制" style="width: 100%"
+                @change="onGroupSelectChange">
+                <el-option v-for="g in groupOptions" :key="g.id" :label="g.name" :value="g.id"></el-option>
+              </el-select>
+              <div v-if="isOpenAppModel(model)" class="form-hint warning">
+                已勾选外部用户，该应用为开放应用，用户组不生效
+              </div>
+              <div v-else class="form-hint">
+                绑定后仅组内内部用户可通过该应用准入校验；不绑定则沿用「默认用户类型 + 显式授权」。
+              </div>
+            </div>
+          </el-form-item>
+          <el-form-item v-if="formMode === 'edit'" label="绑定角色" prop="role_ids">
+            <wd-checkbox-list v-model="model.role_ids"
+              api="/api/v1/admin/roles" text-prop="name" value-prop="id" ></wd-checkbox-list>
+          </el-form-item>
+        </el-tab-pane>
+
+        <el-tab-pane name="register">
+          <template #label>
+            <span>注册页接入</span>
+            <el-button link type="primary" size="small" class="tab-help-btn" @click.stop="openGuide('register')">说明</el-button>
+          </template>
+          <el-form-item label="注册页地址" prop="registration_page_url">
+            <el-input v-model="model.registration_page_url" placeholder="https://example.com/register" clearable ></el-input>
+          </el-form-item>
+          <el-form-item label="成功跳转地址" prop="registration_success_url">
+            <el-input v-model="model.registration_success_url" placeholder="https://example.com/registered" clearable ></el-input>
+          </el-form-item>
+          <el-form-item label="Webhook 地址" prop="webhook_url">
+            <el-input v-model="model.webhook_url" placeholder="https://example.com/api/uais-hook" clearable ></el-input>
+          </el-form-item>
+          <div style="padding-left: 100px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5">
+            三个地址均为选填，域名必须已在「基础配置」的跨域/页面对接域白名单中；留空表示不启用对应能力。绑定本应用的邀请码将跳转到注册页地址。
+          </div>
+
+        </el-tab-pane>
+
+        <el-tab-pane name="password-change">
+          <template #label>
+            <span>密码修改页</span>
+            <el-button link type="primary" size="small" class="tab-help-btn" @click.stop="openGuide('password')">说明</el-button>
+          </template>
+          <el-form-item label="改密页面" prop="password_change_mode">
+            <el-radio-group v-model="model.password_change_mode">
+              <el-radio value="builtin">平台自带密码修改页</el-radio>
+              <el-radio value="custom">应用自定义页面</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="model.password_change_mode === 'custom'" label="自定义页地址" prop="password_change_page_url">
+            <el-input v-model="model.password_change_page_url" placeholder="https://app.example.com/password-change" clearable ></el-input>
+            <div style="width: 100%" class="form-hint">
+              域名必须已在「基础配置」的跨域/页面对接域白名单中且不能指向内网；运行期若校验不通过会自动回退到平台自带页。
+            </div>
+          </el-form-item>
+
+        </el-tab-pane>
+
+        <el-tab-pane v-if="formMode === 'edit'" name="advanced">
+          <template #label>
+            <span>微信配置</span>
+            <el-button link type="primary" size="small" class="tab-help-btn" @click.stop="openGuide('wechat')">说明</el-button>
+          </template>
+          <el-divider content-position="left">微信公众号（选填）</el-divider>
+          <el-form-item label="AppID" prop="wechat_mp_app_id">
+            <el-input v-model="model.wechat_mp_app_id" clearable ></el-input>
+          </el-form-item>
+          <el-form-item label="AppSecret" prop="wechat_mp_app_secret">
+            <el-input v-model="model.wechat_mp_app_secret" placeholder="*** 表示保持不变，清空则不设置" clearable ></el-input>
+          </el-form-item>
+          <el-divider content-position="left">微信开放平台（选填）</el-divider>
+          <el-form-item label="AppID" prop="wechat_web_app_id">
+            <el-input v-model="model.wechat_web_app_id" clearable ></el-input>
+          </el-form-item>
+          <el-form-item label="AppSecret" prop="wechat_web_app_secret">
+            <el-input v-model="model.wechat_web_app_secret" placeholder="*** 表示保持不变，清空则不设置" clearable ></el-input>
+          </el-form-item>
+          <el-divider content-position="left">企业微信（选填）</el-divider>
+          <el-form-item label="CorpID" prop="wechat_work_corpid">
+            <el-input v-model="model.wechat_work_corpid" placeholder="企业微信「我的企业 → 企业信息」中的企业 ID" clearable ></el-input>
+            <div class="form-hint">企业微信管理后台「我的企业 → 企业信息」中的企业 ID。同一 CorpID 全局只能配置在一个应用下，重复配置将保存失败并提示「该企业微信 CorpID 已被其他应用配置」。</div>
+          </el-form-item>
+          <el-form-item label="AgentId" prop="wechat_work_agentid">
+            <el-input v-model="model.wechat_work_agentid" placeholder="自建应用的 AgentId" clearable ></el-input>
+            <div class="form-hint">企业微信管理后台「应用管理 → 自建应用」中的应用 AgentId。</div>
+          </el-form-item>
+          <el-form-item label="Secret" prop="wechat_work_secret">
+            <el-input v-model="model.wechat_work_secret" placeholder="*** 表示保持不变，清空则不设置" clearable ></el-input>
+            <div class="form-hint">自建应用的 Secret，仅保存在服务端；回显为 ***，提交 *** 或留空保持原值。</div>
+          </el-form-item>
+          <div class="form-hint warning" style="margin-top: 8px">
+            以上三项须全部填写后才能发起企业微信登录，否则授权接口返回 -10801「企业微信应用未配置，请联系管理员」。
+            Secret 加密存储，页面仅显示掩码 ***，不回显明文；编辑其他字段提交 *** 或留空不会覆盖已有密文，仅输入新 Secret 时重新保存。
+            JS SDK 地址由环境变量 WECHAT_WORK_JS_SDK_URL 配置，仅允许官方 HTTPS 白名单地址，配置非法时后台提示配置错误。
+          </div>
+        </el-tab-pane>
+      </el-tabs>
+    </template>
+  </wd-data-form>
+</el-drawer>
+
+<!-- 接入说明 -->
+<el-dialog v-model="guideVisible" :title="guideTitle" width="720px" destroy-on-close>
+  <div v-if="guideType === 'register'" class="integration-guide guide-dialog">
+    <p class="guide-title">1. 发起注册（邀请链接）</p>
+    <p class="guide-text">
+      为绑定了本应用的邀请码生成分享链接：<code>/invite/{邀请码}</code> 或短链 <code>/s/{短链码}</code>。
+      用户访问时，若本页已配置有效的「注册页地址」，平台会 302 跳转到该地址并附带一次性参数
+      <code>code</code>、<code>ts</code>、<code>sign</code>；未配置或校验不通过则自动回退平台内置注册页。
+    </p>
+
+    <p class="guide-title">2. 平台内置页</p>
+    <p class="guide-text">
+      由 UAIS 直接渲染邀请信息、动态表单与注册提交，无需应用做额外对接。
+    </p>
+
+    <p class="guide-title">3. 应用自定义注册页</p>
+    <p class="guide-text">
+      跳转参数中 <code>sign = HMAC_SHA256(app_secret, "{code}.{ts}")</code> 取前 32 位，
+      应用后端须校验签名与 <code>ts</code> 时效（建议 5 分钟内）再展示页面。页面通过以下公开接口（无需登录）完成注册：
+    </p>
+    <p class="guide-code">
+      GET /api/v1/public/invite/{code}<br>
+      返回：brand（品牌名/欢迎语/主题色/Logo）、fields（有效注册字段与校验规则）、texts（文案）、app（应用名）<br><br>
+      POST /api/v1/public/invite/{code}/register<br>
+      请求：按 fields[].key 提交，如 { "username": "...", "password": "...", "real_name": "..." }<br>
+      返回：user_id、username、redirect_url（配置成功跳转地址时返回）
+    </p>
+    <p class="guide-text">
+      注册成功后浏览器跳转到「成功跳转地址」时附带 <code>user_id</code>、<code>username</code>、<code>ts</code>、<code>sign</code>，
+      其中 <code>sign = HMAC_SHA256(app_secret, "{user_id}.{username}.{ts}")</code> 取前 32 位，可用于确认跳转来源。
+      配置了 Webhook 时，平台会异步投递 <code>invite.registered</code> 事件。
+    </p>
+
+    <p class="guide-title">4. 安全与频控</p>
+    <p class="guide-text">
+      · 自建注册页跨域调用公开接口时，域名须加入「基础配置」的跨域/页面对接域白名单，禁止 http 降级或指向内网地址；<br>
+      · 邀请码本身是唯一凭证，<code>sign</code> 仅用于来源风控，请勿在 URL、日志中暴露应用密钥，也不要把密钥下发到前端；<br>
+      · 注册接口有防刷频控：单 IP 每分钟最多 3 次尝试，单邀请码每日最多 20 次成功注册，超出返回 429 / -10401；<br>
+      · 只提交 <code>fields</code> 中声明的字段，未配置字段或缺少必填项返回 400 / -10602；完整接口与错误码见
+      <code>document/apis/API_05_PUBLIC.md</code>。
+    </p>
+  </div>
+
+  <div v-else-if="guideType === 'password'" class="integration-guide guide-dialog">
+    <p class="guide-title">1. 发起改密（应用后端调用）</p>
+    <p class="guide-text">
+      用户点击「修改密码」时，应用后端携带应用 Token 与当前用户 Token 调用
+      <code>POST /api/v1/auth/me/password/entry?access_token={应用Token}</code>，
+      返回 <code>{ mode, url, expires_in }</code>。应用前端跳转到返回的 <code>url</code> 即可，
+      平台会根据本页配置自动路由到平台自带页或应用自定义页。
+    </p>
+
+    <p class="guide-title">2. 平台自带页</p>
+    <p class="guide-text">
+      UAIS 自动处理页面展示、原密码校验与新密码提交，无需应用做额外对接。
+    </p>
+
+    <p class="guide-title">3. 应用自定义页</p>
+    <p class="guide-text">
+      平台跳转时会在地址后追加 <code>ticket</code>、<code>ts</code>、<code>sign</code> 参数；
+      其中 <code>sign = HMAC_SHA256(app_secret, "{ticket}.{ts}")</code> 取前 32 位，
+      应用后端须先校验签名与 <code>ts</code> 时效（5 分钟内）再受理。页面随后调用以下公开接口（无需登录）：
+    </p>
+    <p class="guide-code">
+      POST /api/v1/public/password-change/exchange<br>
+      请求：{ "ticket": "跳转携带的一次性票据" }<br>
+      返回：session_token、expires_in、username、nickname、app_name、must_change_password<br><br>
+      POST /api/v1/public/password-change/submit<br>
+      请求：{ "session_token": "...", "old_password": "...", "new_password": "至少8位" }<br>
+      返回：code=0 表示修改成功
+    </p>
+
+    <p class="guide-title">4. 安全要求</p>
+    <p class="guide-text">
+      · 票据一次性有效（5 分钟），换取 session_token 后立即失效，请勿在日志中记录票据或会话凭证；<br>
+      · 自定义页收到 ticket 后建议立即通过 <code>history.replaceState</code> 清除地址栏参数，并设置
+      <code>Referrer-Policy: no-referrer</code>；<br>
+      · session_token 仅存服务端缓存 5 分钟，提交成功后销毁；原密码连续错误 5 次会话作废（返回 -10401）；<br>
+      · 自定义页地址须与应用跨域白名单同源，禁止 http 降级或指向内网地址；<br>
+      · 完整接口与错误码见 <code>document/apis/API_05_PUBLIC.md</code> 与
+      <code>document/接入手册_密码修改页_v1.0.md</code>。
+    </p>
+  </div>
+
+  <el-tabs v-else-if="guideType === 'wechat'" v-model="wechatGuideTab" class="wechat-guide-tabs">
+    <el-tab-pane label="微信公众号" name="mp">
+      <div class="integration-guide guide-dialog">
+        <p class="guide-title">1. 参数获取</p>
+        <p class="guide-text">
+          填写微信公众平台 / 小程序后台「开发 → 开发管理 → 开发设置」中的 AppID 与 AppSecret，须与应用实际使用的微信后台配置一致。
+        </p>
+
+        <p class="guide-title">2. 用途</p>
+        <p class="guide-text">
+          用于 <code>wechat_mp</code> 登录：应用携带微信返回的 <code>code</code> 调用
+          <code>POST /api/v1/auth/social/login</code>（<code>provider=wechat_mp</code>），
+          或调用 <code>POST /api/v1/auth/wechat/login</code> 通过微信手机号快速登录。
+        </p>
+
+        <p class="guide-title">3. Secret 说明</p>
+        <p class="guide-text">
+          AppSecret 仅保存在服务端并用于换取微信接口凭证；页面回显为 <code>***</code>，提交 <code>***</code> 或留空保持原值，清空则不设置。
+        </p>
+      </div>
+    </el-tab-pane>
+
+    <el-tab-pane label="微信开放平台" name="web">
+      <div class="integration-guide guide-dialog">
+        <p class="guide-title">1. 参数获取</p>
+        <p class="guide-text">
+          填写微信开放平台「网站应用」的 AppID 与 AppSecret，并确保应用的授权回调域与接入应用域名一致。
+        </p>
+
+        <p class="guide-title">2. 用途</p>
+        <p class="guide-text">
+          用于 <code>wechat_web</code> 网页登录：应用按微信开放平台网页授权流程获取 <code>code</code> 后，调用
+          <code>POST /api/v1/auth/social/login</code>（<code>provider=wechat_web</code>）完成登录。
+          同一开放平台账号下的 <code>union_id</code> 可用于多应用归一到同一用户。
+        </p>
+
+        <p class="guide-title">3. Secret 说明</p>
+        <p class="guide-text">
+          AppSecret 仅保存在服务端；页面回显为 <code>***</code>，提交 <code>***</code> 或留空保持原值，清空则不设置。
+        </p>
+      </div>
+    </el-tab-pane>
+
+    <el-tab-pane label="企业微信" name="work">
+      <div class="integration-guide guide-dialog">
+        <p class="guide-title">一、UAIS 托管登录（现有模式）</p>
+
+        <p class="guide-title">1. 企业微信后台配置</p>
+        <p class="guide-text">
+          在自建应用的「网页授权及 JS-SDK」中配置可信域名，并将网页授权回调域 / 扫码登录授权回调域指向当前统一认证服务域名。
+        </p>
+
+        <p class="guide-title">2. 统一认证服务回调地址</p>
+        <p class="guide-text">
+          默认回调地址为 <code>https://&lt;统一认证服务域名&gt;/api/v1/auth/wechat_work/callback</code>，
+          也可通过环境变量 <code>WECHAT_WORK_CALLBACK_URL</code> 覆盖；该地址须与企业微信后台配置的域名一致。
+        </p>
+
+        <p class="guide-title">3. 应用侧发起登录</p>
+        <p class="guide-code">GET /api/v1/auth/wechat_work/authorize?app_key={应用AppKey}&amp;redirect_uri={应用回调地址}&amp;mode=oauth|qr&amp;scope=snsapi_base|snsapi_privateinfo&amp;state={可选}</p>
+        <p class="guide-text">
+          先在本应用「基础配置 → 回调地址」中加入应用回调地址，接口要求 <code>redirect_uri</code> 与之精确匹配。
+          接口返回 <code>authorize_url</code> 后，前端跳转到该地址即可；<code>mode=oauth</code> 用于企业微信内网页授权，<code>mode=qr</code> 用于 PC 扫码登录，
+          <code>scope=snsapi_privateinfo</code> 可获取手机号、邮箱等用户详情。
+        </p>
+
+        <p class="guide-title">4. 登录结果回跳</p>
+        <p class="guide-text">
+          授权完成后服务会 302 跳回 <code>redirect_uri</code>：成功时附带 <code>access_token</code>、<code>refresh_token</code>、<code>persisted</code>，传入 <code>state</code> 时原样回传；
+          失败时附带 <code>error_code</code>、<code>error_message</code>，传入 <code>state</code> 时原样回传。
+          <code>persisted=true</code> 为已落库用户；<code>persisted=false</code> 为未落库的临时身份，仅可访问 <code>/api/v1/auth/me</code>、<code>/api/v1/auth/me/profile</code>、刷新 Token 与登出入口。
+        </p>
+
+        <p class="guide-title">5. 未落库用户处理</p>
+        <p class="guide-text">
+          本地用户未匹配时按「基础配置 → 未落库用户处理方式」处理：选择「自动创建本地用户」将创建本地用户；
+          选择「登录放行不落库」须先在「默认用户类型」中勾选「外部用户」，否则授权接口返回 -10602。
+        </p>
+
+        <p class="guide-title">6. 安全语义（托管模式同样适用）</p>
+        <p class="guide-text">
+          手机号命中同租户已有账号时不再自动合并，返回 -10804「该手机号已存在 UAIS 账号，请先登录原账号后再绑定企业微信」；
+          Token 响应使用 <code>Cache-Control: no-store</code>，refresh token 单次轮换，重复使用会撤销整个会话；同一 CorpID 全局只能配置在一个应用下，
+          且仅接受托管模式签发的 <code>state</code>（<code>oauth</code>/<code>qr</code>），不接受自托管模式的 <code>state</code>。
+        </p>
+
+        <p class="guide-title">二、租户自托管登录（二维码 / 网页授权，推荐用于多主体客户）</p>
+
+        <p class="guide-title">1. 责任边界</p>
+        <p class="guide-text">
+          租户自有域名的备案、证书、企业微信可信域名与回调均由租户自行配置，UAIS 不托管租户域名。
+          租户后端必须把 <code>state</code> 与当前浏览器 HttpOnly Session/Cookie 绑定，并在回调时校验一致后才能调用换取接口。
+        </p>
+
+        <p class="guide-title">2. 接入步骤</p>
+        <p class="guide-text">
+          配置 CorpID / AgentId / Secret → 白名单登记回调地址（<code>https://</code> 绝对地址、精确匹配）→ 调
+          <code>POST /api/v1/wework/self_hosted/login_sessions</code>（<code>scene=qr</code> 或 <code>scene=oauth</code>）→
+          二维码场景用 <code>WwLogin</code> 展示二维码，网页授权场景在企业微信客户端内跳转 <code>authorize_url</code> →
+          回调校验浏览器会话 → 调 <code>POST /api/v1/wework/self_hosted/token_exchanges</code> → 轮换租户 Session。
+          新接口位于 <code>/api/v1/wework/</code> 独立路由命名空间，独立于现有托管 <code>authorize</code>/<code>callback</code> 与 <code>/api/v1/auth/*</code> 接口，无尾斜杠、不接受任何 query 参数、仅允许 POST；旧路径 <code>self_hosted_qr/*</code> 保留兼容，固定按二维码场景处理。
+        </p>
+
+        <p class="guide-title">3. 应用服务端签名</p>
+        <p class="guide-text">
+          请求头：<code>X-App-Key</code>（应用 AppKey）、<code>X-Timestamp</code>（10 位秒级时间戳，允许 ±300 秒偏差）、
+          <code>X-Nonce</code>（16~64 位字母数字下划线短横线，10 分钟内不可重复）、<code>X-Signature</code>（64 位小写十六进制）、
+          <code>Content-Type: application/json</code>；请求体不超过 16384 字节。
+        </p>
+        <p class="guide-code">签名原文 = "POST" + "\n" + path + "\n" + app_key + "\n" + timestamp + "\n" + nonce + "\n" + sha256_hex(raw_body)
+X-Signature = hex(HMAC_SHA256(key=app_secret, msg=签名原文))</p>
+
+        <p class="guide-title">4. 创建登录会话</p>
+        <p class="guide-code">POST /api/v1/wework/self_hosted/login_sessions
+请求体（二维码）：{"redirect_uri": "https://app.example.com/wework/callback", "scene": "qr"}
+响应 data（qr）：{"scene", "appid", "agentid", "redirect_uri", "state", "qr_login_url", "js_sdk_url", "expires_in": 600}
+请求体（网页授权）：{"redirect_uri": "https://app.example.com/wework/callback", "scene": "oauth", "scope": "snsapi_base"}
+响应 data（oauth）：{"scene", "appid", "agentid", "redirect_uri", "state", "scope", "authorize_url", "expires_in": 600}</p>
+
+        <p class="guide-title">5. 换取 UAIS Token</p>
+        <p class="guide-code">POST /api/v1/wework/self_hosted/token_exchanges
+请求体：{"code": "企业微信授权码", "state": "登录会话 state", "redirect_uri": "https://app.example.com/wework/callback"}
+响应 data：{"access_token", "refresh_token", "token_type": "Bearer", "expires_in", "persisted", "user"}</p>
+        <p class="guide-text">
+          <code>state</code> 一次性使用，并与 <code>app_key</code>、<code>redirect_uri</code>、调用时间绑定；
+          <code>code</code> 不可复用，失败后须重新创建登录会话获取新 <code>state</code>；网页授权返回的 <code>authorize_url</code> 仅能在企业微信客户端内置浏览器中打开。
+        </p>
+
+        <p class="guide-title">6. WwLogin 最小示例与整页跳转</p>
+        <p class="guide-code">&lt;div id="ww_login_container"&gt;&lt;/div&gt;
+&lt;script src="https://wwcdn.weixin.qq.com/node/wework/wwopen/js/wwLogin-1.2.4.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+  new WwLogin({
+    id: "ww_login_container",
+    appid: "后端返回的 appid",
+    agentid: "后端返回的 agentid",
+    redirect_uri: encodeURIComponent("后端返回的 redirect_uri"),
+    state: "后端返回的 state"
+  });
+&lt;/script&gt;</p>
+        <p class="guide-text">
+          如只需整页跳转登录，可直接跳转 <code>login_sessions</code> 返回的 <code>qr_login_url</code>。
+          <code>js_sdk_url</code> 由服务端环境变量 <code>WECHAT_WORK_JS_SDK_URL</code> 配置，仅允许官方 HTTPS 白名单地址；配置非法时创建登录会话返回 -10901 内部错误，请检查服务端配置。
+        </p>
+
+        <p class="guide-title">7. 安全提示</p>
+        <p class="guide-text">
+          <code>app_secret</code> 仅放服务端，不得写入前端或 URL；<code>state</code> 一次性且须与浏览器 HttpOnly 会话绑定；
+          <code>redirect_uri</code> 精确匹配；不要复用 <code>code</code>；发起登录页与回调页响应设置
+          <code>Cache-Control: no-store</code>、<code>Referrer-Policy: no-referrer</code>；<code>refresh_token</code> 仅保存在服务端会话或加密存储中。
+        </p>
+      </div>
+    </el-tab-pane>
+  </el-tabs>
+  <template #footer>
+    <el-button size="default" @click="guideVisible = false">关闭</el-button>
+  </template>
+</el-dialog>
+
+<!-- 应用密钥 -->
+<el-dialog v-model="secretVisible" :title="'应用密钥 - ' + (secretApp ? secretApp.name : '')" width="520px" destroy-on-close>
+  <div v-loading="secretLoading">
+    <template v-if="secretInfo">
+      <el-alert type="warning" :closable="false" title="App Secret 为敏感凭证，请妥善保管，不要泄露给无关人员" style="margin-bottom: 12px" ></el-alert>
+      <el-descriptions :column="1" border>
+        <el-descriptions-item label="App Key">
+          <span class="secret-value">[[ secretApp ? secretApp.app_key : '' ]]</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="App Secret">
+          <span class="secret-value">[[ secretInfo.app_secret ]]</span>
+        </el-descriptions-item>
+      </el-descriptions>
+      <div style="margin-top: 12px">
+        <el-button size="default" @click="onCopySecret">复制 Secret</el-button>
+        <el-button size="default" type="danger" plain :loading="secretRegenerating" @click="onRegenerateSecret">重新生成</el-button>
+      </div>
+    </template>
+  </div>
+  <template #footer>
+    <el-button size="default" @click="secretVisible = false">关闭</el-button>
+  </template>
+</el-dialog>
+
+<!-- 角色权限（只读聚合） -->
+<el-dialog v-model="permVisible" :title="'角色权限 - ' + (permApp ? permApp.name : '')" width="720px" destroy-on-close>
+  <div v-loading="permLoading">
+    <el-alert type="info" :closable="false" title="以下为该应用绑定角色所拥有的全部接口权限（只读，权限调整请在角色管理中操作）" style="margin-bottom: 12px" ></el-alert>
+    <el-table :data="permList" size="default" border max-height="420">
+      <el-table-column prop="name" label="权限名称" min-width="130" show-overflow-tooltip ></el-table-column>
+      <el-table-column prop="code" label="编码" min-width="160" show-overflow-tooltip ></el-table-column>
+      <el-table-column prop="method" label="方法" width="70" align="center" ></el-table-column>
+      <el-table-column prop="path" label="路径" min-width="200" show-overflow-tooltip ></el-table-column>
+      <el-table-column prop="category" label="分类" width="100" show-overflow-tooltip ></el-table-column>
+    </el-table>
+  </div>
+  <template #footer>
+    <el-button size="default" @click="permVisible = false">关闭</el-button>
+  </template>
+</el-dialog>
+
+<!-- API 调用统计 -->
+<el-dialog v-model="statsVisible" :title="'API 调用统计 - ' + (statsApp ? statsApp.name : '')" width="720px" destroy-on-close>
+  <div v-loading="statsLoading">
+    <div style="margin-bottom: 12px">
+      <el-radio-group v-model="statsDays" @change="loadApiStats">
+        <el-radio-button :value="7">近 7 天</el-radio-button>
+        <el-radio-button :value="14">近 14 天</el-radio-button>
+        <el-radio-button :value="30">近 30 天</el-radio-button>
+      </el-radio-group>
+    </div>
+    <wd-panel shadow="never" style="margin-bottom: 12px" title="每日调用量">
+      <svg v-if="statsData && statsData.daily_totals && statsData.daily_totals.length" class="stats-chart" viewBox="0 0 560 160">
+        <polyline :points="statsPoints" fill="none" stroke="var(--el-color-primary)" stroke-width="2" />
+        <text v-for="(p, i) in statsLabels" :key="i" :x="p.x" y="155" font-size="9" text-anchor="middle" fill="var(--el-text-color-secondary)">[[ p.text ]]</text>
+      </svg>
+      <el-empty v-else description="暂无调用数据" :image-size="60" ></el-empty>
+    </wd-panel>
+    <wd-panel shadow="never" title="接口调用排行">
+      <el-table :data="statsData ? statsData.path_totals : []" size="default" border max-height="260">
+        <el-table-column prop="api_path" label="接口路径" min-width="220" show-overflow-tooltip ></el-table-column>
+        <el-table-column prop="count" label="调用次数" width="110" align="right" ></el-table-column>
+      </el-table>
+    </wd-panel>
+  </div>
+  <template #footer>
+    <el-button size="default" @click="statsVisible = false">关闭</el-button>
+  </template>
+</el-dialog>
+
+<!-- 准入诊断 -->
+<el-dialog v-model="diagnosisVisible" :title="'准入诊断 - ' + (diagnosisApp ? diagnosisApp.name : '')" width="580px" destroy-on-close>
+  <el-alert type="info" :closable="false" title="诊断仅计算判定结果，不会修改任何配置" style="margin-bottom: 12px" ></el-alert>
+  <el-select v-model="diagnosisUserId" filterable remote clearable
+    :remote-method="searchDiagnosisUsers" :loading="diagnosisUserLoading"
+    placeholder="搜索并选择用户（用户名 / 昵称 / 手机号）" style="width: 100%" @change="runDiagnosis">
+    <el-option v-for="u in diagnosisUsers" :key="u.id"
+      :label="u.nickname ? u.nickname + '(' + u.username + ')' : u.username" :value="u.id"></el-option>
+  </el-select>
+  <div v-loading="diagnosisLoading" style="margin-top: 12px">
+    <el-descriptions v-if="diagnosisResult" :column="1" border>
+      <el-descriptions-item label="判定结果">
+        <el-tag :type="diagnosisResult.allowed ? 'success' : 'danger'" size="default">
+          [[ diagnosisResult.allowed ? '允许访问' : '拒绝访问' ]]
+        </el-tag>
+      </el-descriptions-item>
+      <el-descriptions-item label="判定原因">[[ reasonText(diagnosisResult.reason) ]]</el-descriptions-item>
+      <el-descriptions-item label="组准入模式">
+        [[ diagnosisResult.group_mode ? '已启用（仅组内成员可通过）' : '未启用（按用户类型 / 显式授权）' ]]
+      </el-descriptions-item>
+      <el-descriptions-item label="命中组">
+        [[ diagnosisResult.matched_group ? diagnosisResult.matched_group.name : '-' ]]
+      </el-descriptions-item>
+      <el-descriptions-item label="用户类型">
+        [[ diagnosisResult.user_type === 'internal' ? '内部用户' : '外部用户' ]]
+      </el-descriptions-item>
+    </el-descriptions>
+    <el-empty v-else description="选择用户后自动诊断" :image-size="60" ></el-empty>
+  </div>
+  <template #footer>
+    <el-button size="default" @click="diagnosisVisible = false">关闭</el-button>
+  </template>
+</el-dialog>
+{% endblock %}
+
+{% block script %}
+<script>
+AdminUI.start('/admin-panel/applications/', {
+  data: function () {
+    return {
+      drawerVisible: false,
+      quota: null,
+      guideVisible: false,
+      guideType: '',
+      wechatGuideTab: 'mp',
+      formMode: 'create',
+      formAppId: null,
+      formTab: 'basic',
+      formRules: {
+        name: [{ required: true, message: '请输入应用名称', trigger: 'blur' }],
+        callback_urls: [{
+          validator: function (rule, value, cb) {
+            if (value && value.some(function (u) { return !u || !u.trim(); })) {
+              cb(new Error('存在空的回调地址，请填写完整或删除该行'));
+            } else {
+              cb();
+            }
+          }, trigger: 'blur'
+        }],
+        cors_origins: [{
+          validator: function (rule, value, cb) {
+            if (value && value.some(function (u) { return !u || !u.trim(); })) {
+              cb(new Error('存在空的跨域域，请填写完整或删除该行'));
+            } else {
+              cb();
+            }
+          }, trigger: 'blur'
+        }]
+      },
+      secretVisible: false,
+      secretApp: null,
+      secretInfo: null,
+      secretLoading: false,
+      secretRegenerating: false,
+      permVisible: false,
+      permApp: null,
+      permList: [],
+      permLoading: false,
+      statsVisible: false,
+      statsApp: null,
+      statsData: null,
+      statsDays: 7,
+      statsLoading: false,
+      groupOptions: [],
+      pendingGroupIds: null,
+      diagnosisVisible: false,
+      diagnosisApp: null,
+      diagnosisUserId: null,
+      diagnosisUsers: [],
+      diagnosisUserLoading: false,
+      diagnosisLoading: false,
+      diagnosisResult: null
+    };
+  },
+  computed: {
+    appQuotaFull: function () {
+      return !!(this.quota && this.quota.apps && this.quota.apps.used >= this.quota.apps.limit);
+    },
+    guideTitle: function () {
+      var titles = {
+        register: '注册页接入说明',
+        password: '密码修改页接入说明',
+        wechat: '微信配置接入说明'
+      };
+      return titles[this.guideType] || '接入说明';
+    },
+    statsPoints: function () {
+      if (!this.statsData || !this.statsData.daily_totals || !this.statsData.daily_totals.length) return '';
+      var list = this.statsData.daily_totals;
+      var max = Math.max.apply(null, list.map(function (d) { return d.count; }).concat([1]));
+      var w = 560, h = 140, pad = 6;
+      var step = list.length > 1 ? (w - pad * 2) / (list.length - 1) : 0;
+      return list.map(function (d, i) {
+        var x = pad + step * i;
+        var y = h - 20 - (d.count / max) * (h - 30);
+        return x.toFixed(1) + ',' + y.toFixed(1);
+      }).join(' ');
+    },
+    statsLabels: function () {
+      if (!this.statsData || !this.statsData.daily_totals) return [];
+      var list = this.statsData.daily_totals;
+      var pad = 6, w = 560;
+      var step = list.length > 1 ? (w - pad * 2) / (list.length - 1) : 0;
+      var every = Math.ceil(list.length / 8);
+      return list.filter(function (d, i) { return i % every === 0; }).map(function (d) {
+        var i = list.indexOf(d);
+        return { x: (pad + step * i).toFixed(1), text: (d.date || '').slice(5) };
+      });
+    }
+  },
+  mounted: function () {
+    this.loadGroups();
+    this.loadQuota();
+  },
+  methods: {
+    fmtTime: AdminUI.fmtTime,
+
+    /* ---------- 接入说明 ---------- */
+    openGuide: function (type) {
+      this.guideType = type;
+      this.guideVisible = true;
+    },
+
+    /* ---------- 用户组 ---------- */
+    loadGroups: function () {
+      var self = this;
+      WorkDesktop.request.get('/api/v1/admin/user-groups?page=1&page_size=100&status=true').then(function (res) {
+        if (res && res.success && res.data) self.groupOptions = res.data.items || [];
+      });
+    },
+    isOpenAppModel: function (model) {
+      return (model.default_access_user_types || []).indexOf('external') >= 0;
+    },
+    onGroupSelectChange: function (value) {
+      this.pendingGroupIds = value || [];
+    },
+
+    /* ---------- 新增 / 编辑 ---------- */
+    openCreate: function () {
+      if (this.appQuotaFull) {
+        ElementPlus.ElMessage.warning('已达免费版应用上限（' + this.quota.apps.limit + ' 个），请删除不再使用的应用或联系平台升级配额');
+        return;
+      }
+      this.formMode = 'create';
+      this.formAppId = null;
+      this.formTab = 'basic';
+      this.pendingGroupIds = null;
+      this.drawerVisible = true;
+    },
+    /** 回调地址数组兜底：历史数据 callback_urls 可能为 null */
+    onAddCallbackUrl: function (model) {
+      if (!Array.isArray(model.callback_urls)) model.callback_urls = [];
+      model.callback_urls.push('');
+    },
+    /** 跨域/页面对接域数组兜底：历史数据 cors_origins 可能为 null */
+    onAddCorsOrigin: function (model) {
+      if (!Array.isArray(model.cors_origins)) model.cors_origins = [];
+      model.cors_origins.push('');
+    },
+    onRowAction: function (evt) {
+      var row = evt.row;
+      if (evt.command === 'edit') {
+        this.formMode = 'edit';
+        this.formAppId = row.id;
+        this.formTab = 'basic';
+        this.pendingGroupIds = null;
+        this.drawerVisible = true;
+      } else if (evt.command === 'secret') {
+        this.openSecret(row);
+      } else if (evt.command === 'diagnosis') {
+        this.openDiagnosis(row);
+      } else if (evt.command === 'perms') {
+        this.openPerms(row);
+      } else if (evt.command === 'stats') {
+        this.openStats(row);
+      }
+    },
+    loadQuota: function () {
+      var self = this;
+      return WorkDesktop.request.get('/api/v1/admin/tenant-quota').then(function (res) {
+        if (res && res.success) self.quota = res.data || null;
+      });
+    },
+    onFormSuccess: function (data) {
+      var self = this;
+      this.loadQuota();
+      // 用户组在基础配置中单独提交（应用更新接口不包含绑定关系）
+      if (this.formMode === 'edit' && this.formAppId && this.pendingGroupIds !== null) {
+        WorkDesktop.request.put('/api/v1/admin/applications/' + this.formAppId + '/groups', {
+          group_ids: this.pendingGroupIds
+        }).then(function (res) {
+          if (res && res.success) {
+            self.$refs.gridRef.refresh();
+          } else {
+            AdminUI.toastFail(res, '用户组保存失败');
+          }
+        });
+      }
+      if (this.formMode === 'create' && data && data.app_secret) {
+        ElementPlus.ElMessageBox.alert(
+          'App Key：' + data.app_key + '\nApp Secret：' + data.app_secret,
+          '应用创建成功，App Secret 仅本次展示，请立即保存',
+          { confirmButtonText: '已保存', customStyle: { whiteSpace: 'pre-line' } }
+        );
+      }
+    },
+
+    /* ---------- AppKey 脱敏与复制 ---------- */
+    maskAppKey: function (key) {
+      if (!key) return '-';
+      if (key.length <= 12) return key.slice(0, 4) + '****';
+      return key.slice(0, 6) + '****' + key.slice(-6);
+    },
+    copyText: function (text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          ElementPlus.ElMessage.success('已复制');
+        });
+      } else {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        ElementPlus.ElMessage.success('已复制');
+      }
+    },
+    onCopyAppKey: function (row) {
+      if (!row || !row.app_key) return;
+      this.copyText(row.app_key);
+    },
+
+    /* ---------- 密钥 ---------- */
+    openSecret: function (row) {
+      this.secretApp = row;
+      this.secretInfo = null;
+      this.secretVisible = true;
+      this.secretLoading = true;
+      var self = this;
+      WorkDesktop.request.get('/api/v1/admin/applications/' + row.id + '/secret').then(function (res) {
+        if (res && res.success) self.secretInfo = res.data;
+        else AdminUI.toastFail(res, '获取密钥失败');
+      }).finally(function () {
+        self.secretLoading = false;
+      });
+    },
+    onCopySecret: function () {
+      if (!this.secretInfo) return;
+      this.copyText(this.secretInfo.app_secret);
+    },
+    onRegenerateSecret: function () {
+      var self = this;
+      ElementPlus.ElMessageBox.confirm('重新生成后旧 Secret 将立即失效，确定继续吗？', '重新生成 Secret', {
+        type: 'warning', confirmButtonText: '重新生成', cancelButtonText: '取消'
+      }).then(function () {
+        self.secretRegenerating = true;
+        return WorkDesktop.request.post('/api/v1/admin/applications/' + self.secretApp.id + '/regenerate-secret');
+      }).then(function (res) {
+        if (res && res.success) {
+          self.secretInfo = res.data;
+          ElementPlus.ElMessage.success('已重新生成，请保存新 Secret');
+        } else if (res) {
+          AdminUI.toastFail(res, '操作失败');
+        }
+      }).catch(function () {}).finally(function () {
+        self.secretRegenerating = false;
+      });
+    },
+
+    /* ---------- 角色权限 ---------- */
+    openPerms: function (row) {
+      this.permApp = row;
+      this.permList = [];
+      this.permVisible = true;
+      this.permLoading = true;
+      var self = this;
+      WorkDesktop.request.get('/api/v1/admin/applications/' + row.id + '/permissions').then(function (res) {
+        if (res && res.success) self.permList = res.data.permissions || [];
+        else AdminUI.toastFail(res, '加载权限失败');
+      }).finally(function () {
+        self.permLoading = false;
+      });
+    },
+
+    /* ---------- 准入诊断 ---------- */
+    openDiagnosis: function (row) {
+      this.diagnosisApp = row;
+      this.diagnosisUserId = null;
+      this.diagnosisResult = null;
+      this.diagnosisUsers = [];
+      this.diagnosisVisible = true;
+      this.searchDiagnosisUsers('');
+    },
+    searchDiagnosisUsers: function (query) {
+      var self = this;
+      this.diagnosisUserLoading = true;
+      var url = '/api/v1/admin/users?page=1&page_size=20';
+      if (query) url += '&search=' + encodeURIComponent(query);
+      WorkDesktop.request.get(url).then(function (res) {
+        if (res && res.success && res.data) self.diagnosisUsers = res.data.users || [];
+      }).finally(function () {
+        self.diagnosisUserLoading = false;
+      });
+    },
+    runDiagnosis: function () {
+      var self = this;
+      if (!this.diagnosisApp || !this.diagnosisUserId) return;
+      this.diagnosisLoading = true;
+      this.diagnosisResult = null;
+      WorkDesktop.request.get(
+        '/api/v1/admin/applications/' + this.diagnosisApp.id
+        + '/access-diagnosis?user_id=' + this.diagnosisUserId
+      ).then(function (res) {
+        if (res && res.success) self.diagnosisResult = res.data;
+        else AdminUI.toastFail(res, '诊断失败');
+      }).finally(function () {
+        self.diagnosisLoading = false;
+      });
+    },
+    reasonText: function (reason) {
+      var map = {
+        open_app_explicit: '开放应用：用户级显式授权放行',
+        open_app_type_match: '开放应用：用户类型匹配放行',
+        open_app_denied: '开放应用：用户类型不匹配且无显式授权',
+        group_mode_matched: '组准入：命中绑定组',
+        group_mode_denied: '组准入：不属于任何绑定组',
+        group_mode_external_denied: '组准入：仅内部用户可用，当前为外部用户',
+        legacy_type_match: '未绑组：用户类型匹配放行',
+        legacy_explicit: '未绑组：用户级显式授权放行',
+        legacy_denied: '未绑组：用户类型不匹配且无显式授权',
+        tenant_mismatch: '用户与应用不属于同一租户'
+      };
+      return map[reason] || reason || '-';
+    },
+
+    /* ---------- API 统计 ---------- */
+    openStats: function (row) {
+      this.statsApp = row;
+      this.statsData = null;
+      this.statsDays = 7;
+      this.statsVisible = true;
+      this.loadApiStats();
+    },
+    loadApiStats: function () {
+      var self = this;
+      this.statsLoading = true;
+      WorkDesktop.request.get('/api/v1/admin/applications/' + this.statsApp.id + '/api-stats', { days: this.statsDays }).then(function (res) {
+        if (res && res.success) self.statsData = res.data;
+        else AdminUI.toastFail(res, '加载统计失败');
+      }).finally(function () {
+        self.statsLoading = false;
+      });
+    }
+  }
+});
+</script>
+{% endblock %}

@@ -1,0 +1,175 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>登录 · 统一账号识别服务管理后台</title>
+  <link rel="icon" href="{% static 'admin_panel/img/favicon.ico' %}">
+  <link rel="stylesheet" href="{% static 'admin_panel/vendor/element-plus/index.css' %}">
+  <style>
+    html, body { height: 100%; margin: 0; padding: 0; }
+    #app {
+      height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, #1f2d3d 0%, #2b4b6f 100%);
+    }
+    [v-cloak] { display: none; }
+    .login-card { width: 400px; }
+    .login-logo { display: block; margin: 4px auto 16px; height: 48px; }
+    .login-title { text-align: center; margin: 0 0 8px; font-size: 22px; }
+    .login-sub { text-align: center; color: #909399; margin: 0 0 24px; font-size: 13px; }
+    .login-btn { width: 100%; }
+    .tenant-tip { margin-bottom: 14px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.5; }
+    .tenant-group { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+    .tenant-option.el-radio { width: 100%; height: 44px; margin: 0; }
+    .tenant-option .el-radio__label { font-size: 14px; }
+    .tenant-option.is-checked { background: var(--el-color-primary-light-9); }
+    .login-signup { text-align: center; margin-top: 4px; font-size: 13px; color: #909399; }
+    .login-signup a { color: #409eff; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <el-card v-cloak class="login-card">
+      <img class="login-logo" src="{% static 'admin_panel/img/logo-word.png' %}" alt="UAIS">
+      <h1 class="login-title">统一账号识别服务</h1>
+      <p class="login-sub">管理后台登录</p>
+      <el-form ref="formRef" :model="form" :rules="rules" size="large" @keyup.enter="onSubmit">
+        <el-form-item prop="username">
+          <el-input v-model="form.username" placeholder="用户名" prefix-icon="User" autofocus></el-input>
+        </el-form-item>
+        <el-form-item prop="password">
+          <el-input v-model="form.password" type="password" placeholder="密码" prefix-icon="Lock" show-password></el-input>
+        </el-form-item>
+        <el-form-item>
+          <el-button class="login-btn" type="primary" :loading="loading" @click="onSubmit">登 录</el-button>
+        </el-form-item>
+      </el-form>
+      <div v-if="signupEnabled" class="login-signup">还没有账号？<a href="/signup">免费注册</a></div>
+    </el-card>
+
+    <!-- 同名用户分属多个租户时，由用户选择要登录的租户 -->
+    <el-dialog v-model="tenantVisible" title="选择租户" width="420px" :close-on-click-modal="false">
+      <div class="tenant-tip">该用户名在多个租户中存在，请选择要登录的租户</div>
+      <el-radio-group v-model="selectedTenantId" class="tenant-group">
+        <el-radio v-for="t in tenantOptions" :key="t.tenant_id" :value="t.tenant_id" border class="tenant-option">
+          [[ t.tenant_name ]]
+        </el-radio>
+      </el-radio-group>
+      <template #footer>
+        <el-button @click="onTenantCancel">取消</el-button>
+        <el-button type="primary" :loading="loading" :disabled="!selectedTenantId" @click="onTenantConfirm">进入</el-button>
+      </template>
+    </el-dialog>
+  </div>
+  <script src="{% static 'admin_panel/vendor/vue/vue.global.prod.js' %}"></script>
+  <script src="{% static 'admin_panel/vendor/element-plus/index.full.min.js' %}"></script>
+  <script src="{% static 'admin_panel/vendor/element-plus/zh-cn.min.js' %}"></script>
+  <script src="{% static 'admin_panel/vendor/icons/index.iife.min.js' %}"></script>
+  <script src="{% static 'admin_panel/js/common.js' %}"></script>
+  <script src="{% static 'admin_panel/vendor/workdesktop-ai/index.umd.js' %}"></script>
+  <script>
+    (function () {
+      // 已登录访问登录页：按身份直接跳工作台
+      var u = AdminAuth.getUser();
+      if (AdminAuth.getToken() && u) {
+        location.href = (u.is_superadmin && !u.impersonated)
+          ? '/admin-panel/superadmin/dashboard/'
+          : '/admin-panel/dashboard/';
+        return;
+      }
+      var app = Vue.createApp({
+        delimiters: ['[[', ']]'],
+        data: function () {
+          return {
+            loading: false,
+            signupEnabled: false,
+            form: { username: '', password: '' },
+            tenantVisible: false,
+            tenantOptions: [],
+            selectedTenantId: null,
+            rules: {
+              username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+              password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
+            }
+          };
+        },
+        mounted: function () {
+          var self = this;
+          // 平台开放注册开启时才展示注册入口
+          fetch('/api/v1/public/platform/signup-config', { headers: { 'Accept': 'application/json' } })
+            .then(function (resp) { return resp.json(); })
+            .then(function (res) {
+              self.signupEnabled = !!(res && res.code === 0 && res.data && res.data.enabled);
+            })
+            .catch(function () {});
+        },
+        methods: {
+          onSubmit: function () {
+            var self = this;
+            this.$refs.formRef.validate(function (valid) {
+              if (!valid) return;
+              self.submitLogin();
+            });
+          },
+          /** 执行登录；tenantId 仅在同名用户选择租户后传入 */
+          submitLogin: function (tenantId) {
+            var self = this;
+            var payload = { username: this.form.username, password: this.form.password };
+            if (tenantId) payload.tenant_id = tenantId;
+            this.loading = true;
+            WorkDesktop.request.post('/api/v1/admin/login', payload, {
+              // 请求级抑制库内置的"网络异常/操作失败"弹窗（全局配置深合并未生效），改由下方监听弹后端 message
+              tipsConfig: { exception: { showTips: false }, fail: { showTips: false } }
+            }).then(function (res) {
+              self.loading = false;
+              if (!res) return;
+              // 同名用户多租户时后端返回候选租户；失败响应中 data 为 null，原始体在 raw
+              var data = res.data || (res.raw && res.raw.data) || {};
+              var tenants = data.tenants || [];
+              if (res.success) {
+                self.tenantVisible = false;
+                AdminAuth.setAuth(res.data.access_token, res.data);
+                ElementPlus.ElMessage.success('登录成功');
+                location.href = res.data.is_superadmin
+                  ? '/admin-panel/superadmin/dashboard/'
+                  : '/admin-panel/dashboard/';
+              } else if (tenants.length) {
+                // 同名用户分属多个租户：由用户选择租户后带 tenant_id 重试
+                self.tenantOptions = tenants;
+                self.selectedTenantId = tenants[0].tenant_id;
+                self.tenantVisible = true;
+              } else if (!AdminAuth.isTokenError(res.code)) {
+                ElementPlus.ElMessage.error(res.message || '登录失败');
+              }
+            }).catch(function () {
+              // HTTP 异常（登录失败返回 400/403）由下方 apiException 监听统一提示
+              self.loading = false;
+            });
+          },
+          onTenantConfirm: function () {
+            if (!this.selectedTenantId) return;
+            this.submitLogin(this.selectedTenantId);
+          },
+          onTenantCancel: function () {
+            this.tenantVisible = false;
+            this.tenantOptions = [];
+            this.selectedTenantId = null;
+          }
+        }
+      });
+      // 登录失败（HTTP 400/401/403）时全局 exception.showTips=false，此处提取后端 message 弹出
+      WorkDesktop.request.on(function (evt) {
+        if (evt.type !== 'apiException') return;
+        var data = evt.error && evt.error.response && evt.error.response.data;
+        ElementPlus.ElMessage.error((data && data.message) || '网络异常，请稍后重试');
+      });
+      app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
+      Object.keys(ElementPlusIconsVue).forEach(function (name) {
+        app.component(name, ElementPlusIconsVue[name]);
+      });
+      app.mount('#app');
+    })();
+  </script>
+</body>
+</html>
