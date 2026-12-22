@@ -31,6 +31,7 @@ local_settings.py
 Thumbs.db
 AGENTS.md
 memory.md
+.trae/
 
 # ==================== 环境配置 ====================
 .env
