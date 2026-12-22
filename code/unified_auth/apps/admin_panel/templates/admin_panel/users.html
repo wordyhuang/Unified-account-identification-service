@@ -12,6 +12,8 @@
   .tab-footer { display: flex; justify-content: flex-end; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
   .muted { color: var(--el-text-color-secondary); font-size: 12px; }
   .token-text { font-family: monospace; font-size: 12px; word-break: break-all; background: var(--el-fill-color-light); padding: 8px 10px; border-radius: 4px; max-height: 90px; overflow: auto; }
+  .quota-limit-hint { margin-bottom: 10px; padding: 8px 12px; border-radius: 6px; background: var(--el-color-warning-light-9);
+    border: 1px solid var(--el-color-warning-light-7); color: var(--el-color-warning-dark-2); font-size: 13px; }
 </style>
 {% endblock %}
 
@@ -48,8 +50,16 @@
     </wd-panel>
 
     <wd-panel shadow="never" class="page-card grid-panel">
+      <div v-if="userQuotaFull" class="quota-limit-hint">
+        已达免费版用户数量上限（[[ quota.users.limit ]] 人），如需新增用户请删除不再使用的账号或联系平台升级配额。
+      </div>
       <wd-data-grid ref="gridRef" api="/api/v1/admin/users" api-method="get" :active="activeTab === 'users'" with-selection v-model="selected"
         row-key="id" :tools="{ refresh: true }" height="fix" filter="users">
+        <template #empty>
+          <el-empty description="还没有用户，新增或批量导入第一个用户">
+            <el-button type="primary" @click="openCreate"><el-icon><Plus></Plus></el-icon>新增用户</el-button>
+          </el-empty>
+        </template>
         <template #toolbar="{ selection }">
           <el-button type="primary" @click="openCreate"><el-icon><Plus></Plus></el-icon>新增</el-button>
           <el-button @click="loginTestVisible = true">登录测试</el-button>
@@ -469,6 +479,7 @@ AdminUI.start('/admin-panel/users/', {
       activeTab: 'users',
       /* ---------- 用户 ---------- */
       selected: [],
+      quota: null,
       drawerVisible: false,
       formMode: 'create',
       formUserId: null,
@@ -520,6 +531,9 @@ AdminUI.start('/admin-panel/users/', {
     };
   },
   computed: {
+    userQuotaFull: function () {
+      return !!(this.quota && this.quota.users && this.quota.users.used >= this.quota.users.limit);
+    },
     /* 成员管理表格：按关键词本地过滤全量用户 */
     memberRows: function () {
       var kw = (this.memberSearch || '').trim().toLowerCase();
@@ -530,6 +544,9 @@ AdminUI.start('/admin-panel/users/', {
           || (u.phone || '').indexOf(kw) > -1;
       });
     }
+  },
+  mounted: function () {
+    this.loadQuota();
   },
   watch: {
     /* 选中即加入 / 取消即移除：与已保存基线比对后自动保存（打开与回显赋值时跳过） */
@@ -552,7 +569,17 @@ AdminUI.start('/admin-panel/users/', {
     fmtTime: AdminUI.fmtTime,
 
     /* ---------- 用户新增 / 编辑 ---------- */
+    loadQuota: function () {
+      var self = this;
+      return WorkDesktop.request.get('/api/v1/admin/tenant-quota').then(function (res) {
+        if (res && res.success) self.quota = res.data || null;
+      });
+    },
     openCreate: function () {
+      if (this.userQuotaFull) {
+        ElementPlus.ElMessage.warning('已达免费版用户上限（' + this.quota.users.limit + ' 人），请删除不再使用的账号或联系平台升级配额');
+        return;
+      }
       this.formMode = 'create';
       this.formUserId = null;
       this.editTab = 'basic';
@@ -575,6 +602,7 @@ AdminUI.start('/admin-panel/users/', {
       this.tagIds = [];
     },
     onFormSuccess: function (data) {
+      this.loadQuota();
       if (data && data._generated_username) {
         ElementPlus.ElMessageBox.alert(
           '用户名：' + data._generated_username + '\n初始密码：' + data._generated_password,
@@ -745,6 +773,10 @@ AdminUI.start('/admin-panel/users/', {
       AdminUI.downloadCsv('/api/v1/admin/users/export', {}, 'users.csv');
     },
     openImport: function () {
+      if (this.userQuotaFull) {
+        ElementPlus.ElMessage.warning('已达免费版用户上限（' + this.quota.users.limit + ' 人），请删除不再使用的账号或联系平台升级配额');
+        return;
+      }
       this.importVisible = true;
     },
     onImportClosed: function () {
@@ -775,7 +807,10 @@ AdminUI.start('/admin-panel/users/', {
       }).then(function (res) {
         if (res && res.success) {
           self.importResult = res.data;
-          if (res.data.created > 0) self.$refs.gridRef.refresh();
+          if (res.data.created > 0) {
+            self.$refs.gridRef.refresh();
+            self.loadQuota();
+          }
         } else {
           AdminUI.toastFail(res, '导入失败');
         }

@@ -258,6 +258,8 @@ PY
 
     set_env DJANGO_SECRET_KEY "$("$PYTHON" -c 'import secrets; print(secrets.token_urlsafe(50))')"
     set_env JWT_SECRET_KEY "$("$PYTHON" -c 'import secrets; print(secrets.token_urlsafe(50))')"
+    set_env FIELD_ENCRYPTION_KEY "$("$PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+    set_env ALLOW_LOCAL_SECURITY_CACHE False
     set_env DJANGO_DEBUG False
     set_env MOCK_ENABLED False
     set_env ALLOWED_HOSTS "${HOST_ARG:-*}"

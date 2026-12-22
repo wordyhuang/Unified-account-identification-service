@@ -15,6 +15,7 @@ from common.token_security import (
 )
 from common.redaction import redact_text
 from apps.accounts.models import User, Department, UserProfile
+from services.quota_service import check_quota
 from apps.accounts.serializers import UserInfoSerializer
 from apps.applications.models import Application
 from apps.rbac.models import UserRole, RolePermission, Role
@@ -77,6 +78,10 @@ def app_token(request):
     if not hmac.compare_digest(provided_secret.encode("utf-8"), stored_secret.encode("utf-8")):
         return Response(error(ErrorCode.APP_KEY_INVALID), status=401)
 
+    from apps.accounts.models import Tenant
+    if not Tenant.objects.filter(id=app.tenant_id, status=True).exists():
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
+
     access_token = create_access_token({
         "app_id": app.id,
         "app_key": app.app_key,
@@ -134,6 +139,11 @@ def verify_token(request):
             return Response(success(invalid_result))
     except CacheUnavailableError:
         return Response(error(ErrorCode.INTERNAL_ERROR), status=503)
+
+    # 租户已停用：该租户下所有 Token 一律视为无效
+    from apps.accounts.models import Tenant
+    if not Tenant.objects.filter(id=request.tenant_id, status=True).exists():
+        return Response(success(invalid_result))
 
     # 临时身份 Token 校验（未落库用户）
     if payload.get("transient") is True:
@@ -262,6 +272,8 @@ def users_view(request):
             return Response(
                 error(ErrorCode.PARAM_INVALID, message=f"角色编码不存在: {', '.join(invalid_codes)}"), status=400
             )
+
+    check_quota(request.app.tenant, "max_users")
 
     user = User.objects.create(
         tenant_id=request.tenant_id,

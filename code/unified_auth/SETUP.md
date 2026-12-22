@@ -1,8 +1,8 @@
 # 统一账户认证服务 - 宝塔面板站点初始化指南
 
 > 文档创建时间：2026-07-06 20:37:30
-> 最后修改时间：2026-12-14 13:06:08
-> 当前版本：V_2.2
+> 最后修改时间：2026-12-19 10:00:00
+> 当前版本：V_2.3
 > 适用对象：负责服务器部署的运维 / 实施人员
 > 核心目标：用一条命令完成部署后的全部初始化操作
 > 文档简略描述：说明 `install.sh` 一键安装用法，并保留手工初始化步骤作为备用方案
@@ -190,6 +190,34 @@ SUPERADMIN_ACCOUNTS=[{"username":"admin","password":"YourStrongPassword123!"}]
 # 初始化管理员密码（执行 init_data 时创建的管理员用户密码）
 ADMIN_INIT_PASSWORD=YourStrongPassword123!
 
+# ==================== 敏感字段加密与安全缓存 ====================
+# 必填：敏感字段加密密钥（64 位 hex，32 字节），用于加密应用 Secret、企业微信 Secret 等
+# 生成方法：python -c "import secrets; print(secrets.token_hex(32))"
+# 生产环境（DJANGO_DEBUG=False）未配置会直接启动失败；更换密钥后旧密文将无法解密
+FIELD_ENCRYPTION_KEY=your-64-hex-field-encryption-key
+
+# 生产必填：共享缓存（Redis），承载 nonce 防重放、限流、Token 撤销等安全状态
+# 例如：redis://127.0.0.1:6379/0（宝塔：软件商店安装 Redis 后查看连接地址）
+REDIS_URL=redis://127.0.0.1:6379/0
+
+# 是否允许本地内存缓存承载安全状态：生产环境必须为 False
+ALLOW_LOCAL_SECURITY_CACHE=False
+
+# ==================== 企业微信登录（可选） ====================
+# 企业微信 JS SDK（WwLogin）地址，自托管二维码登录接口下发给前端
+# 仅允许企业微信官方 HTTPS 地址（启动时校验白名单），默认如下，通常无需修改
+# WECHAT_WORK_JS_SDK_URL=https://wwcdn.weixin.qq.com/node/wework/wwopen/js/wwLogin-1.2.4.js
+
+# UAIS 托管登录回调地址（可选，留空默认 https://<当前域名>/api/v1/auth/wechat_work/callback）
+# WECHAT_WORK_CALLBACK_URL=
+
+# 未落库临时身份（persisted=false）的 Refresh Token 有效期（秒）
+# WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS=7200
+
+# 租户自托管二维码登录接口限流（每应用每分钟）
+# WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT=60
+# WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT=30
+
 # ==================== 短信配置（可选） ====================
 # 如果需要短信登录功能，配置阿里云短信
 # SMS_PROVIDER=aliyun
@@ -209,9 +237,12 @@ ADMIN_INIT_PASSWORD=YourStrongPassword123!
 
 > **安全提醒**：
 >
-> - `DJANGO_SECRET_KEY` 和 `JWT_SECRET_KEY` 必须修改为随机字符串，切勿使用默认值
+> - `DJANGO_SECRET_KEY`、`JWT_SECRET_KEY`、`FIELD_ENCRYPTION_KEY` 必须修改为随机字符串，切勿使用默认值
+> - `FIELD_ENCRYPTION_KEY` 用于加密应用 Secret 与企业微信 Secret；生产环境未配置会启动失败，且更换后旧密文无法解密（需重新保存应用 Secret）
+> - 生产环境需配置 `REDIS_URL` 并将 `ALLOW_LOCAL_SECURITY_CACHE=False`，否则自托管企业微信登录、Token 撤销等安全校验会按 fail-closed 返回 503
 > - `SUPERADMIN_ACCOUNTS` 中的管理员密码必须符合密码策略要求（长度≥8，需包含大写字母）
 > - 数据库密码使用宝塔面板设置的强密码
+> - 从旧版本升级时，`install.sh` 不会自动改写已有 `.env`，只会提示新增配置项；请参照 `.env.example` 手工补充 `FIELD_ENCRYPTION_KEY`、`REDIS_URL`、`ALLOW_LOCAL_SECURITY_CACHE=False` 后再重启服务，并执行 `python manage.py migrate` 应用新增迁移（`SocialAccount.identity_type`、企业微信 CorpID 唯一约束）
 
 ***
 

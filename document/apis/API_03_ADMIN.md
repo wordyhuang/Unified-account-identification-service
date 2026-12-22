@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-17 10:00:00
-> **当前版本**: V_1.10
+> **最后修改时间**: 2026-12-20 01:45:00
+> **当前版本**: V_1.11
 > **适用对象**: 对接本服务的 AI Agent、Web 管理后台前端开发者、企业管理员
 > **核心目标**: 提供 `/api/v1/admin/*` 全部企业管理后台接口的完整清单与认证要求
-> **文档简略描述**: V_1.10 应用管理新增密码修改页配置（`password_change_mode` / `password_change_page_url`）及校验规则
+> **文档简略描述**: V_1.11 新增 §2.13 免费版配额查询/新手引导接口与配额拦截规则（403 `-11101`），补充租户停用返回 `-10205` 说明
 
 ---
 
@@ -358,6 +358,64 @@
 - `GET` 返回的 `sms_access_key_secret` 脱敏为 `***`；`PUT` 传 `***` 表示不修改原密钥，传空值表示清空
 - 测试短信复用租户配置发送，失败返回 500 `-10303`，成功返回 `{ "phone", "message" }`
 
+### 2.13 SaaS 配额与新手引导（✅ V_1.11 新增）
+
+| 方法 | 路径            | 功能                         |
+| --- | ------------- | -------------------------- |
+| GET | `/tenant-quota` | 查询当前租户免费版配额与今日用量（应用数、用户数、API 调用量、短信量） |
+| GET | `/onboarding`   | 查询新手引导进度（4 项：创建应用、配置回调/CORS、创建角色、创建用户） |
+
+**`GET /api/v1/admin/tenant-quota`**（需管理员 Token，普通用户 403）
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "apps": {"used": 1, "limit": 3},
+    "users": {"used": 12, "limit": 100},
+    "daily_api_calls": {"used": 0, "limit": 100000},
+    "daily_sms": {"used": 0, "limit": 20},
+    "quota_overrides": null
+  }
+}
+```
+
+- 配额取值优先级：租户级 `quota_overrides` > `.env` 平台默认（`SAAS_FREE_MAX_APPS=3`、`SAAS_FREE_MAX_USERS=100`、`SAAS_FREE_DAILY_API_CALLS=100000`、`SAAS_FREE_DAILY_SMS=20`）
+- 一期仅对**应用数**（`max_apps`）与**用户数**（`max_users`）做超限拦截；日 API 调用量与日短信量仅统计展示，不拦截租户短信发送
+
+**`GET /api/v1/admin/onboarding`**（需管理员 Token）
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "steps": [
+      {"key": "create_app", "title": "创建第一个应用", "completed": true, "action_url": "/admin-panel/applications"},
+      {"key": "configure_app_urls", "title": "配置回调地址 / CORS 域名", "completed": false, "action_url": "/admin-panel/applications"},
+      {"key": "create_role", "title": "创建角色并绑定权限", "completed": false, "action_url": "/admin-panel/roles"},
+      {"key": "create_user", "title": "邀请或创建用户", "completed": false, "action_url": "/admin-panel/users"}
+    ],
+    "completed_count": 1,
+    "total": 4,
+    "all_completed": false
+  }
+}
+```
+
+- `create_app`：租户已有至少 1 个应用
+- `configure_app_urls`：任一应用的 `callback_urls` 或 `cors_origins` 非空
+- `create_role`：存在非内置 `admin` 的角色
+- `create_user`：租户用户数大于 1（超出注册管理员本人）
+
+**配额拦截规则**
+
+- 超限统一返回 HTTP 403，业务码 `-11101`，`data` 为 `{"quota_key": "max_apps|max_users", "limit": 上限, "current": 当前数量}`
+- 触发拦截的入口：管理端 `POST /applications`、`POST /users`、`POST /users/import`（整批预校验，超限整批不入库）、开放 API 创建用户（`POST /api/v1/open/users`）、邀请注册与审核通过建号、短信/社交/企业微信登录自动建号
+- 自动建号超限时阻止新建并返回 `-11101`，**已有用户登录不受影响**
+- 租户被超管暂停后，管理端登录、业务登录、存量 Token 访问及开放 API 统一返回 403 `-10205`（`/api/v1/open/token/verify` 仍返回 200 且 `valid=false`）
+
 ---
 
 ## 3. 文档版本与变更记录
@@ -374,4 +432,5 @@
 | V_1.7 | 2026-11-26 | 租户隔离加固：应用角色绑定的 `role_ids` 校验必须属于当前租户（跨租户返回 400）；管理端中间件对非用户 Token 返回 401 |
 | V_1.8 | 2026-11-27 | 超管未模拟租户时访问 `/api/v1/admin/*` 返回 403 `-10201`（原为空列表/写入 500）；前端超管访问租户页自动跳转平台概览 |
 | V_1.9 | 2026-12-10 | 与实现对齐：补齐用户组管理（§2.10）、标签管理（§2.11）、租户短信配置（§2.12）；补用户批量操作、用户标签绑定、导入/导出实际方法；补应用准入组绑定与准入诊断、角色复制、登录测试；明确管理端统一走 `is_staff`/`is_superuser` 校验、不走开放 API 权限项体系 |
+| V_1.11 | 2026-12-20 | 新增 §2.13 免费版配额查询（`/tenant-quota`）、新手引导（`/onboarding`）接口与各建号入口的配额拦截规则（403 `-11101`）；补充租户停用统一返回 `-10205` 说明 |
 | V_1.10 | 2026-12-17 | 应用管理新增密码修改页配置字段 `password_change_mode` / `password_change_page_url`，补充校验规则与运行期回退说明 |

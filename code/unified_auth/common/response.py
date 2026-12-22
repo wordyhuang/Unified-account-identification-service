@@ -3,7 +3,7 @@ from rest_framework.views import exception_handler as drf_exception_handler
 from rest_framework.response import Response
 from rest_framework.exceptions import ParseError
 from rest_framework.status import HTTP_400_BAD_REQUEST
-from common.errors import ErrorCode, ERROR_MESSAGES
+from common.errors import BusinessError, ErrorCode, ERROR_MESSAGES
 
 
 def api_response(code=ErrorCode.SUCCESS, data=None, message=None):
@@ -54,6 +54,14 @@ def _extract_error_message(detail):
 
 
 def exception_handler(exc, context):
+    if isinstance(exc, BusinessError):
+        # 配额超限使用 403，其余业务错误沿用 400
+        status_code = (
+            403 if exc.code == ErrorCode.QUOTA_EXCEEDED else 400
+        )
+        return Response(
+            api_response(exc.code, exc.data or None, exc.message), status=status_code
+        )
     response = drf_exception_handler(exc, context)
     if response is not None:
         detail = response.data

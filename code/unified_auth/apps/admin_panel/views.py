@@ -8,14 +8,27 @@ import secrets
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from django.conf import settings
+from django.db import IntegrityError
 from django.db.models import Count, Q, Sum
 from django.http import HttpResponse
 from django.utils import timezone as tz
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from common.response import success, error, apply_no_store
-from common.errors import ErrorCode
+from common.errors import BusinessError, ErrorCode
+from services.quota_service import (
+    check_quota,
+    get_tenant_quota,
+    get_tenant_quota_overview,
+)
+from services.sms_service import is_platform_sms_configured
+from services.email_service import is_email_configured
 from common.utils import create_access_token, generate_refresh_token, new_session_id
+from common.token_security import (
+    CacheUnavailableError,
+    register_tenant_session,
+    revoke_tenant_sessions,
+)
 from apps.accounts.models import Tenant, User, Department, UserProfile
 from apps.applications.models import Application
 from apps.rbac.models import Role, ApiPermission, RolePermission, AppRoleBinding
@@ -413,6 +426,8 @@ def users_view(request):
     if User.objects.filter(tenant_id=request.tenant_id, username=username).exists():
         return Response(error(ErrorCode.PARAM_INVALID, message="用户名已存在"), status=400)
 
+    check_quota(Tenant.objects.get(id=request.tenant_id), "max_users")
+
     password = data.get("password") or secrets.token_hex(8)
 
     user = User.objects.create(
@@ -704,6 +719,8 @@ def apps_view(request):
     if pwd_err:
         return Response(error(ErrorCode.PARAM_INVALID, message=pwd_err), status=400)
 
+    check_quota(Tenant.objects.get(id=request.tenant_id), "max_apps")
+
     app = Application.objects.create(
         tenant_id=request.tenant_id,
         name=data["name"],
@@ -772,6 +789,17 @@ def app_detail_view(request, app_id):
             status=400,
         )
 
+    # 同一企业微信 CorpID 全局只能配置在一个应用下
+    merged_corpid = data["wechat_work_corpid"] if "wechat_work_corpid" in data else app.wechat_work_corpid
+    merged_corpid = (merged_corpid or "").strip() or None
+    if merged_corpid and Application.objects.filter(
+        wechat_work_corpid=merged_corpid
+    ).exclude(id=app.id).exists():
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="该企业微信 CorpID 已被其他应用配置"),
+            status=400,
+        )
+
     update_fields = []
     for field, value in data.items():
         if value is None:
@@ -782,7 +810,13 @@ def app_detail_view(request, app_id):
         update_fields.append(field)
 
     if update_fields:
-        app.save(update_fields=update_fields)
+        try:
+            app.save(update_fields=update_fields)
+        except IntegrityError:
+            return Response(
+                error(ErrorCode.PARAM_INVALID, message="该企业微信 CorpID 已被其他应用配置"),
+                status=400,
+            )
 
     if role_ids is not None:
         from apps.rbac.models import AppRoleBinding
@@ -1519,6 +1553,28 @@ def superadmin_global_stats(request):
     }))
 
 
+def _superadmin_tenant_admin_username(tenant) -> str:
+    """租户管理员用户名（取该租户最早创建的管理员账号）"""
+    admin = (
+        User.objects.filter(tenant=tenant, is_staff=True)
+        .order_by("id")
+        .only("username")
+        .first()
+    )
+    return admin.username if admin else ""
+
+
+def _superadmin_tenant_quota_usage(tenant) -> dict:
+    """租户配额用量概览（供超管租户列表/详情展示）"""
+    overview = get_tenant_quota_overview(tenant)
+    return {
+        "apps": overview["apps"],
+        "users": overview["users"],
+        "daily_api_calls": overview["daily_api_calls"],
+        "daily_sms": overview["daily_sms"],
+    }
+
+
 @api_view(["GET", "POST"])
 def superadmin_tenants_view(request):
     """
@@ -1539,16 +1595,26 @@ def superadmin_tenants_view(request):
         total = qs.count()
         tenants = qs.order_by("-created_at")[(page - 1) * page_size : page * page_size]
 
+        tenant_items = []
+        for t in tenants:
+            quota_usage = _superadmin_tenant_quota_usage(t)
+            tenant_items.append({
+                "id": t.id, "uuid": str(t.uuid), "name": t.name,
+                "slug": t.slug, "status": t.status,
+                "source": t.source,
+                "contact_email": t.contact_email,
+                "contact_phone": t.contact_phone,
+                "admin_username": _superadmin_tenant_admin_username(t),
+                "user_count": quota_usage["users"]["used"],
+                "app_count": quota_usage["apps"]["used"],
+                "quota_usage": quota_usage,
+                "suspend_reason": t.suspend_reason,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+            })
+
         return Response(success({
-            "tenants": [
-                {
-                    "id": t.id, "uuid": str(t.uuid), "name": t.name,
-                    "slug": t.slug, "status": t.status,
-                    "created_at": t.created_at.isoformat() if t.created_at else None,
-                    "updated_at": t.updated_at.isoformat() if t.updated_at else None,
-                }
-                for t in tenants
-            ],
+            "tenants": tenant_items,
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -1586,12 +1652,24 @@ def superadmin_tenant_detail_view(request, tenant_id):
         return Response(error(ErrorCode.PARAM_INVALID, message="租户不存在"), status=404)
 
     if request.method == "GET":
+        quota_usage = _superadmin_tenant_quota_usage(tenant)
         return Response(success({
             "id": tenant.id,
             "uuid": str(tenant.uuid),
             "name": tenant.name,
             "slug": tenant.slug,
             "status": tenant.status,
+            "source": tenant.source,
+            "contact_email": tenant.contact_email,
+            "contact_phone": tenant.contact_phone,
+            "admin_username": _superadmin_tenant_admin_username(tenant),
+            "user_count": quota_usage["users"]["used"],
+            "app_count": quota_usage["apps"]["used"],
+            "quota_usage": quota_usage,
+            "quota_overrides": tenant.quota_overrides,
+            "suspend_reason": tenant.suspend_reason,
+            "terms_version": tenant.terms_version,
+            "registered_ip": tenant.registered_ip,
             "created_at": tenant.created_at.isoformat() if tenant.created_at else None,
             "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
         }))
@@ -1618,6 +1696,71 @@ def superadmin_tenant_detail_view(request, tenant_id):
         "slug": tenant.slug,
         "status": tenant.status,
         "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
+    }))
+
+
+@api_view(["POST"])
+def superadmin_tenant_suspend_view(request, tenant_id):
+    """
+    暂停租户（超级管理员）：停用租户并撤销该租户全部活跃会话
+    """
+    if not getattr(request, "is_superadmin", False):
+        return Response(error(ErrorCode.PERMISSION_DENIED), status=403)
+    try:
+        tenant = Tenant.objects.get(id=tenant_id)
+    except Tenant.DoesNotExist:
+        return Response(error(ErrorCode.PARAM_INVALID, message="租户不存在"), status=404)
+
+    reason = str(request.data.get("reason") or "").strip()[:255]
+    tenant.status = False
+    tenant.suspend_reason = reason
+    tenant.save(update_fields=["status", "suspend_reason", "updated_at"])
+
+    try:
+        revoked_sessions = revoke_tenant_sessions(tenant.id)
+    except CacheUnavailableError:
+        return Response(error(ErrorCode.INTERNAL_ERROR), status=503)
+
+    superadmin_audit_log(request, "superadmin.tenant.suspend", "tenant", tenant_id, {
+        "tenant_name": tenant.name,
+        "reason": reason,
+        "revoked_sessions": revoked_sessions,
+    })
+
+    return Response(success({
+        "id": tenant.id,
+        "name": tenant.name,
+        "status": tenant.status,
+        "suspend_reason": tenant.suspend_reason,
+        "revoked_sessions": revoked_sessions,
+    }))
+
+
+@api_view(["POST"])
+def superadmin_tenant_resume_view(request, tenant_id):
+    """
+    恢复租户（超级管理员）：重新启用租户并清空停用原因
+    """
+    if not getattr(request, "is_superadmin", False):
+        return Response(error(ErrorCode.PERMISSION_DENIED), status=403)
+    try:
+        tenant = Tenant.objects.get(id=tenant_id)
+    except Tenant.DoesNotExist:
+        return Response(error(ErrorCode.PARAM_INVALID, message="租户不存在"), status=404)
+
+    tenant.status = True
+    tenant.suspend_reason = ""
+    tenant.save(update_fields=["status", "suspend_reason", "updated_at"])
+
+    superadmin_audit_log(request, "superadmin.tenant.resume", "tenant", tenant_id, {
+        "tenant_name": tenant.name,
+    })
+
+    return Response(success({
+        "id": tenant.id,
+        "name": tenant.name,
+        "status": tenant.status,
+        "suspend_reason": tenant.suspend_reason,
     }))
 
 
@@ -1724,6 +1867,28 @@ def superadmin_platform_config(request):
                 {"key": "RATE_LIMIT_APP_DEFAULT", "value": os.getenv("RATE_LIMIT_APP_DEFAULT", "1000"), "sensitive": False},
             ],
         },
+        {
+            "group": "SaaS 开放注册",
+            "items": [
+                {"key": "SAAS_SIGNUP_ENABLED", "value": str(_safe_setting("SAAS_SIGNUP_ENABLED", "False")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_CHANNELS", "value": str(_safe_setting("SAAS_SIGNUP_CHANNELS", "email")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_PHONE_REQUIRED", "value": "是" if is_platform_sms_configured() else "否", "sensitive": False},
+                {"key": "SAAS_SIGNUP_CAPTCHA_ENABLED", "value": str(_safe_setting("SAAS_SIGNUP_CAPTCHA_ENABLED", "False")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_CODE_TTL", "value": str(_safe_setting("SAAS_SIGNUP_CODE_TTL", "600")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_CODE_COOLDOWN", "value": str(_safe_setting("SAAS_SIGNUP_CODE_COOLDOWN", "60")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_CODE_DAILY_LIMIT", "value": str(_safe_setting("SAAS_SIGNUP_CODE_DAILY_LIMIT", "10")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_CODE_IP_HOURLY_LIMIT", "value": str(_safe_setting("SAAS_SIGNUP_CODE_IP_HOURLY_LIMIT", "10")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_DAILY_SMS_TOTAL", "value": str(_safe_setting("SAAS_SIGNUP_DAILY_SMS_TOTAL", "1000")), "sensitive": False},
+                {"key": "SAAS_SIGNUP_IP_DAILY_LIMIT", "value": str(_safe_setting("SAAS_SIGNUP_IP_DAILY_LIMIT", "5")), "sensitive": False},
+                {"key": "SAAS_FREE_MAX_APPS", "value": str(_safe_setting("SAAS_FREE_MAX_APPS", "3")), "sensitive": False},
+                {"key": "SAAS_FREE_MAX_USERS", "value": str(_safe_setting("SAAS_FREE_MAX_USERS", "100")), "sensitive": False},
+                {"key": "SAAS_FREE_DAILY_API_CALLS", "value": str(_safe_setting("SAAS_FREE_DAILY_API_CALLS", "100000")), "sensitive": False},
+                {"key": "SAAS_FREE_DAILY_SMS", "value": str(_safe_setting("SAAS_FREE_DAILY_SMS", "20")), "sensitive": False},
+                {"key": "PLATFORM_TERMS_VERSION", "value": str(_safe_setting("PLATFORM_TERMS_VERSION", "v1.0")), "sensitive": False},
+                {"key": "邮件服务状态", "value": "已配置" if is_email_configured() else "未配置", "sensitive": False},
+                {"key": "平台短信状态", "value": "已配置" if is_platform_sms_configured() else "未配置", "sensitive": False},
+            ],
+        },
     ]
     return Response(success({"configs": config_groups}))
 
@@ -1741,6 +1906,7 @@ def superadmin_impersonate(request, tenant_id):
     if not getattr(request, "is_superadmin", False):
         return Response(error(ErrorCode.PERMISSION_DENIED), status=403)
 
+    sid = new_session_id()
     claims = {
         "username": request.superadmin_username,
         "is_superadmin": True,
@@ -1749,10 +1915,11 @@ def superadmin_impersonate(request, tenant_id):
         "impersonated_tenant_name": tenant.name,
         "provider": "impersonate",
         "login_mode": "superadmin",
-        "sid": new_session_id(),
+        "sid": sid,
     }
     access_token = create_access_token(claims)
     refresh_token = generate_refresh_token(claims)
+    register_tenant_session(tenant.id, sid)
 
     superadmin_audit_log(request, "superadmin.impersonate", "tenant", tenant_id,
                           {"tenant_name": tenant.name})
@@ -1983,8 +2150,29 @@ def users_import_view(request):
         return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
 
     csv_content = ser.validated_data["csv_content"]
-    reader = csv.DictReader(io.StringIO(csv_content))
+    rows = list(csv.DictReader(io.StringIO(csv_content)))
 
+    # 整批预校验：导入后用户总数超过配额上限则整批拒绝，避免部分导入
+    tenant = Tenant.objects.get(id=request.tenant_id)
+    max_users = get_tenant_quota(tenant)["max_users"]
+    current_users = User.objects.filter(tenant_id=request.tenant_id).count()
+    existing_usernames = set(
+        User.objects.filter(tenant_id=request.tenant_id).values_list("username", flat=True)
+    )
+    candidate_usernames = set()
+    for row in rows:
+        username = (row.get("用户名") or "").strip()
+        if not username or username in existing_usernames:
+            continue
+        candidate_usernames.add(username)
+    if current_users + len(candidate_usernames) > max_users:
+        raise BusinessError(
+            ErrorCode.QUOTA_EXCEEDED,
+            message=f"导入后用户数将超过免费版配额上限（{max_users}）",
+            data={"quota_key": "max_users", "limit": max_users, "current": current_users},
+        )
+
+    reader = iter(rows)
     created = 0
     errors = []
     for row_num, row in enumerate(reader, start=2):
@@ -2782,6 +2970,9 @@ def admin_login_view(request):
                     ]},
                 ), status=200)
 
+    if not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
+
     # 非管理员用户不允许登录管理后台
     if not user.is_staff and not user.is_superuser:
         return Response(error(ErrorCode.PERMISSION_DENIED, message="非管理员无权登录管理后台"), status=403)
@@ -2789,16 +2980,18 @@ def admin_login_view(request):
     user.last_login_at = tz.now()
     user.save(update_fields=["last_login_at"])
 
+    sid = new_session_id()
     claims = {
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
         "provider": "password",
         "login_mode": "admin",
-        "sid": new_session_id(),
+        "sid": sid,
     }
     access_token = create_access_token(claims)
     refresh_token = generate_refresh_token(claims)
+    register_tenant_session(user.tenant_id, sid)
 
     try:
         AuditLog.objects.create(
@@ -2852,6 +3045,9 @@ def user_login_test_view(request):
     if not user:
         return Response(error(ErrorCode.USER_NOT_FOUND), status=404)
     
+    if not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
+
     if user.status != 1:
         return Response(error(ErrorCode.PARAM_INVALID, message="用户已禁用"), status=400)
     
@@ -2859,16 +3055,18 @@ def user_login_test_view(request):
     if not check_password(password, user.password):
         return Response(error(ErrorCode.PASSWORD_ERROR), status=400)
     
+    sid = new_session_id()
     claims = {
         "user_id": user.id,
         "tenant_id": user.tenant_id,
         "user_type": user.user_type,
         "provider": "password",
         "login_mode": "login_test",
-        "sid": new_session_id(),
+        "sid": sid,
     }
     access_token = create_access_token(claims)
     refresh_token = generate_refresh_token(claims)
+    register_tenant_session(user.tenant_id, sid)
     
     from apps.tags.models import UserTagBinding
     tag_names = [b.tag.name for b in UserTagBinding.objects.filter(user=user)]
@@ -3076,3 +3274,60 @@ def workdesktop_version_install_view(request):
     )
 
     return Response(success({"version": version}))
+
+
+@api_view(["GET"])
+def tenant_quota_view(request):
+    """当前租户配额与实时用量概览"""
+    tenant = Tenant.objects.get(id=request.tenant_id)
+    return Response(success(get_tenant_quota_overview(tenant)))
+
+
+@api_view(["GET"])
+def onboarding_view(request):
+    """新手引导进度：基于租户真实数据计算各步骤完成情况"""
+    apps = list(
+        Application.objects.filter(tenant_id=request.tenant_id).only(
+            "callback_urls", "cors_origins"
+        )
+    )
+    has_app = bool(apps)
+    has_app_urls = any(bool(app.callback_urls) or bool(app.cors_origins) for app in apps)
+    has_custom_role = (
+        Role.objects.filter(tenant_id=request.tenant_id).exclude(code="admin").exists()
+    )
+    has_team_user = User.objects.filter(tenant_id=request.tenant_id).count() > 1
+
+    steps = [
+        {
+            "key": "create_app",
+            "title": "创建第一个应用",
+            "completed": has_app,
+            "action_url": "/admin-panel/applications",
+        },
+        {
+            "key": "configure_app_urls",
+            "title": "配置回调地址 / CORS 域名",
+            "completed": has_app_urls,
+            "action_url": "/admin-panel/applications",
+        },
+        {
+            "key": "create_role",
+            "title": "创建角色并绑定权限",
+            "completed": has_custom_role,
+            "action_url": "/admin-panel/roles",
+        },
+        {
+            "key": "create_user",
+            "title": "邀请或创建用户",
+            "completed": has_team_user,
+            "action_url": "/admin-panel/users",
+        },
+    ]
+    completed_count = sum(1 for step in steps if step["completed"])
+    return Response(success({
+        "steps": steps,
+        "completed_count": completed_count,
+        "total": len(steps),
+        "all_completed": completed_count == len(steps),
+    }))

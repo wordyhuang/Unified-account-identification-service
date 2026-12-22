@@ -24,6 +24,8 @@
   .integration-guide .guide-text { margin: 0 0 6px; }
   .integration-guide .guide-code { margin: 0 0 8px; padding: 8px 10px; background: var(--el-fill-color-light); border-radius: 4px; font-family: monospace; white-space: pre-wrap; word-break: break-all; }
   .integration-guide code { font-family: monospace; color: var(--el-color-primary); }
+  .quota-limit-hint { margin-bottom: 10px; padding: 8px 12px; border-radius: 6px; background: var(--el-color-warning-light-9);
+    border: 1px solid var(--el-color-warning-light-7); color: var(--el-color-warning-dark-2); font-size: 13px; }
 </style>
 {% endblock %}
 
@@ -45,9 +47,17 @@
 </wd-panel>
 
 <wd-panel shadow="never" class="page-card grid-panel">
+  <div v-if="appQuotaFull" class="quota-limit-hint">
+    已达免费版应用数量上限（[[ quota.apps.limit ]] 个），如需更多应用请删除不再使用的应用或联系平台升级配额。
+  </div>
   <wd-data-grid ref="gridRef" api="/api/v1/admin/applications" api-method="get" active row-key="id"
     :tools="{ add: true, refresh: true }" height="fix" filter="apps"
     @add="openCreate">
+    <template #empty>
+      <el-empty description="还没有应用，创建第一个应用开始接入账号服务">
+        <el-button type="primary" @click="openCreate"><el-icon><Plus></Plus></el-icon>新增应用</el-button>
+      </el-empty>
+    </template>
     <el-table-column prop="name" label="应用名称" min-width="140" show-overflow-tooltip ></el-table-column>
     <el-table-column prop="app_key" label="App Key" min-width="210">
       <template #default="{ row }">
@@ -134,7 +144,7 @@
               <el-button size="default" @click="onAddCallbackUrl(model)">添加地址</el-button>
             </div>
             <div style="width: 100%; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px">
-              OAuth2 授权码 redirect_uri 白名单（精确地址匹配），仅授权登录流程使用
+              OAuth2 授权码与自托管二维码登录的 redirect_uri 白名单（精确地址匹配，仅支持 https:// 绝对地址，不支持通配符和前缀匹配）；自托管模式的企业微信回调地址也必须登记在此列表中，且需与企业微信可信域名一致
             </div>
           </el-form-item>
           <el-form-item label="跨域/页面对接域" prop="cors_origins">
@@ -247,7 +257,7 @@
           <el-divider content-position="left">企业微信（选填）</el-divider>
           <el-form-item label="CorpID" prop="wechat_work_corpid">
             <el-input v-model="model.wechat_work_corpid" placeholder="企业微信「我的企业 → 企业信息」中的企业 ID" clearable ></el-input>
-            <div class="form-hint">企业微信管理后台「我的企业 → 企业信息」中的企业 ID。</div>
+            <div class="form-hint">企业微信管理后台「我的企业 → 企业信息」中的企业 ID。同一 CorpID 全局只能配置在一个应用下，重复配置将保存失败并提示「该企业微信 CorpID 已被其他应用配置」。</div>
           </el-form-item>
           <el-form-item label="AgentId" prop="wechat_work_agentid">
             <el-input v-model="model.wechat_work_agentid" placeholder="自建应用的 AgentId" clearable ></el-input>
@@ -259,6 +269,8 @@
           </el-form-item>
           <div class="form-hint warning" style="margin-top: 8px">
             以上三项须全部填写后才能发起企业微信登录，否则授权接口返回 -10801「企业微信应用未配置，请联系管理员」。
+            Secret 加密存储，页面仅显示掩码 ***，不回显明文；编辑其他字段提交 *** 或留空不会覆盖已有密文，仅输入新 Secret 时重新保存。
+            JS SDK 地址由环境变量 WECHAT_WORK_JS_SDK_URL 配置，仅允许官方 HTTPS 白名单地址，配置非法时后台提示配置错误。
           </div>
         </el-tab-pane>
       </el-tabs>
@@ -395,6 +407,8 @@
 
     <el-tab-pane label="企业微信" name="work">
       <div class="integration-guide guide-dialog">
+        <p class="guide-title">一、UAIS 托管登录（现有模式）</p>
+
         <p class="guide-title">1. 企业微信后台配置</p>
         <p class="guide-text">
           在自建应用的「网页授权及 JS-SDK」中配置可信域名，并将网页授权回调域 / 扫码登录授权回调域指向当前统一认证服务域名。
@@ -425,6 +439,76 @@
         <p class="guide-text">
           本地用户未匹配时按「基础配置 → 未落库用户处理方式」处理：选择「自动创建本地用户」将创建本地用户；
           选择「登录放行不落库」须先在「默认用户类型」中勾选「外部用户」，否则授权接口返回 -10602。
+        </p>
+
+        <p class="guide-title">6. 安全语义（托管模式同样适用）</p>
+        <p class="guide-text">
+          手机号命中同租户已有账号时不再自动合并，返回 -10804「该手机号已存在 UAIS 账号，请先登录原账号后再绑定企业微信」；
+          Token 响应使用 <code>Cache-Control: no-store</code>，refresh token 单次轮换，重复使用会撤销整个会话；同一 CorpID 全局只能配置在一个应用下，
+          且仅接受托管模式签发的 <code>state</code>（<code>oauth</code>/<code>qr</code>），不接受自托管模式的 <code>state</code>。
+        </p>
+
+        <p class="guide-title">二、租户自托管二维码登录（推荐用于多主体客户）</p>
+
+        <p class="guide-title">1. 责任边界</p>
+        <p class="guide-text">
+          租户自有域名的备案、证书、企业微信可信域名与回调均由租户自行配置，UAIS 不托管租户域名。
+          租户后端必须把 <code>state</code> 与当前浏览器 HttpOnly Session/Cookie 绑定，并在回调时校验一致后才能调用换取接口。
+        </p>
+
+        <p class="guide-title">2. 接入步骤</p>
+        <p class="guide-text">
+          配置 CorpID / AgentId / Secret → 白名单登记回调地址（<code>https://</code> 绝对地址、精确匹配）→ 调
+          <code>POST /api/v1/wework/self_hosted_qr/login_sessions</code> → 用 <code>WwLogin</code> 展示二维码 →
+          回调校验浏览器会话 → 调 <code>POST /api/v1/wework/self_hosted_qr/token_exchanges</code> → 轮换租户 Session。
+          新接口位于 <code>/api/v1/wework/</code> 独立路由命名空间，独立于现有托管 <code>authorize</code>/<code>callback</code> 与 <code>/api/v1/auth/*</code> 接口，无尾斜杠、不接受任何 query 参数、仅允许 POST。
+        </p>
+
+        <p class="guide-title">3. 应用服务端签名</p>
+        <p class="guide-text">
+          请求头：<code>X-App-Key</code>（应用 AppKey）、<code>X-Timestamp</code>（10 位秒级时间戳，允许 ±300 秒偏差）、
+          <code>X-Nonce</code>（16~64 位字母数字下划线短横线，10 分钟内不可重复）、<code>X-Signature</code>（64 位小写十六进制）、
+          <code>Content-Type: application/json</code>；请求体不超过 16384 字节。
+        </p>
+        <p class="guide-code">签名原文 = "POST" + "\n" + path + "\n" + app_key + "\n" + timestamp + "\n" + nonce + "\n" + sha256_hex(raw_body)
+X-Signature = hex(HMAC_SHA256(key=app_secret, msg=签名原文))</p>
+
+        <p class="guide-title">4. 创建登录会话</p>
+        <p class="guide-code">POST /api/v1/wework/self_hosted_qr/login_sessions
+请求体：{"redirect_uri": "https://app.example.com/wework/callback"}
+响应 data：{"appid", "agentid", "redirect_uri", "state", "qr_login_url", "js_sdk_url", "expires_in": 600}</p>
+
+        <p class="guide-title">5. 换取 UAIS Token</p>
+        <p class="guide-code">POST /api/v1/wework/self_hosted_qr/token_exchanges
+请求体：{"code": "企业微信授权码", "state": "登录会话 state", "redirect_uri": "https://app.example.com/wework/callback"}
+响应 data：{"access_token", "refresh_token", "token_type": "Bearer", "expires_in", "persisted", "user"}</p>
+        <p class="guide-text">
+          <code>state</code> 一次性使用，并与 <code>app_key</code>、<code>redirect_uri</code>、调用时间绑定；
+          <code>code</code> 不可复用，失败后须重新创建登录会话获取新 <code>state</code>。
+        </p>
+
+        <p class="guide-title">6. WwLogin 最小示例与整页跳转</p>
+        <p class="guide-code">&lt;div id="ww_login_container"&gt;&lt;/div&gt;
+&lt;script src="https://wwcdn.weixin.qq.com/node/wework/wwopen/js/wwLogin-1.2.4.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+  new WwLogin({
+    id: "ww_login_container",
+    appid: "后端返回的 appid",
+    agentid: "后端返回的 agentid",
+    redirect_uri: encodeURIComponent("后端返回的 redirect_uri"),
+    state: "后端返回的 state"
+  });
+&lt;/script&gt;</p>
+        <p class="guide-text">
+          如只需整页跳转登录，可直接跳转 <code>login_sessions</code> 返回的 <code>qr_login_url</code>。
+          <code>js_sdk_url</code> 由服务端环境变量 <code>WECHAT_WORK_JS_SDK_URL</code> 配置，仅允许官方 HTTPS 白名单地址；配置非法时创建登录会话返回 -10901 内部错误，请检查服务端配置。
+        </p>
+
+        <p class="guide-title">7. 安全提示</p>
+        <p class="guide-text">
+          <code>app_secret</code> 仅放服务端，不得写入前端或 URL；<code>state</code> 一次性且须与浏览器 HttpOnly 会话绑定；
+          <code>redirect_uri</code> 精确匹配；不要复用 <code>code</code>；发起登录页与回调页响应设置
+          <code>Cache-Control: no-store</code>、<code>Referrer-Policy: no-referrer</code>；<code>refresh_token</code> 仅保存在服务端会话或加密存储中。
         </p>
       </div>
     </el-tab-pane>
@@ -545,6 +629,7 @@ AdminUI.start('/admin-panel/applications/', {
   data: function () {
     return {
       drawerVisible: false,
+      quota: null,
       guideVisible: false,
       guideType: '',
       wechatGuideTab: 'mp',
@@ -598,6 +683,9 @@ AdminUI.start('/admin-panel/applications/', {
     };
   },
   computed: {
+    appQuotaFull: function () {
+      return !!(this.quota && this.quota.apps && this.quota.apps.used >= this.quota.apps.limit);
+    },
     guideTitle: function () {
       var titles = {
         register: '注册页接入说明',
@@ -632,6 +720,7 @@ AdminUI.start('/admin-panel/applications/', {
   },
   mounted: function () {
     this.loadGroups();
+    this.loadQuota();
   },
   methods: {
     fmtTime: AdminUI.fmtTime,
@@ -658,6 +747,10 @@ AdminUI.start('/admin-panel/applications/', {
 
     /* ---------- 新增 / 编辑 ---------- */
     openCreate: function () {
+      if (this.appQuotaFull) {
+        ElementPlus.ElMessage.warning('已达免费版应用上限（' + this.quota.apps.limit + ' 个），请删除不再使用的应用或联系平台升级配额');
+        return;
+      }
       this.formMode = 'create';
       this.formAppId = null;
       this.formTab = 'basic';
@@ -692,8 +785,15 @@ AdminUI.start('/admin-panel/applications/', {
         this.openStats(row);
       }
     },
+    loadQuota: function () {
+      var self = this;
+      return WorkDesktop.request.get('/api/v1/admin/tenant-quota').then(function (res) {
+        if (res && res.success) self.quota = res.data || null;
+      });
+    },
     onFormSuccess: function (data) {
       var self = this;
+      this.loadQuota();
       // 用户组在基础配置中单独提交（应用更新接口不包含绑定关系）
       if (this.formMode === 'edit' && this.formAppId && this.pendingGroupIds !== null) {
         WorkDesktop.request.put('/api/v1/admin/applications/' + this.formAppId + '/groups', {

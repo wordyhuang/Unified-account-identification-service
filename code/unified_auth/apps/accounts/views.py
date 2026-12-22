@@ -6,7 +6,7 @@ from django.db.models import Q
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from common.response import success, error, apply_no_store
-from common.errors import ErrorCode
+from common.errors import BusinessError, ErrorCode
 from common.utils import (
     decode_access_token, create_access_token, generate_refresh_token,
     is_superadmin_credentials, new_session_id,
@@ -15,12 +15,14 @@ from common.token_security import (
     CacheUnavailableError,
     consume_refresh_jti,
     is_token_revoked,
+    register_tenant_session,
     revoke_sid,
     revoke_token_claims,
     token_remaining_ttl,
 )
 from common.redaction import redact_text
 from services.sms_service import send_sms, generate_code
+from services.quota_service import check_quota
 from apps.applications.models import Application
 from .models import Tenant, User, SocialAccount, UserProfile
 from apps.audit.models import AuditLog
@@ -50,6 +52,7 @@ def _issue_token_pair(base_claims, provider, login_mode, request=None, app_bound
     claims["provider"] = provider
     claims["login_mode"] = login_mode
     claims["sid"] = sid
+    register_tenant_session(claims.get("tenant_id"), sid)
     return create_access_token(claims), generate_refresh_token(claims)
 
 
@@ -99,6 +102,8 @@ def login(request):
     ).first()
     if user is None:
         return Response(error(ErrorCode.USER_NOT_FOUND), status=404)
+    if user.tenant_id and not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
     if user.status == 0:
         return Response(error(ErrorCode.USER_DISABLED), status=403)
     if not user.check_password(password):
@@ -194,6 +199,18 @@ def _dispatch_sms_code(phone, ip, code_cache_key, app_key=None, tenant=None):
 
     cache.set(code_cache_key, code, timeout=300)
 
+    if tenant is not None:
+        try:
+            AuditLog.objects.create(
+                tenant=tenant,
+                action="sms.send",
+                resource_type="sms",
+                detail={"phone": f"{phone[:3]}****{phone[-4:]}" if len(phone) >= 7 else "****"},
+                ip_address=ip or None,
+            )
+        except Exception:
+            pass
+
     return True, None
 
 
@@ -235,6 +252,7 @@ def _get_or_create_phone_user(tenant, phone):
                     if user is None:
                         user = User.objects.filter(tenant=tenant, username=phone).first()
                     if user is None:
+                        check_quota(tenant, "max_users")
                         user = User.objects.create(
                             tenant=tenant,
                             phone=phone,
@@ -243,6 +261,8 @@ def _get_or_create_phone_user(tenant, phone):
                             nickname=f"用户{phone[-4:]}",
                         )
                         created = True
+            except BusinessError:
+                raise
             except Exception:
                 user = User.objects.filter(tenant=tenant, phone=phone).first()
                 if user is None:
@@ -366,6 +386,8 @@ def sms_login(request):
     tenant = Tenant.objects.filter(id=request.tenant_id).first()
     if tenant is None:
         return Response(error(ErrorCode.TENANT_NOT_FOUND), status=400)
+    if not tenant.status:
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
 
     # 按手机号查找用户，不存在则自动创建
     user, created = _get_or_create_phone_user(tenant, phone)
@@ -489,6 +511,9 @@ def social_login(request):
             tenant = Tenant.objects.first()
             if tenant is None:
                 return Response(error(ErrorCode.TENANT_NOT_FOUND), status=400)
+            if not tenant.status:
+                return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
+            check_quota(tenant, "max_users")
             user = User.objects.create(
                 tenant=tenant,
                 username=f"{provider}_{open_id[-8:]}",
@@ -502,6 +527,9 @@ def social_login(request):
                 union_id=union_id,
                 extra_data={"code": code, "app_key": app_key},
             )
+
+    if user.tenant_id and not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
 
     user.last_login_at = timezone.now()
     user.save(update_fields=["last_login_at"])
@@ -600,6 +628,8 @@ def wechat_login(request):
     tenant = Tenant.objects.filter(id=tenant_id).first()
     if tenant is None:
         return Response(error(ErrorCode.TENANT_NOT_FOUND), status=400)
+    if not tenant.status:
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
 
     # 按手机号查找用户，找不到则自动创建（手机号仅租户内唯一）
     user, created = _get_or_create_phone_user(tenant, phone)
@@ -746,6 +776,8 @@ def refresh(request):
         return Response(error(ErrorCode.USER_NOT_FOUND), status=401)
     if user_payload.get("tenant_id") and user.tenant_id != user_payload.get("tenant_id"):
         return Response(error(ErrorCode.TOKEN_INVALID, message="Token 租户不匹配"), status=401)
+    if user.tenant_id and not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+        return Response(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
     if user_payload.get("app_id"):
         app = Application.objects.filter(id=user_payload["app_id"], status=True).first()
         if app is None:

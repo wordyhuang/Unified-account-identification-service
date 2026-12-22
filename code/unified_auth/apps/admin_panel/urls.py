@@ -49,6 +49,8 @@ urlpatterns = [
     path("audit-logs/export", views.audit_logs_export_view, name="admin-audit-logs-export"),
     path("tenant-sms-config", views.tenant_sms_config_view, name="admin-tenant-sms-config"),
     path("tenant-sms-config/test", views.tenant_sms_config_test_view, name="admin-tenant-sms-config-test"),
+    path("tenant-quota", views.tenant_quota_view, name="admin-tenant-quota"),
+    path("onboarding", views.onboarding_view, name="admin-onboarding"),
 ]
 
 superadmin_urlpatterns = [

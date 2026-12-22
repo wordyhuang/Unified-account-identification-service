@@ -13,16 +13,18 @@ DIST_DIR = BASE_DIR / "dist"
 OUT_DIR = BASE_DIR / "output"
 LOG_DIR = BASE_DIR / "log" / "package"
 
-# 打包时只拷贝 AI 对接路由文档：开发路由主文档 + document/apis/ 下 5 份无版本号 API 清单（始终最新版）
-# + 管理员后台操作手册（部署运维使用）
+# 打包时只拷贝 AI 对接路由文档：开发路由主文档 + document/apis/ 下 6 份无版本号 API 清单（始终最新版）
+# + 管理员后台操作手册（部署运维使用）+ 企业微信登录编码指引（租户接入使用）
 # 不拷贝 document/ 下的其他设计文档（需求规格、实现计划、企业微信设计等仅留本地开发用）
 ROUTE_DOCS = [
     DOC_DIR / "管理员后台操作手册_v1.1.md",
+    DOC_DIR / "企业微信登录编码指引_v1.0.md",
     DOC_DIR / "apis" / "API_01_AUTH.md",
     DOC_DIR / "apis" / "API_02_OPEN.md",
     DOC_DIR / "apis" / "API_03_ADMIN.md",
     DOC_DIR / "apis" / "API_04_SUPERADMIN.md",
     DOC_DIR / "apis" / "API_05_PUBLIC.md",
+    DOC_DIR / "apis" / "API_06_WEWORK.md",
 ]
 
 INCLUDE_PATTERNS = [

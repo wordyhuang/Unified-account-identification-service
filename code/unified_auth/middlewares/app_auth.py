@@ -7,6 +7,7 @@ from common.response import api_response
 from common.errors import ErrorCode
 from common.utils import verify_signature, decode_access_token
 from apps.applications.models import Application, AppApiCallStat
+from apps.accounts.models import Tenant
 
 
 class AppAuthenticationMiddleware(MiddlewareMixin):
@@ -38,7 +39,15 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
             app = Application.objects.get(id=payload["app_id"], status=True)
         except Application.DoesNotExist:
             return None, JsonResponse(api_response(ErrorCode.APP_KEY_INVALID), status=401)
+        if not Tenant.objects.filter(id=app.tenant_id, status=True).exists():
+            return None, JsonResponse(
+                api_response(ErrorCode.TENANT_DISABLED, message="租户已停用"),
+                status=403,
+            )
         return app, None
+
+    def _is_verify_path(self, request):
+        return request.path.rstrip("/") == "/api/v1/open/token/verify"
 
     def process_request(self, request):
         is_open_path = request.path.startswith("/api/v1/open/")
@@ -92,6 +101,14 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
                 app = Application.objects.get(app_key=app_key, status=True)
             except Application.DoesNotExist:
                 return JsonResponse(api_response(ErrorCode.APP_KEY_INVALID), status=401)
+            # Token 校验端点按既有契约返回 valid=False，不在此处按租户停用拦截
+            if not self._is_verify_path(request) and not Tenant.objects.filter(
+                id=app.tenant_id, status=True
+            ).exists():
+                return JsonResponse(
+                    api_response(ErrorCode.TENANT_DISABLED, message="租户已停用"),
+                    status=403,
+                )
 
             request_params = {}
             if request.method in ("POST", "PUT", "PATCH"):
@@ -136,6 +153,13 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
                 app = Application.objects.get(id=payload["app_id"], status=True)
             except Application.DoesNotExist:
                 return JsonResponse(api_response(ErrorCode.APP_KEY_INVALID), status=401)
+            if not self._is_verify_path(request) and not Tenant.objects.filter(
+                id=app.tenant_id, status=True
+            ).exists():
+                return JsonResponse(
+                    api_response(ErrorCode.TENANT_DISABLED, message="租户已停用"),
+                    status=403,
+                )
             request.app = app
             request.app_key = app.app_key
             request.tenant_id = app.tenant_id

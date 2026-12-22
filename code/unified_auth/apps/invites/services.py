@@ -196,6 +196,9 @@ def provision_invite_user(
     """
     from apps.accounts.models import User, UserProfile
     from apps.audit.models import AuditLog
+    from services.quota_service import check_quota
+
+    check_quota(invite_code.tenant, "max_users")
 
     extra_values = extra_values or {}
     user_kwargs = {}

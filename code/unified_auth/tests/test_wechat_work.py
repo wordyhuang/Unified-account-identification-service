@@ -620,16 +620,16 @@ class TestWechatWorkUserResolution:
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
         _, params = location_params(resp)
-        assert params["persisted"] == ["true"]
-        access = decode_access_token(params["access_token"][0])
-        assert access["user_id"] == existing.id
+        # 手机号命中同租户已有账号时禁止自动合并，必须先用原账号登录后显式绑定
+        assert params["error_code"] == ["-10804"]
+        assert "access_token" not in params
         assert User.objects.filter(tenant_id=tenant_default.id).count() == 1
-        social = SocialAccount.objects.get(provider="wechat_work", open_id=f"{CORPID}:zhangsan")
-        assert social.user_id == existing.id
-        assert social.extra_data["scope"] == "snsapi_privateinfo"
+        assert not SocialAccount.objects.filter(
+            provider="wechat_work", open_id=f"{CORPID}:zhangsan"
+        ).exists()
         assert any(c[0] == "POST" and "getuserdetail" in c[1] for c in fake.calls)
         existing.refresh_from_db()
-        assert existing.last_login_at is not None
+        assert existing.last_login_at is None
 
     def test_social_account_match_updates_last_login(self, api_client, ww_app, monkeypatch, tenant_default):
         user = User.objects.create_user(
@@ -769,11 +769,10 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         _, params = location_params(resp)
-        assert params["persisted"] == ["true"]
-        access = decode_access_token(params["access_token"][0])
-        assert access["user_id"] != user_b.id
-        new_user = User.objects.get(id=access["user_id"])
-        assert new_user.tenant_id == tenant_default.id
+        # open_id 全局唯一且归属其他租户，无法在本租户确认绑定，返回业务错误且不创建半绑定用户
+        assert params["error_code"] == ["-10804"]
+        assert "access_token" not in params
+        assert User.objects.filter(tenant_id=tenant_default.id).count() == 0
         assert User.objects.filter(tenant_id=tenant_b.id).count() == 1
 
     def test_username_conflict_append_suffix(self, api_client, ww_app, monkeypatch, tenant_default):
@@ -1559,7 +1558,8 @@ class TestAdminWechatWorkConfig:
         })
         assert resp.status_code == 200
         ww_app.refresh_from_db()
-        assert ww_app.wechat_work_corpid == ""
+        # 空 CorpID 规范化为 NULL，配合普通唯一约束允许多个应用未配置
+        assert ww_app.wechat_work_corpid is None
         assert ww_app.wechat_work_agentid == ""
 
     @pytest.mark.parametrize("value", ["invalid", None, ""])

@@ -11,6 +11,20 @@ def generate_code(length=6):
     return "".join(str(random.randint(0, 9)) for _ in range(length))
 
 
+def is_platform_sms_configured() -> bool:
+    """
+    平台短信配置是否齐全可用（仅用于平台注册手机号确认等平台场景）。
+    模拟服务商（mock/未配置）不算可用，避免降级态下要求手机验证码。
+    """
+    provider = os.getenv("SMS_PROVIDER", "").strip().lower()
+    if provider != "aliyun":
+        return False
+    return all(
+        str(os.getenv(key, "") or "").strip()
+        for key in ("SMS_ACCESS_KEY_ID", "SMS_ACCESS_KEY_SECRET", "SMS_SIGN_NAME", "SMS_TEMPLATE_CODE")
+    )
+
+
 def send_sms(phone, code, tenant=None):
     """
     发送短信验证码

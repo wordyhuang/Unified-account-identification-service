@@ -10,7 +10,7 @@ from common.token_security import (
     CacheUnavailableError,
     is_token_revoked,
 )
-from apps.accounts.models import User
+from apps.accounts.models import Tenant, User
 
 
 PUBLIC_PATHS = [
@@ -64,6 +64,9 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
             return None
         if request.path.rstrip("/") == "/password-change":
             return None
+        # 平台开放注册公开页面（无需登录）
+        if request.path.rstrip("/") in ("/signup", "/terms", "/privacy"):
+            return None
         if request.path.startswith("/appearance-preview/"):
             return None
         if request.path.startswith("/s/"):
@@ -72,6 +75,9 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
             if request.path == p or request.path == p + "/":
                 return None
         if request.path.startswith("/api/v1/open/"):
+            return None
+        # 自托管企业微信接口使用应用服务端签名鉴权，不依赖用户 Token，也不加入 PUBLIC_PATHS
+        if request.path.startswith("/api/v1/wework/"):
             return None
         if request.path.startswith("/api/v1/superadmin/"):
             return None
@@ -124,6 +130,11 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
                 return JsonResponse(
                     api_response(ErrorCode.TOKEN_INVALID, message="Token 租户不匹配"),
                     status=401,
+                )
+            if not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+                return JsonResponse(
+                    api_response(ErrorCode.TENANT_DISABLED, message="租户已停用"),
+                    status=403,
                 )
             if payload.get("app_id"):
                 from apps.applications.models import Application

@@ -5,7 +5,7 @@
 ## 功能特性
 
 - **多租户数据隔离** — 每个租户拥有独立的数据空间
-- **统一认证登录** — 支持密码登录、短信验证码登录、社交登录（微信/钉钉/飞书）
+- **统一认证登录** — 支持密码登录、短信验证码登录、社交登录（微信/钉钉/飞书），支持企业微信托管登录与租户自托管二维码登录（服务端签名）
 - **企业级用户管理** — 用户 CRUD、批量操作、导入/导出、重置密码
 - **接入应用管理** — 应用注册、AppKey/AppSecret 认证、权限配置
 - **基于角色的权限控制（RBAC）** — 角色定义、权限分配、用户绑定角色
@@ -40,8 +40,9 @@ unified_auth/
 │   ├── audit/             # 审计日志模块
 │   ├── openapi/           # 开放 API 模块
 │   ├── rbac/              # 角色权限（RBAC）模块
-│   └── users/             # 用户管理模块
-├── common/                # 通用工具（认证、响应、错误码）
+│   ├── users/             # 用户管理模块
+│   └── wework/            # 企业微信自托管二维码登录模块（/api/v1/wework/*，应用签名鉴权）
+├── common/                # 通用工具（认证、响应、错误码、请求签名防重放与限流）
 ├── config/                # Django 配置
 │   ├── settings.py        # 主配置
 │   ├── urls.py            # 根路由
@@ -76,12 +77,13 @@ unified_auth/
 >    - 需求评审、业务边界不清 → `document/统一账号识别服务-需求规格说明书_v1.0.md`
 >    - 搭项目骨架、模块划分、表结构、认证中间件 → `document/统一账号识别服务-实现计划_v1.0.md`
 >    - 企业微信扫码登录 / 手机号获取 → `document/企业微信登录集成设计文档_v1.3.md`
+>    - 企业微信自托管二维码登录 / 编码对接 → `document/企业微信自托管二维码登录接入方案_v1.3.md`、`document/企业微信登录编码指引_v1.0.md`
 >    - 开放 API 回调 / Webhook → `document/archive/回调模块实施计划（独立模块）_v1.0.md`
 >    - 超级管理员后台 → `document/超级管理员后台与全模块完整设计文档_v1.7.md`
 >    - 写测试 / 压测 → `document/统一账号识别服务-系统测试计划_v1.0.md`
 > 3. **不要**直接凭 README 的目录结构或代码注释就动手，必须先进入对应设计文档理解业务边界与数据模型。
 >
-> 另外：如果你只是要**对接 API**（调用接口、查入参出参），直接查阅第六章「API 清单路由」，从 [`document/apis/`](document/apis/) 目录的 5 份清单文档中按 URL 前缀选择对应子清单。
+> 另外：如果你只是要**对接 API**（调用接口、查入参出参），直接查阅第六章「API 清单路由」，从 [`document/apis/`](document/apis/) 目录的 6 份清单文档中按 URL 前缀选择对应子清单。
 
 ***
 
@@ -197,6 +199,13 @@ DB_PORT=3306
 |            | `ACCOUNT_LOCKOUT_MINUTES`                                                                                | 锁定时长（默认 30 分钟）                                             |
 | **限流**     | `RATE_LIMIT_IP_DEFAULT`                                                                                  | IP 级限流（默认 60 次/分钟）                                         |
 |            | `RATE_LIMIT_APP_DEFAULT`                                                                                 | AppKey 级限流（默认 1000 次/分钟）                                   |
+| **安全与缓存** | `FIELD_ENCRYPTION_KEY`                                                                                   | 敏感字段加密密钥（64 位 hex，用于应用 Secret 与企业微信 Secret 加密；生产必填，未配置启动失败） |
+|            | `ALLOW_LOCAL_SECURITY_CACHE`                                                                             | 是否允许本地内存缓存承载 nonce 防重放、Token 撤销等安全状态；生产必须为 `False` 并配置 `REDIS_URL` |
+| **企业微信自托管** | `WECHAT_WORK_JS_SDK_URL`                                                                                 | 下发给前端的 `WwLogin` JS SDK 地址（默认官方 `wwLogin-1.2.4.js`；仅允许官方白名单 HTTPS 地址） |
+|            | `WECHAT_WORK_CALLBACK_URL`                                                                               | 托管登录回调地址（可选，默认 `https://<当前域名>/api/v1/auth/wechat_work/callback`） |
+|            | `WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS`                                                     | 未落库临时身份的 Refresh Token 有效期（默认 `7200` 秒）                  |
+|            | `WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`                                                                   | `login_sessions` 每应用每分钟限流（默认 `60`）                        |
+|            | `WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT`                                                                  | `token_exchanges` 每应用每分钟限流（默认 `30`）                       |
 
 ***
 
@@ -217,7 +226,7 @@ python scripts/package.py
 |---|---|---|
 | 工程代码 | `code/unified_auth/`（含 `*.py/*.md/*.html/*.js/*.sql/.env.example` 等） | `dist/` 按原目录结构 |
 | 一键安装脚本 | `code/unified_auth/install.sh`（按 `*.sh` 规则自动打包） | `dist/install.sh` |
-| 路由文档 | `document/管理员后台操作手册_v1.1.md` + `document/apis/` 下 5 份 API 清单（无版本号、始终最新版） | `dist/document/` |
+| 路由文档 | `document/管理员后台操作手册_v1.1.md` + `document/企业微信登录编码指引_v1.0.md` + `document/apis/` 下 6 份 API 清单（无版本号、始终最新版） | `dist/document/` |
 | 部署说明 | 脚本自动生成 | `dist/UPDATE_NOTES.txt` |
 
 **自动排除**：`tests/`、`__pycache__`、`.git`、`node_modules`、`.env`、`db_init.sql`、接口调试临时文件等；其余设计文档（需求规格、实现计划、企业微信设计等）仅保留在本地 `document/`，不进入部署包。工作区根目录 `README.md` 也不进入部署包（部署包内已有 `SETUP.md`、`用户使用手册.md` 与 `document/apis/`）。
@@ -244,7 +253,7 @@ python scripts/package.py
 
 ### 3.5 部署后 AI 对接
 
-`dist/` 内已包含 `SETUP.md`、`用户使用手册.md`、`document/管理员后台操作手册_v1.1.md` 与 `document/apis/` 全部 API 清单，AI Agent 在服务器上可直接按 URL 前缀查阅对应 API 清单。工作区根目录的 `README.md` 不随包分发。
+`dist/` 内已包含 `SETUP.md`、`用户使用手册.md`、`document/管理员后台操作手册_v1.1.md`、`document/企业微信登录编码指引_v1.0.md` 与 `document/apis/` 全部 API 清单，AI Agent 在服务器上可直接按 URL 前缀查阅对应 API 清单。工作区根目录的 `README.md` 不随包分发。
 
 ***
 
@@ -360,12 +369,19 @@ nginx -t && systemctl reload nginx
 | `DB_PASSWORD`          | 数据库密码     | 符合密码策略的强密码                            |
 | `SUPERADMIN_ACCOUNTS`  | 超管账户      | 设置强密码                                 |
 | `CORS_ALLOWED_ORIGINS` | 允许的跨域来源   | 前端域名列表                                |
+| `FIELD_ENCRYPTION_KEY` | 敏感字段加密密钥  | 64 位 hex 随机串（`python -c "import secrets; print(secrets.token_hex(32))"`），未配置启动失败 |
+| `REDIS_URL`            | 共享缓存地址    | 如 `redis://127.0.0.1:6379/0`，生产承载 nonce 防重放/限流/Token 撤销 |
+| `ALLOW_LOCAL_SECURITY_CACHE` | 本地安全缓存开关 | `False`（生产必须关闭，缓存不可用时自托管接口 fail-closed） |
+
+> 企业微信相关环境变量按需配置：`WECHAT_WORK_JS_SDK_URL`（保持官方地址或改为白名单内新版本）、`WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS`、`WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`、`WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT`，托管模式可配 `WECHAT_WORK_CALLBACK_URL`。详见 `.env.example`、`用户使用手册.md` 与 [企业微信登录编码指引_v1.0.md](document/企业微信登录编码指引_v1.0.md)。
 
 ### 4.4 生产环境安全检查清单
 
 - [ ] `DJANGO_DEBUG=False`
 - [ ] `DJANGO_SECRET_KEY` 改为随机密钥
 - [ ] `JWT_SECRET_KEY` 与 Django Secret Key 不同
+- [ ] `FIELD_ENCRYPTION_KEY` 已配置且与测试环境不同
+- [ ] 生产已配置 `REDIS_URL` 且 `ALLOW_LOCAL_SECURITY_CACHE=False`
 - [ ] 数据库使用独立用户，密码强度足够
 - [ ] 超级管理员账户密码强度足够
 - [ ] Nginx 配置 HTTPS（推荐 Let's Encrypt）
@@ -632,12 +648,15 @@ python manage.py test
 | [API_03_ADMIN.md](document/apis/API_03_ADMIN.md) | `/api/v1/admin/*` | 租户管理员、管理后台前端（用户/应用/角色/部门/标签/审计/短信/邀请码/补全码） |
 | [API_04_SUPERADMIN.md](document/apis/API_04_SUPERADMIN.md) | `/api/v1/superadmin/*` | 超级管理员（租户管理、模拟模式、全局报表） |
 | [API_05_PUBLIC.md](document/apis/API_05_PUBLIC.md) | `/api/v1/public/*` 及公开页面 | 扫码页面对接、集成测试（邀请码注册、资料补全码、短链） |
+| [API_06_WEWORK.md](document/apis/API_06_WEWORK.md) | `/api/v1/wework/*` | 租户后端（企业微信自托管二维码登录：服务端签名、创建登录会话、授权码换 Token） |
+
+> 企业微信登录编码步骤与完整示例见 [企业微信登录编码指引_v1.0.md](document/企业微信登录编码指引_v1.0.md)（含 UAIS 托管登录与租户自托管二维码登录两种模式）。
 
 ### 6.2 给 AI Agent 的强指令（对接本服务前必读）
 
 > 如果你是 AI Agent（包括但不限于 Cursor / Trae / 各类 Coding Agent）即将对接本服务，请**严格遵守**以下顺序：
 >
-> 1. **根据调用者身份 + URL 前缀**，从上方 5.1 清单目录中选择对应清单文档。
+> 1. **根据调用者身份 + URL 前缀**，从上方 6.1 清单目录中选择对应清单文档。
 > 2. **只以清单文档为权威**，查看其中的入参、出参、认证方式、错误码与示例。
 > 3. **不要**凭本 README 或训练记忆回答接口细节；README 不维护 API 列表。
 
@@ -652,6 +671,7 @@ python manage.py test
 | 租户管理员 | `/api/v1/admin/` | Header `Authorization: Bearer <后台登录Token>` |
 | 超级管理员 | `/api/v1/superadmin/` | 同上，且需 `is_superuser=True` |
 | 匿名扫码用户 | `/api/v1/public/` | 码即凭证，无需登录（IP 限流保护） |
+| 租户后端（企业微信自托管） | `/api/v1/wework/` | Header `X-App-Key/X-Timestamp/X-Nonce/X-Signature`（HMAC-SHA256 应用签名） |
 
 ***
 

@@ -41,6 +41,7 @@ INSTALLED_APPS = [
     'apps.oauth2',
     'apps.tags',
     'apps.invites',
+    'apps.saas',
 ]
 
 TEMPLATES = [
@@ -171,6 +172,26 @@ ALLOW_LOCAL_SECURITY_CACHE = os.getenv(
     'ALLOW_LOCAL_SECURITY_CACHE', 'true' if DEBUG else 'false'
 ).lower() == 'true'
 
+# ==================== 企业微信自托管二维码登录 ====================
+WECHAT_WORK_JS_SDK_URL = os.getenv(
+    'WECHAT_WORK_JS_SDK_URL',
+    'https://wwcdn.weixin.qq.com/node/wework/wwopen/js/wwLogin-1.2.4.js',
+)
+# 仅允许企业微信官方 JS SDK 地址，防止加载外域脚本
+import re as _re
+if not _re.match(
+    r'^https://wwcdn\.weixin\.qq\.com/node/wework/wwopen/js/wwLogin-[0-9A-Za-z.\-]+\.js$',
+    WECHAT_WORK_JS_SDK_URL,
+):
+    raise ValueError("WECHAT_WORK_JS_SDK_URL 必须是企业微信官方 HTTPS JS SDK 地址")
+WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS = int(
+    os.getenv('WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS', '7200')
+)
+WECHAT_WORK_REQUEST_NONCE_TTL_SECONDS = 600
+WECHAT_WORK_RATE_LIMIT_WINDOW_SECONDS = 60
+WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT = int(os.getenv('WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT', '60'))
+WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT = int(os.getenv('WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT', '30'))
+
 # 统一日志脱敏，避免 Secret/Token 进入日志
 LOGGING = {
     'version': 1,
@@ -203,3 +224,59 @@ RATE_LIMIT_APP_DEFAULT = int(os.getenv('RATE_LIMIT_APP_DEFAULT', '1000'))
 # 邀请码注册防刷（V_1.7）：单 IP 每分钟注册尝试上限 / 单码每日成功注册上限
 INVITE_REGISTER_IP_LIMIT_PER_MINUTE = int(os.getenv('INVITE_REGISTER_IP_LIMIT_PER_MINUTE', '3'))
 INVITE_REGISTER_CODE_DAILY_LIMIT = int(os.getenv('INVITE_REGISTER_CODE_DAILY_LIMIT', '20'))
+
+
+def _env_bool(name, default=False):
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ('true', '1', 'yes', 'on')
+
+
+def _env_list(name, default):
+    raw = os.getenv(name)
+    if raw is None:
+        return list(default)
+    return [item.strip() for item in raw.split(',') if item.strip()]
+
+
+# ==================== 开放注册免费 SaaS ====================
+# 开放注册总开关（私有部署默认关闭，保持既有行为不变）
+SAAS_SIGNUP_ENABLED = _env_bool('SAAS_SIGNUP_ENABLED', False)
+# 可用通道：email 恒启用；sms 仅在平台短信配置可用时生效
+SAAS_SIGNUP_CHANNELS = _env_list('SAAS_SIGNUP_CHANNELS', ['email', 'sms'])
+SAAS_SIGNUP_CAPTCHA_ENABLED = _env_bool('SAAS_SIGNUP_CAPTCHA_ENABLED', False)
+
+# 注册验证码与限频
+SAAS_SIGNUP_CODE_TTL_SECONDS = int(os.getenv('SAAS_SIGNUP_CODE_TTL_SECONDS', '600'))
+SAAS_SIGNUP_CODE_COOLDOWN_SECONDS = int(os.getenv('SAAS_SIGNUP_CODE_COOLDOWN_SECONDS', '60'))
+SAAS_SIGNUP_CODE_DAILY_LIMIT = int(os.getenv('SAAS_SIGNUP_CODE_DAILY_LIMIT', '10'))
+SAAS_SIGNUP_CODE_IP_HOURLY_LIMIT = int(os.getenv('SAAS_SIGNUP_CODE_IP_HOURLY_LIMIT', '10'))
+SAAS_SIGNUP_CODE_MAX_ATTEMPTS = int(os.getenv('SAAS_SIGNUP_CODE_MAX_ATTEMPTS', '5'))
+SAAS_SIGNUP_IP_DAILY_LIMIT = int(os.getenv('SAAS_SIGNUP_IP_DAILY_LIMIT', '3'))
+SAAS_SIGNUP_DAILY_SMS_TOTAL = int(os.getenv('SAAS_SIGNUP_DAILY_SMS_TOTAL', '1000'))
+
+# 保留 slug
+SAAS_RESERVED_SLUGS = _env_list('SAAS_RESERVED_SLUGS', [
+    'platform', 'default', 'admin', 'www', 'api', 'oauth',
+    'superadmin', 'system', 'root', 'support', 'mail', 'static', 'media',
+])
+
+# 免费版租户配额（均可在 .env 覆盖；API 调用量与租户日短信量一期仅统计展示）
+SAAS_FREE_MAX_APPS = int(os.getenv('SAAS_FREE_MAX_APPS', '3'))
+SAAS_FREE_MAX_USERS = int(os.getenv('SAAS_FREE_MAX_USERS', '100'))
+SAAS_FREE_DAILY_API_CALLS = int(os.getenv('SAAS_FREE_DAILY_API_CALLS', '100000'))
+SAAS_FREE_DAILY_SMS = int(os.getenv('SAAS_FREE_DAILY_SMS', '20'))
+
+# 平台协议与隐私政策
+PLATFORM_TERMS_VERSION = os.getenv('PLATFORM_TERMS_VERSION', 'v1.0')
+PLATFORM_TERMS_URL = os.getenv('PLATFORM_TERMS_URL', '/terms')
+PLATFORM_PRIVACY_URL = os.getenv('PLATFORM_PRIVACY_URL', '/privacy')
+
+# 平台邮件（注册邮箱确认必需）
+EMAIL_HOST = os.getenv('EMAIL_HOST', '')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '25'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = _env_bool('EMAIL_USE_TLS', False)
+EMAIL_FROM_NAME = os.getenv('EMAIL_FROM_NAME', 'UAIS')

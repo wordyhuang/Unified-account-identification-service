@@ -63,6 +63,18 @@ class Application(models.Model):
     class Meta:
         db_table = "application"
         verbose_name = "接入应用"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["wechat_work_corpid"],
+                name="uniq_application_wechat_work_corpid",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        # 空字符串统一规范化为 NULL，避免唯一约束把多个未配置应用视为冲突
+        if isinstance(self.wechat_work_corpid, str):
+            self.wechat_work_corpid = self.wechat_work_corpid.strip() or None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.name

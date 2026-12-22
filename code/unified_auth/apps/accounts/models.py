@@ -6,10 +6,30 @@ from common.fields import CompatibleJSONField
 
 
 class Tenant(models.Model):
+    SOURCE_CHOICES = (
+        ("manual", "手工创建"),
+        ("self_service", "自助注册"),
+    )
+
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, verbose_name="UUID")
     name = models.CharField(max_length=128, verbose_name="企业名称")
     slug = models.SlugField(max_length=64, unique=True, verbose_name="唯一标识")
     status = models.BooleanField(default=True, verbose_name="状态")
+
+    # 开放注册 SaaS 扩展字段
+    source = models.CharField(
+        max_length=16, choices=SOURCE_CHOICES, default="manual", verbose_name="租户来源"
+    )
+    contact_email = models.EmailField(max_length=128, null=True, blank=True, verbose_name="联系邮箱")
+    contact_phone = models.CharField(max_length=20, null=True, blank=True, verbose_name="联系手机号")
+    suspend_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="停用原因")
+    terms_version = models.CharField(max_length=16, blank=True, default="", verbose_name="协议版本")
+    terms_accepted_at = models.DateTimeField(null=True, blank=True, verbose_name="协议同意时间")
+    registered_ip = models.CharField(max_length=64, blank=True, default="", verbose_name="注册来源IP")
+    quota_overrides = CompatibleJSONField(
+        null=True, blank=True, verbose_name="配额覆盖",
+        help_text='如 {"max_apps": 10}，null 表示使用平台默认配额',
+    )
 
     # 自定义短信渠道配置
     sms_provider = models.CharField(max_length=32, null=True, blank=True, verbose_name="短信服务商")
@@ -158,10 +178,19 @@ class SocialAccount(models.Model):
         ("wechat_work", "企业微信"),
     )
 
+    IDENTITY_TYPE_CHOICES = (
+        ("internal", "企业内部成员"),
+        ("external", "企业外部联系人"),
+    )
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="social_accounts")
     provider = models.CharField(max_length=32, choices=PROVIDER_CHOICES)
     open_id = models.CharField(max_length=128)
     union_id = models.CharField(max_length=128, null=True, blank=True)
+    identity_type = models.CharField(
+        max_length=16, null=True, blank=True, choices=IDENTITY_TYPE_CHOICES,
+        verbose_name="第三方身份类型",
+    )
     extra_data = CompatibleJSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

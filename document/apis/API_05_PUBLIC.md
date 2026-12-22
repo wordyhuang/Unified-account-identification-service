@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-11-25 17:50:00
-> **最后修改时间**: 2026-12-17 10:00:00
-> **当前版本**: V_1.2
+> **最后修改时间**: 2026-12-20 01:45:00
+> **当前版本**: V_1.3
 > **适用对象**: 对接本服务的 AI Agent、H5 注册页开发者、接入方前端开发
-> **核心目标**: 提供 `/api/v1/public/*` 公开接口（邀请码自助注册、资料补全码、密码修改页）的完整定义
-> **文档简略描述**: V_1.2 新增密码修改页公开接口（ticket 换取短时会话、提交新密码）及 `/password-change` 平台自带页面说明
+> **核心目标**: 提供 `/api/v1/public/*` 公开接口（邀请码自助注册、资料补全码、密码修改页、平台开放注册）的完整定义
+> **文档简略描述**: V_1.3 新增 §3B 平台开放注册（SaaS 自助注册）接口与 `/signup`、`/terms`、`/privacy` 页面说明，补充注册相关错误码 `-11001~-11007`
 
 ---
 
@@ -17,6 +17,7 @@
 - [2. 邀请码接口](#2-邀请码接口)
 - [3. 资料补全码接口](#3-资料补全码接口)
 - [3A. 密码修改页接口](#3a-密码修改页接口)
+- [3B. 平台开放注册接口（SaaS）](#3b-平台开放注册接口saas)
 - [4. 页面与短链](#4-页面与短链)
 - [5. 错误码](#5-错误码)
 - [6. 文档版本与变更记录](#6-文档版本与变更记录)
@@ -237,6 +238,125 @@
 
 ---
 
+## 3B. 平台开放注册接口（SaaS）
+
+面向租户自助注册（公开注册页 `/signup`），与邀请注册（`/invite/<code>`）**并存互不影响**。私有部署默认 `SAAS_SIGNUP_ENABLED=False`，关闭时所有注册写接口返回 403 `-11001`。
+
+### 3B.1 获取注册配置
+
+`GET /api/v1/public/platform/signup-config`（无需登录，响应带 `Cache-Control: no-store`）
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "enabled": true,
+    "channels": ["email", "sms"],
+    "email_required": true,
+    "phone_verification_required": true,
+    "terms_version": "v1.0",
+    "terms_url": "/terms",
+    "privacy_url": "/privacy",
+    "password_policy": {"min_length": 8, "require_digit": false, "require_upper": false},
+    "slug_pattern": "^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$",
+    "captcha_enabled": false,
+    "code_ttl": 600,
+    "code_cooldown": 60
+  }
+}
+```
+
+- `enabled`：`SAAS_SIGNUP_ENABLED=True` 且 `SAAS_SIGNUP_CHANNELS` 含 `email` 且平台邮件服务可用时为 `true`
+- `phone_verification_required`：`SAAS_SIGNUP_CHANNELS` 含 `sms`（平台短信可用）时为 `true`，此时注册页要求手机号验证码；否则仍必填手机号，但只做 11 位中国大陆手机号格式校验、不发短信、不校验归属与唯一性
+- `channels` 由 `.env` 的 `SAAS_SIGNUP_CHANNELS` 决定（默认 `email`），未就绪的通道自动剔除
+- 一期 `captcha_enabled` 恒为 `false`（`SAAS_SIGNUP_CAPTCHA_ENABLED=False`）
+
+### 3B.2 检查租户标识（slug）是否可用
+
+`GET /api/v1/public/platform/signup/check-slug?slug=<slug>`
+
+```json
+{"code": 0, "message": "success", "data": {"available": true, "reason": ""}}
+```
+
+- slug 规则：3~32 位小写字母、数字或连字符，不能以连字符开头或结尾，不能为系统保留字，不能与已有租户重复
+- 不可用时 `available=false`，`reason` 为具体原因
+
+### 3B.3 发送注册验证码
+
+`POST /api/v1/public/platform/signup/code`
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| channel | string | 是 | `email` 或 `sms`；`sms` 需平台短信已配置且 `SAAS_SIGNUP_CHANNELS` 含 `sms` |
+| target | string | 是 | 邮箱地址或 11 位中国大陆手机号 |
+| captcha_token | string | 否 | 人机验证令牌（一期 `SAAS_SIGNUP_CAPTCHA_ENABLED=False` 时忽略） |
+
+成功响应：
+
+```json
+{"code": 0, "message": "success", "data": {"expires_in": 600, "cooldown": 60, "channel": "email"}}
+```
+
+限制（全部 `.env` 可配）：
+
+- 同目标冷却 `SAAS_SIGNUP_CODE_COOLDOWN_SECONDS`（默认 60 秒）
+- 同目标每日上限 `SAAS_SIGNUP_CODE_DAILY_LIMIT`（默认 10 次，邮箱/短信分别计数）
+- 同 IP 每小时上限 `SAAS_SIGNUP_CODE_IP_HOURLY_LIMIT`（默认 10 次，每通道分别计数）
+- 平台注册短信日总量闸门 `SAAS_SIGNUP_DAILY_SMS_TOTAL`（默认 1000 条，仅 `channel=sms`）
+- 验证码 6 位数字，有效期 `SAAS_SIGNUP_CODE_TTL_SECONDS`（默认 600 秒），同目标同通道仅最新一条有效；连续错误 5 次作废；发送与应用错误分别返回 `-11004` / `-10401`（429）
+
+### 3B.4 提交注册（自助开通租户）
+
+`POST /api/v1/public/platform/signup`（成功返回 201，响应带 `Cache-Control: no-store` 且自动登录）
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| tenant_name | string | 是 | 企业/团队名称，2~64 字符，不能含 HTML 标签 |
+| slug | string | 是 | 租户标识，可填写（前端默认由租户名生成、可修改、实时检查） |
+| username | string | 是 | 管理员用户名，3~32 位字母、数字或下划线，平台内唯一（不能与已有 staff/superuser 重名） |
+| email | string | 是 | 联系邮箱，必填；每个邮箱只能自助注册 1 个租户 |
+| email_code | string | 是 | 邮箱验证码（恒必填） |
+| phone | string | 是 | 联系手机号，恒必填（11 位中国大陆手机号）；写入租户联系手机号与管理员手机号 |
+| phone_code | string | 条件必填 | 仅 `phone_verification_required=true` 时必填；平台短信不可用时可传空 |
+| password | string | 是 | 管理员密码，遵循 `password_policy` |
+| agreed_terms | boolean | 是 | 必须为 `true`（同意用户协议与隐私政策，协议版本由 `PLATFORM_TERMS_VERSION` 决定，默认 `v1.0`） |
+
+成功响应（自动登录，可直接用于管理端）：
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "access_token": "...",
+    "refresh_token": "...",
+    "tenant": {"id": 1, "uuid": "...", "name": "示例团队", "slug": "demo-team"},
+    "admin": {"user_id": 10, "username": "owner"},
+    "is_staff": true,
+    "is_superuser": false,
+    "is_superadmin": false,
+    "tenant_id": 1,
+    "tenant_name": "示例团队",
+    "username": "owner",
+    "nickname": "owner",
+    "user_type": "internal"
+  }
+}
+```
+
+业务规则：
+
+- 新租户 `source="self_service"`，默认无应用、无业务套餐限制；免费版配额由 `.env` 配置（`SAAS_FREE_MAX_APPS=3`、`SAAS_FREE_MAX_USERS=100`、`SAAS_FREE_DAILY_API_CALLS=100000`、`SAAS_FREE_DAILY_SMS=20`），一期仅拦截应用数与用户数超限（403 `-11101`，`data` 含 `quota_key`、`limit`、`current`）
+- 邮箱唯一性：同邮箱已有 `self_service` 租户 → `-11006`；手机号唯一性仅在短信验证可用时校验
+- 管理员用户名占用 → `-11007`；slug 保留字/已占用 → `-11005`
+- 同 IP 每日成功注册上限 `SAAS_SIGNUP_IP_DAILY_LIMIT`（默认 5）→ 429 `-10401`
+- 注册成功后自动签发管理端登录 token，前端直接进入 `/admin-panel/dashboard/`；不自动创建默认应用
+- 租户停用后其全部登录入口、存量 token、开放 API（除 `/api/v1/open/token/verify` 返回 `valid=false`）统一返回 403 `-10205`
+
+---
+
 ## 4. 页面与短链
 
 | 路径 | 说明 |
@@ -244,6 +364,8 @@
 | `/invite/<code>` | 邀请注册页：邀请码**未绑定应用**时渲染 UAIS 内置页；**绑定应用**时 302 跳转到接入方注册页 |
 | `/profile-completion/<code>` | 资料补全页（single 直填；shared 手机号 → 3.2 → 3.3 → 3.4） |
 | `/password-change?ticket=...` | 平台自带密码修改页；带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer` |
+| `/signup` | 租户公开注册页（独立页面，与 `/invite/<code>` 邀请注册页并存互不影响）；按 `signup-config` 渲染，关闭时显示不可注册提示 |
+| `/terms`、`/privacy` | 用户协议 / 隐私政策占位模板页，显示当前协议版本（`PLATFORM_TERMS_VERSION`） |
 | `/s/<short_code>` | 短链：命中邀请码且绑定应用 → 302 到接入方注册页；未绑定 → 302 到 `/invite/<code>`；命中补全码 → 302 到补全页；无效返回 404 |
 
 **接入方注册页跳转参数（V_1.1）**：
@@ -272,6 +394,15 @@
 | -10602 | 参数不合法 / 未配置字段 / 缺少必填项    | 400  |
 | -10601 | 缺少必填参数                    | 400  |
 | -10101 | 用户不存在（手机号未匹配本企业用户）        | 404  |
+| -11001 | 平台开放注册未开启                   | 403  |
+| -11002 | 验证码错误                       | 400  |
+| -11003 | 验证码已过期，请重新获取                | 400  |
+| -11004 | 验证码发送失败，请稍后重试              | 400  |
+| -11005 | 租户标识不可用（保留字或已占用）            | 400  |
+| -11006 | 该邮箱或手机号已注册过租户               | 400  |
+| -11007 | 管理员用户名已被占用                  | 400  |
+| -10205 | 租户已停用，请联系管理员                | 403  |
+| -11101 | 已达免费版配额上限                   | 403  |
 
 ---
 
@@ -279,6 +410,7 @@
 
 | 版本    | 日期         | 变更说明             |
 | ----- | ---------- | ---------------- |
+| V_1.3 | 2026-12-20 | 新增 §3B 平台开放注册接口（signup-config / check-slug / code / signup）与 `/signup`、`/terms`、`/privacy` 页面说明；补充错误码 `-11001~-11007`、`-10205`、`-11101` |
 | V_1.2 | 2026-12-17 | 新增 §3A 密码修改页接口（exchange / submit）与 `/password-change` 页面说明；新增错误码 `-10706` |
 | V_1.1 | 2026-11-25 | 邀请信息新增 `brand / fields / texts / app`；注册接口按配置校验字段并返回 `redirect_url`；短链支持 302 到接入方注册页（含 `code/ts/sign`）；补充跨域放行规则 |
 | V_1.0 | 2026-11-25 | 首版：邀请码自助注册、资料补全码（单人/多人通用、allow_repeated 可重复配置）、短链与页面路由 |

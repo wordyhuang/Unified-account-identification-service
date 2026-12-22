@@ -5,6 +5,7 @@ from django.http import HttpResponseRedirect
 from apps.admin_panel import views as admin_views
 from apps.invites import views as invites_views
 from apps.accounts import views as accounts_views
+from apps.saas import views as saas_views
 
 
 def admin_panel_index(request):
@@ -56,11 +57,16 @@ urlpatterns = [
     path('s/<str:short_code>', invites_views.short_link, name="invite-short-link"),
     path('appearance-preview/<str:token>', invites_views.appearance_preview_page, name="appearance-preview"),
     path('password-change', accounts_views.password_change_page, name="password-change-page"),
+    path('signup', saas_views.signup_page, name="platform-signup-page"),
+    path('terms', saas_views.terms_page, name="platform-terms-page"),
+    path('privacy', saas_views.privacy_page, name="platform-privacy-page"),
 ] + [
     path('api/v1/auth/', include('apps.accounts.urls')),
+    path('api/v1/wework/', include('apps.wework.urls')),
     path('api/v1/open/', include('apps.openapi.urls')),
     path('api/v1/public/', include('apps.invites.urls_public')),
     path('api/v1/public/', include('apps.accounts.urls_public')),
+    path('api/v1/public/', include('apps.saas.urls_public')),
     path('oauth/', include('apps.oauth2.urls')),
     path('api/v1/admin/', include('apps.admin_panel.urls')),
     path('api/v1/admin/', include('apps.tags.urls')),
@@ -69,6 +75,8 @@ urlpatterns = [
     path('api/v1/superadmin/platform-config', admin_views.superadmin_platform_config, name="superadmin-platform-config"),
     path('api/v1/superadmin/tenants', admin_views.superadmin_tenants_view, name="superadmin-tenants"),
     path('api/v1/superadmin/tenants/<int:tenant_id>', admin_views.superadmin_tenant_detail_view, name="superadmin-tenant-detail"),
+    path('api/v1/superadmin/tenants/<int:tenant_id>/suspend', admin_views.superadmin_tenant_suspend_view, name="superadmin-tenant-suspend"),
+    path('api/v1/superadmin/tenants/<int:tenant_id>/resume', admin_views.superadmin_tenant_resume_view, name="superadmin-tenant-resume"),
     path('api/v1/superadmin/impersonate/<int:tenant_id>', admin_views.superadmin_impersonate, name="superadmin-impersonate"),
     path('api/v1/superadmin/impersonate/exit', admin_views.superadmin_impersonate_exit, name="superadmin-impersonate-exit"),
     path('api/v1/superadmin/audit-logs', admin_views.superadmin_audit_logs_view, name="superadmin-audit-logs"),

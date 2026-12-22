@@ -4,7 +4,7 @@ from common.response import api_response
 from common.errors import ErrorCode
 from common.utils import decode_access_token
 from common.token_security import CacheUnavailableError, is_token_revoked
-from apps.accounts.models import User
+from apps.accounts.models import Tenant, User
 
 
 class AdminAuthenticationMiddleware(MiddlewareMixin):
@@ -76,7 +76,14 @@ class AdminAuthenticationMiddleware(MiddlewareMixin):
                         api_response(ErrorCode.PERMISSION_DENIED, message="模拟模式下禁止访问超级管理员API"),
                         status=403,
                     )
-                request.tenant_id = payload.get("tenant_id")
+                impersonated_tenant_id = payload.get("tenant_id")
+                if impersonated_tenant_id and not Tenant.objects.filter(
+                    id=impersonated_tenant_id, status=True
+                ).exists():
+                    if is_page:
+                        return None
+                    return JsonResponse(api_response(ErrorCode.TENANT_DISABLED), status=403)
+                request.tenant_id = impersonated_tenant_id
                 class _ImpersonatedUser:
                     username = payload.get("username", "superadmin")
                     id = None
@@ -110,6 +117,11 @@ class AdminAuthenticationMiddleware(MiddlewareMixin):
             if is_page:
                 return None
             return JsonResponse(api_response(ErrorCode.USER_NOT_FOUND), status=401)
+
+        if not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+            if is_page:
+                return None
+            return JsonResponse(api_response(ErrorCode.TENANT_DISABLED), status=403)
 
         if is_superadmin_api:
             return JsonResponse(

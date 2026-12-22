@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-10 11:20:00
-> **当前版本**: V_1.1
+> **最后修改时间**: 2026-12-20 01:45:00
+> **当前版本**: V_1.2
 > **适用对象**: 对接本服务的 AI Agent、平台运营方、超级管理员
 > **核心目标**: 提供 `/api/v1/superadmin/*` 全部超级管理员接口的完整清单
-> **文档简略描述**: V_1.1 与实现对齐：修正认证要求（超管 Token 的 `is_superadmin` 声明）、租户详情支持 PUT/POST/DELETE、补充统计报表与 workdesktop-ai 版本管理端点
+> **文档简略描述**: V_1.2 新增租户暂停/恢复接口（§2.8）、租户列表/详情 SaaS 扩展字段（来源、联系方式、管理员、配额用量等）及平台配置 SaaS 只读分组说明
 
 ---
 
@@ -35,14 +35,16 @@
 | 方法  | 路径                    | 功能         |
 | --- | --------------------- | ---------- |
 | GET | `/global-stats`       | 平台总览统计     |
-| GET | `/platform-config`    | 全局配置查看（邮件/短信/安全策略分组，敏感项显示 `***`） |
+| GET | `/platform-config`    | 全局配置查看（邮件/短信/安全策略/限流/SaaS 开放注册只读分组，敏感项显示 `***`） |
 
 ### 2.2 租户管理
 
 | 方法             | 路径                  | 功能         |
 | -------------- | ------------------- | ---------- |
-| GET/POST       | `/tenants`          | 租户列表（`search`、`status`、`page`、`page_size`）/ 创建（`name`、`slug`、`status`） |
-| GET/PUT/POST/DELETE | `/tenants/<id>` | 租户详情 / 编辑（PUT 与 POST 等价）/ 删除 |
+| GET/POST       | `/tenants`          | 租户列表（`search`、`status`、`page`、`page_size`，含 SaaS 扩展字段）/ 创建（`name`、`slug`、`status`） |
+| GET/PUT/POST/DELETE | `/tenants/<id>` | 租户详情（含 SaaS 扩展字段）/ 编辑（PUT 与 POST 等价）/ 删除 |
+| POST           | `/tenants/<id>/suspend` | 暂停租户并撤销该租户全部活跃会话（§2.8） |
+| POST           | `/tenants/<id>/resume`  | 恢复租户（§2.8） |
 
 ### 2.3 审计 / 统计
 
@@ -94,6 +96,46 @@
 - 安装时先下载并校验 UMD/CSS 文件内容，全部通过后原子替换落盘，失败不会留下半个文件；操作写审计日志 `admin.workdesktop.upgrade`
 - `version` 必须为 `x.y.z` 且在该可用版本列表内，否则 400 `-10602`
 
+### 2.8 租户暂停 / 恢复与 SaaS 扩展字段（✅ V_1.2 新增）
+
+| 方法 | 路径                      | 功能                 |
+| --- | ----------------------- | ------------------ |
+| POST | `/tenants/<id>/suspend` | 暂停租户（`status=false`），记录停用原因并撤销该租户全部活跃会话 |
+| POST | `/tenants/<id>/resume`  | 恢复租户（`status=true`），清空停用原因 |
+
+**暂停**：`POST /api/v1/superadmin/tenants/<id>/suspend`，body `{"reason": "违规使用"}`（`reason` 可选，截断 255 字符）
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "id": 1,
+    "name": "示例团队",
+    "status": false,
+    "suspend_reason": "违规使用",
+    "revoked_sessions": 3
+  }
+}
+```
+
+- `revoked_sessions` 为本次被撤销的活跃会话数量；若缓存不可用返回 503
+- 写审计日志 `superadmin.tenant.suspend`，`detail` 含停用原因与撤销会话数
+
+**恢复**：`POST /api/v1/superadmin/tenants/<id>/resume`
+
+```json
+{"code": 0, "message": "success", "data": {"id": 1, "name": "示例团队", "status": true, "suspend_reason": ""}}
+```
+
+- 写审计日志 `superadmin.tenant.resume`
+- 恢复后旧会话仍保持失效，需重新登录；暂停期间该租户所有登录入口、存量 Token 与开放 API 统一返回 403 `-10205`（`/api/v1/open/token/verify` 返回 `valid=false`）
+- 非超管访问返回 403，租户不存在返回 404
+
+**租户列表扩展字段**（`GET /tenants` 每项）：`id`、`uuid`、`name`、`slug`、`status`、`source`（`self_service` 自助注册 / 其他为手工创建）、`contact_email`、`contact_phone`、`admin_username`、`user_count`、`app_count`、`quota_usage`（`apps/users/daily_api_calls/daily_sms` 各含 `used`/`limit`）、`suspend_reason`、`created_at`、`updated_at`
+
+**租户详情扩展字段**（`GET /tenants/<id>`）：在列表字段基础上增加 `quota_overrides`、`terms_version`、`registered_ip`
+
 ---
 
 ## 3. 文档版本与变更记录
@@ -101,4 +143,5 @@
 | 版本    | 日期         | 变更说明                     |
 | ----- | ---------- | ------------------------ |
 | V_1.0 | 2026-10-17 | 从原 README 概览拆出独立子文档         |
+| V_1.2 | 2026-12-20 | 新增 §2.8 租户暂停/恢复接口（含会话撤销 `revoked_sessions`）；租户列表/详情新增 SaaS 扩展字段；`/platform-config` 新增「SaaS 开放注册」只读分组 |
 | V_1.1 | 2026-12-10 | 与实现对齐：认证改为超管 Token 的 `is_superadmin` 声明（环境变量凭据登录签发）；租户详情补 PUT/POST/DELETE；新增 §2.6 统计报表、§2.7 workdesktop-ai 版本管理 |

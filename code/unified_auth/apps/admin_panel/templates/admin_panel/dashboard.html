@@ -34,6 +34,30 @@
   .hello-strip .links { margin-left: auto; display: flex; gap: 18px; font-size: 12px; }
   .hello-strip .links a { color: var(--el-color-primary); text-decoration: none; }
 
+  /* ===== 新手引导 ===== */
+  .onboard-card { background: #fff; border: 1px solid var(--el-border-color-lighter); border-left: 3px solid var(--el-color-primary);
+    border-radius: 10px; padding: 14px 18px; margin-bottom: 12px; }
+  .onboard-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .onboard-head b { font-size: 14px; color: var(--el-text-color-primary); }
+  .onboard-sub { margin-left: 10px; font-size: 12px; color: var(--el-text-color-secondary); }
+  .onboard-close { font-size: 12px; color: var(--el-text-color-secondary); cursor: pointer; }
+  .onboard-close:hover { color: var(--el-color-primary); }
+  .onboard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .onboard-step { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border: 1px solid var(--el-border-color-lighter);
+    border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--el-text-color-regular); transition: border-color .2s; }
+  .onboard-step:hover { border-color: var(--el-color-primary-light-5); }
+  .onboard-step.done { background: #f0f9eb; border-color: #e1f3d8; color: #67c23a; }
+  .onboard-step-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .onboard-step-status { font-size: 12px; color: var(--el-text-color-secondary); flex: none; }
+  .onboard-step.done .onboard-step-status { color: #67c23a; }
+
+  /* ===== 配额概览 ===== */
+  .quota-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+  .quota-item .quota-label { display: flex; justify-content: space-between; font-size: 13px; color: var(--el-text-color-regular); margin-bottom: 8px; }
+  .quota-item .quota-label b { color: var(--el-text-color-primary); }
+  .quota-item .bar > i.full { background: var(--el-color-danger); }
+  .quota-hint { margin-top: 6px; font-size: 12px; color: var(--el-color-danger); }
+
   /* ===== 通用区块（wd-panel） ===== */
   div.wd-panel.dash-card { margin-bottom: 12px; }
   .dash-row { row-gap: 12px; }
@@ -94,6 +118,7 @@
 
   @media (max-width: 1200px) {
     .task-grid { grid-template-columns: 1fr; }
+    .onboard-steps { grid-template-columns: repeat(2, 1fr); }
     .kpi-grid { grid-template-columns: repeat(2, 1fr); }
     .kpi-item:nth-child(3n) { border-right: 1px solid var(--el-border-color-lighter); }
     .kpi-item:nth-child(2n) { border-right: none; }
@@ -142,6 +167,45 @@
       <a href="/admin-panel/audit/">审计日志</a>
     </div>
   </div>
+
+  <!-- 新手引导 -->
+  <div v-if="onboardingVisible" class="onboard-card">
+    <div class="onboard-head">
+      <div>
+        <b>快速上手</b>
+        <span class="onboard-sub">已完成 [[ onboarding.completed_count ]] / [[ onboarding.total ]] 项，完成基础配置即可开始接入账号服务</span>
+      </div>
+      <span class="onboard-close" @click="closeOnboarding">暂不显示</span>
+    </div>
+    <div class="onboard-steps">
+      <div v-for="step in onboarding.steps" :key="step.key" class="onboard-step" :class="{ done: step.completed }" @click="go(step.action_url)">
+        <el-icon><component :is="step.completed ? 'CircleCheck' : 'Clock'"></component></el-icon>
+        <span class="onboard-step-title">[[ step.title ]]</span>
+        <span class="onboard-step-status">[[ step.completed ? '已完成' : '去完成' ]]</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 免费版配额使用概览 -->
+  <wd-panel v-if="quota" shadow="never" class="dash-card" title="免费版配额使用概览" icon="Odometer">
+    <template #extra>
+      <span class="dash-link" style="color: var(--el-text-color-secondary)">
+        今日 API 调用 [[ quota.daily_api_calls.used ]]/[[ quota.daily_api_calls.limit ]] · 今日短信 [[ quota.daily_sms.used ]]/[[ quota.daily_sms.limit ]]
+      </span>
+    </template>
+    <div class="quota-grid">
+      <div class="quota-item">
+        <div class="quota-label"><span>应用数</span><b>[[ quota.apps.used ]] / [[ quota.apps.limit ]]</b></div>
+        <div class="bar"><i :style="{ width: quotaPercent(quota.apps.used, quota.apps.limit) + '%' }" :class="{ full: quota.apps.used >= quota.apps.limit }"></i></div>
+        <div v-if="quota.apps.used >= quota.apps.limit" class="quota-hint">已达免费版应用上限</div>
+      </div>
+      <div class="quota-item">
+        <div class="quota-label"><span>用户数</span><b>[[ quota.users.used ]] / [[ quota.users.limit ]]</b></div>
+        <div class="bar"><i :style="{ width: quotaPercent(quota.users.used, quota.users.limit) + '%' }" :class="{ full: quota.users.used >= quota.users.limit }"></i></div>
+        <div v-if="quota.users.used >= quota.users.limit" class="quota-hint">已达免费版用户上限</div>
+      </div>
+    </div>
+  </wd-panel>
 
   <!-- 今日核心工作 -->
   <wd-panel shadow="never" class="dash-card" title="今日核心工作"
@@ -295,6 +359,10 @@ AdminUI.start('/admin-panel/dashboard/', {
       userGrowth: [],
       activeUsers: {},
       activities: [],
+      onboarding: null,
+      onboardingClosed: false,
+      onboardingStorageKey: '',
+      quota: null,
       now: new Date()
     };
   },
@@ -305,6 +373,9 @@ AdminUI.start('/admin-panel/dashboard/', {
       if (u.tenant_name) return u.tenant_name;
       if (u.tenant_id) return '租户 #' + u.tenant_id;
       return '';
+    },
+    onboardingVisible: function () {
+      return !!(this.onboarding && !this.onboarding.all_completed && !this.onboardingClosed);
     },
     distList: function () {
       var items = this.loginDist || {};
@@ -468,6 +539,16 @@ AdminUI.start('/admin-panel/dashboard/', {
   methods: {
     fmtTime: AdminUI.fmtTime,
     go: function (path) { location.href = path; },
+    quotaPercent: function (used, limit) {
+      if (!limit) return 0;
+      return Math.min(Math.round((used || 0) / limit * 100), 100);
+    },
+    closeOnboarding: function () {
+      this.onboardingClosed = true;
+      try {
+        localStorage.setItem(this.onboardingStorageKey || 'uas_onboarding_closed', '1');
+      } catch (e) {}
+    },
     shortDate: function (d) { return d ? String(d).slice(5) : ''; },
     buildPoints: function () {
       var trend = this.loginTrend;
@@ -521,13 +602,20 @@ AdminUI.start('/admin-panel/dashboard/', {
   mounted: function () {
     var self = this;
     var get = WorkDesktop.request.get.bind(WorkDesktop.request);
+    var u = self.currentUser || {};
+    self.onboardingStorageKey = 'uas_onboarding_closed_' + (u.tenant_id || 'default');
+    try {
+      self.onboardingClosed = localStorage.getItem(self.onboardingStorageKey) === '1';
+    } catch (e) {}
     Promise.all([
       get('/api/v1/admin/stats'),
       get('/api/v1/admin/stats/login-trend', { days: 30 }),
       get('/api/v1/admin/stats/login-distribution'),
       get('/api/v1/admin/stats/user-growth', { days: 30 }),
       get('/api/v1/admin/stats/active-users'),
-      get('/api/v1/admin/recent-activities')
+      get('/api/v1/admin/recent-activities'),
+      get('/api/v1/admin/onboarding'),
+      get('/api/v1/admin/tenant-quota')
     ]).then(function (r) {
       if (r[0] && r[0].success) self.stats = r[0].data || {};
       if (r[1] && r[1].success) self.loginTrend = (r[1].data && r[1].data.trend) || [];
@@ -535,6 +623,8 @@ AdminUI.start('/admin-panel/dashboard/', {
       if (r[3] && r[3].success) self.userGrowth = (r[3].data && r[3].data.trend) || [];
       if (r[4] && r[4].success) self.activeUsers = r[4].data || {};
       if (r[5] && r[5].success) self.activities = (r[5].data && (r[5].data.list || r[5].data.activities)) || [];
+      if (r[6] && r[6].success) self.onboarding = r[6].data || null;
+      if (r[7] && r[7].success) self.quota = r[7].data || null;
     }).finally(function () {
       self.loading = false;
     });

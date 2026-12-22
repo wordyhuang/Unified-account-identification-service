@@ -41,8 +41,19 @@ class ErrorCode:
     WECHAT_NOT_CONFIGURED = -10801
     WECHAT_API_ERROR = -10802
     WECHAT_WORK_AUTH_EXPIRED = -10803
+    WECHAT_WORK_BINDING_REQUIRED = -10804
 
     INTERNAL_ERROR = -10901
+
+    SIGNUP_DISABLED = -11001
+    SIGNUP_CODE_INVALID = -11002
+    SIGNUP_CODE_EXPIRED = -11003
+    SIGNUP_SEND_FAILED = -11004
+    SIGNUP_SLUG_UNAVAILABLE = -11005
+    SIGNUP_TARGET_REGISTERED = -11006
+    SIGNUP_USERNAME_OCCUPIED = -11007
+
+    QUOTA_EXCEEDED = -11101
 
 
 ERROR_MESSAGES = {
@@ -78,5 +89,24 @@ ERROR_MESSAGES = {
     ErrorCode.WECHAT_NOT_CONFIGURED: "微信应用未配置，请联系管理员",
     ErrorCode.WECHAT_API_ERROR: "微信API调用失败",
     ErrorCode.WECHAT_WORK_AUTH_EXPIRED: "企业微信授权码无效或已过期",
+    ErrorCode.WECHAT_WORK_BINDING_REQUIRED: "该手机号已存在 UAIS 账号，请先登录原账号后再绑定企业微信",
     ErrorCode.INTERNAL_ERROR: "服务内部错误",
+    ErrorCode.SIGNUP_DISABLED: "平台开放注册未开启",
+    ErrorCode.SIGNUP_CODE_INVALID: "验证码错误",
+    ErrorCode.SIGNUP_CODE_EXPIRED: "验证码已过期，请重新获取",
+    ErrorCode.SIGNUP_SEND_FAILED: "验证码发送失败，请稍后重试",
+    ErrorCode.SIGNUP_SLUG_UNAVAILABLE: "租户标识不可用",
+    ErrorCode.SIGNUP_TARGET_REGISTERED: "该邮箱或手机号已注册过租户",
+    ErrorCode.SIGNUP_USERNAME_OCCUPIED: "管理员用户名已被占用",
+    ErrorCode.QUOTA_EXCEEDED: "已达免费版配额上限",
 }
+
+
+class BusinessError(Exception):
+    """业务异常：携带错误码、消息与附加数据，由视图或统一异常处理转换为响应"""
+
+    def __init__(self, code, message=None, data=None):
+        self.code = code
+        self.message = message or ERROR_MESSAGES.get(code, "请求失败")
+        self.data = data or {}
+        super().__init__(self.message)

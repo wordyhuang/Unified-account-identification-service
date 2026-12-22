@@ -1,8 +1,8 @@
 # Memory - 统一账号识别服务
 
 > 创建时间: 2026-09-22 17:30:00
-> 最后修改: 2026-12-19 00:14:01
-> 版本: V_1.35
+> 最后修改: 2026-12-20 01:50:00
+> 版本: V_1.41
 > 适用对象: 本项目所有智能体
 > 核心目标: 记录项目核心状态、踩坑经验、可复用流程与规则
 > 文档描述: 智能体常记忆，含 [vault] 项目状态 / [rule] 规则 / [skill] 流程 / [eval] 失败案例 / [hooks] 校验手段
@@ -19,6 +19,7 @@
 
 ## [vault] 项目当前状态
 
+- **开放注册免费 SaaS 化改造已完成（M1~M7，2026-12-20）**：方案 `document/开放注册免费SaaS化改造方案_v1.0.md`（V_2.0）、任务清单 `document/开放注册免费SaaS化改造-任务清单_v1.0.md`、流程图 `document/开放注册免费SaaS化改造-流程图_v1.0.html`。**最终决策**：邮箱确认恒必填；平台短信可用（`SMS_PROVIDER=aliyun` 且凭据齐全）时手机号确认必填并校验归属与唯一性，不可用时仍采集手机号（必填、仅 11 位大陆手机号格式校验、不校验归属与唯一性，写入 Tenant.contact_phone 与管理员 phone）；一期不启用图形验证码（`SAAS_SIGNUP_CAPTCHA_ENABLED=False`）；slug 用户可填（名称生成初值、实时 check-slug）；管理员用户名平台内唯一；每邮箱 1 个自助租户；注册成功自动登录进 `/admin-panel/dashboard/`；不自动建默认应用；免费配额全部 `.env` 可配：`SAAS_FREE_MAX_APPS=3`、`SAAS_FREE_MAX_USERS=100`、`SAAS_FREE_DAILY_API_CALLS=100000`、`SAAS_FREE_DAILY_SMS=20`，平台注册短信日总量 `SAAS_SIGNUP_DAILY_SMS_TOTAL=1000`，一期仅拦截应用数/用户数（超限 HTTP 403 `-11101`），日 API 调用量与日短信量仅统计展示；平台短信不兜底租户业务短信；`/signup` 与 `/invite/<code>` 独立并存；找回密码二期；协议占位模板 `PLATFORM_TERMS_VERSION=v1.0`；私有部署默认 `SAAS_SIGNUP_ENABLED=False`；超管暂停租户立即撤销活跃会话，租户停用全链路 403 `-10205`。M1 数据模型/配置、M2 公开注册接口、M3 租户停用全链路、M4 超管暂停/恢复、M5 配额拦截与管理端配额/新手引导 API、M6 管理端页面（工作台新手引导+配额卡、应用/用户空态与上限拦截、超管租户列表扩展/详情抽屉/暂停恢复、登录页注册入口）、M7 文档同步（API_03 V_1.11、API_04 V_1.2、API_05 V_1.3）。最新验证：全量 pytest **843 passed / 5 skipped**；`manage.py check` 仅既有 username 非唯一警告；`makemigrations --check` 无变更；Playwright 于临时 SQLite 库实测 `/signup` 降级态（无短信验证码输入、手机号仍采集）与双确认态（显示短信验证码）、登录页「免费注册」入口、工作台「快速上手/免费版配额使用概览」、应用空态、超管租户页扩展列与详情抽屉均正常、无 JS 异常。
 - **平台级认证与密钥安全公共改造已完成**（2026-12-19，按 `document/平台级认证与密钥安全改造方案_v1.0.md`）：Token 统一声明（`token_type`/`jti`/`sid`/`app_id`/`app_key`/`tenant_id`/`provider`/`login_mode`）并由各鉴权中间件校验类型、应用/租户绑定与撤销状态；refresh 一次性轮换 + 重用撤销整个 `sid`；logout 撤销当前会话；应用 Secret 通过 `EncryptedCharField`（AES-GCM，`enc:v1:` 前缀）透明加解密，历史明文兼容并新增 `manage.py encrypt_app_secrets` 幂等回填命令；缓存撤销状态 fail-closed（`ALLOW_LOCAL_SECURITY_CACHE=False` 时非共享缓存拒绝服务，异常返回 503）；Token/Secret 响应 `Cache-Control: no-store`；日志与 URL 脱敏；旧 Token 默认严格拒绝（`TOKEN_LEGACY_GRACE_SECONDS=0`）；迁移 `applications/0013`。验证：全量 `DB_ENGINE=sqlite python -m pytest tests -q` **612 passed / 5 skipped**，`makemigrations --check` 无变更，`manage.py check` 仅既有 username 非唯一警告。
 - **管理后台重构已完成**（2026-09-22）：由 Vue 单页应用改为基于 `workdesktop-ai@1.2.18`（UMD，`window.WorkDesktop`）+ Vue 3 + ElementPlus 的**多页架构**，16 个页面（登录 + 租户端 9 + 超管端 6）；皮肤为默认（fashion 已于 2026-11-25 移除）；全站组件尺寸 `small`（base.html 用 `el-config-provider size="small"` 包裹，本项目 vendored EP 无 mini 枚举）。
 - 页面路由由 [config/urls.py](file:///e:\framework\Unified account identification service\code\unified_auth\config\urls.py) 的 `ADMIN_PANEL_ROUTES` 统一注册，模板在 `apps/admin_panel/templates/admin_panel/`，公共层在 `apps/admin_panel/static/admin_panel/js/common.js`，第三方库全部本地化于 `static/admin_panel/vendor/`。
@@ -56,6 +57,8 @@
 - **部署一键安装脚本（2026-12-14）**：`code/unified_auth/install.sh` 取代旧 `linux_setup.sh`（`*.sh` 自动进 dist 包，改完必须重跑 `scripts/package.py`，dist 不手改）。一次执行完成：venv 创建/复用（优先 `APP_DIR/venv`，其次 `../venv` 宝塔站点级）→ pip 依赖（cryptography 编译失败自动单装 42.0.5 后重试）→ 生成 `.env`（随机 `DJANGO_SECRET_KEY`/`JWT_SECRET_KEY`/管理员密码；`set_env` 用 python 只替换 `^KEY=` 活动行、缺行追加，注释行不动）→ `migrate --noinput`（不再 makemigrations）→ `init_data` → `collectstatic` → logs/static/media 属主 www → 启动服务（探测 Supervisor 程序 `unified_auth` > root+systemd 写 unit > nohup 兜底），默认端口 8001。**权限坑**：`.env` chmod 600 后必须 chown 给运行用户，否则 www 读不到 DB 配置而静默回退默认值；SQLite 模式还要 chown `db.sqlite3`。参数：`--db-mysql/--db-sqlite/--db-name/--db-user/--db-password/--db-host/--db-port/--host/--port/--skip-deps/--no-service/--force-env`；MySQL 模式密码必填（否则 fail，不写坏 `.env`）。验证：Git Bash `bash -n` 语法通过 + `.env` 生成片段（特殊字符密码/JSON）单测通过；Linux 安装流程未实跑。
 - **安装脚本安全加固要点（2026-12-14）**：①安装日志 `logs/install_<时间戳>.log` 含本次生成的初始密码，结尾 `chmod 600` 并提示勿外传（`exec > >(tee -a ...)` 会同时落盘，别只改终端输出）；②nohup 兜底分支在 root 下必须 `su -s /bin/bash "$RUN_USER" -c "cd ${APP_DIR} && ..."` 降权，否则 Django 以 root 跑；③`--db-password` 明文进 `history`，只在 `DB_PASSWORD_FROM_ARG=1` 时提示 `history -c`；④`.gitignore` 需含 `logs/`、`*.pid`（`logs/gunicorn.pid` 无扩展名，只靠 `*.log` 挡不住）；⑤`ALLOWED_HOSTS` 默认 `*` 与 `SUPERADMIN_ACCOUNTS`/`ADMIN_INIT_PASSWORD` 同密码，属残留风险项，只能靠文档约束（`--host` 必传、首次登录改密）。
 
+- **开放注册 SaaS 实施要点（2026-12-20）**：①`GET /api/v1/superadmin/platform-config` 响应字段是 `data["configs"]`（不是 groups），且 `_safe_setting` 可能返回 bool/int，前端/测试要统一 `str()`；②`wd-data-grid` 空态用 `<template #empty>` 插槽（已在 vendor js 确认）；Playwright 验证用户页空态时注意创建的管理员本身占 1 行，不会渲染 #empty，应断言行内容而非空态；③`/api/v1/open/token/verify` 租户停用时仍返回 HTTP 200 且 `valid=false`（既有契约，app_auth 豁免）；④开放 API 建用户需 `app_with_all_perms` + `app_headers`，创建用户 payload 必带 `user_type`；CSV 导入接口 `POST /api/v1/admin/users/import` body `{"csv_content": "用户名,密码\n..."}`；⑤浏览器验证用临时 SQLite：`DB_ENGINE=sqlite DB_NAME=<绝对路径>` 先 `manage.py migrate`，创建租户管理员用 `User.objects.create_user(tenant, username, password, ...)` 后设 `is_staff=True`（注意用户模型在 `apps.accounts.models`），超管登录用 `SUPERADMIN_ACCOUNTS` 环境变量 JSON；验证完清理 temp。
+
 ## [eval] 失败案例与教训
 
 - **report/apps 按调用量排序 500**（2026-09 修复）：`call_count` 是内存聚合值而非模型字段，却被列入 ORM `order_by` 白名单导致 FieldError。修复：白名单收窄，内存排序分支兜底。教训：排序白名单只放真实模型字段。
@@ -85,6 +88,7 @@
 
 ## 版本变化
 
+- V_1.41（2026-12-20）：开放注册免费 SaaS 化改造 M1~M7 全部完成。记录最终决策（.env 配额默认值、`/signup` 与 `/invite/<code>` 并存、一期仅拦截应用/用户数）、测试 843 passed / 5 skipped、Playwright 实测结果与实施要点（platform-config 的 `data["configs"]`、`#empty` 插槽、verify 契约、临时 SQLite 浏览器验证流程）；同步更新方案/API 文档版本。
 - V_1.0（2026-09-22）：初版，记录管理后台 workdesktop-ai 多页重构的完整结论与经验。
 - V_1.1（2026-09-22）：新增 [eval] 两条——`options-props` 无效 prop 导致选项组件无声空白、WdDataGrid row-actions 无插槽的 el-button-group 改造方案。
 - V_1.2（2026-09-24）：新增 [skill] el-card → wd-panel 四类转换映射规则（简单容器/文本 header/复合 header/组件 header）及排除范围。

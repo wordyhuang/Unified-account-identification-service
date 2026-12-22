@@ -24,6 +24,8 @@
     .tenant-option.el-radio { width: 100%; height: 44px; margin: 0; }
     .tenant-option .el-radio__label { font-size: 14px; }
     .tenant-option.is-checked { background: var(--el-color-primary-light-9); }
+    .login-signup { text-align: center; margin-top: 4px; font-size: 13px; color: #909399; }
+    .login-signup a { color: #409eff; text-decoration: none; }
   </style>
 </head>
 <body>
@@ -43,6 +45,7 @@
           <el-button class="login-btn" type="primary" :loading="loading" @click="onSubmit">登 录</el-button>
         </el-form-item>
       </el-form>
+      <div v-if="signupEnabled" class="login-signup">还没有账号？<a href="/signup">免费注册</a></div>
     </el-card>
 
     <!-- 同名用户分属多个租户时，由用户选择要登录的租户 -->
@@ -80,6 +83,7 @@
         data: function () {
           return {
             loading: false,
+            signupEnabled: false,
             form: { username: '', password: '' },
             tenantVisible: false,
             tenantOptions: [],
@@ -89,6 +93,16 @@
               password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
             }
           };
+        },
+        mounted: function () {
+          var self = this;
+          // 平台开放注册开启时才展示注册入口
+          fetch('/api/v1/public/platform/signup-config', { headers: { 'Accept': 'application/json' } })
+            .then(function (resp) { return resp.json(); })
+            .then(function (res) {
+              self.signupEnabled = !!(res && res.code === 0 && res.data && res.data.enabled);
+            })
+            .catch(function () {});
         },
         methods: {
           onSubmit: function () {

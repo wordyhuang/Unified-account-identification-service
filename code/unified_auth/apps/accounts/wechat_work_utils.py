@@ -9,6 +9,7 @@ from django.http import HttpResponseRedirect
 from django.utils import timezone
 
 from common.errors import ErrorCode, ERROR_MESSAGES
+from common.redaction import redact_text
 from .models import WeChatWorkAuthState
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,8 @@ logger = logging.getLogger(__name__)
 WECHAT_API_BASE = "https://qyapi.weixin.qq.com"
 TOKEN_CACHE_TTL = 7000
 STATE_TTL_SECONDS = 600
+SELF_HOSTED_QR_MODE = "self_hosted_qr"
+HOSTED_MODES = ("oauth", "qr")
 
 
 class WeChatWorkAPIException(Exception):
@@ -63,8 +66,10 @@ def get_wechat_work_token(app_id, corpid, secret):
             {"corpid": corpid, "corpsecret": secret},
         )
     except Exception as exc:
-        from common.redaction import redact_text
-        logger.error("企业微信获取 access_token 调用失败: %s", redact_text(exc))
+        logger.error(
+            "企业微信获取 access_token 调用失败: exception=%s",
+            type(exc).__name__,
+        )
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502
         )
@@ -74,7 +79,7 @@ def get_wechat_work_token(app_id, corpid, secret):
     if errcode != 0 or not token:
         logger.error(
             "企业微信获取 access_token 失败: errcode=%s, errmsg=%s",
-            errcode, data.get("errmsg"),
+            errcode, redact_text(data.get("errmsg") or ""),
         )
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败",
@@ -93,8 +98,10 @@ def get_user_identity(access_token, code):
             {"access_token": access_token, "code": code},
         )
     except Exception as exc:
-        from common.redaction import redact_text
-        logger.error("企业微信获取用户身份调用失败: %s", redact_text(exc))
+        logger.error(
+            "企业微信获取用户身份调用失败: exception=%s",
+            type(exc).__name__,
+        )
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502
         )
@@ -107,7 +114,7 @@ def get_user_identity(access_token, code):
     if errcode != 0:
         logger.error(
             "企业微信获取用户身份失败: errcode=%s, errmsg=%s",
-            errcode, data.get("errmsg"),
+            errcode, redact_text(data.get("errmsg") or ""),
         )
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败",
@@ -136,15 +143,17 @@ def get_user_detail(access_token, userid, user_ticket=None):
                 {"access_token": access_token, "userid": userid},
             )
     except Exception as exc:
-        from common.redaction import redact_text
-        logger.warning("企业微信获取成员详情调用失败，降级为空详情: %s", redact_text(exc))
+        logger.warning(
+            "企业微信获取成员详情调用失败，降级为空详情: exception=%s",
+            type(exc).__name__,
+        )
         return {}
 
     errcode = data.get("errcode", 0)
     if errcode != 0:
         logger.warning(
             "企业微信获取成员详情失败，降级为空详情: errcode=%s, errmsg=%s",
-            errcode, data.get("errmsg"),
+            errcode, redact_text(data.get("errmsg") or ""),
         )
         return {}
 
@@ -201,15 +210,36 @@ def issue_state(app_key, redirect_uri, scope, mode, client_state=None):
 
 
 def consume_state(state):
+    """托管回调消费 state，仅接受 oauth/qr 模式"""
     if not state:
         return None
     now = timezone.now()
     updated = WeChatWorkAuthState.objects.filter(
-        state=state, used_at__isnull=True, expires_at__gt=now
+        state=state,
+        mode__in=HOSTED_MODES,
+        used_at__isnull=True,
+        expires_at__gt=now,
     ).update(used_at=now)
     if updated == 0:
         return None
     return WeChatWorkAuthState.objects.filter(state=state).first()
+
+
+def consume_state_bound(state, app_key, redirect_uri=None, mode=SELF_HOSTED_QR_MODE):
+    """自托管模式原子消费 state：单条 UPDATE 校验全部绑定条件"""
+    if not state or not app_key:
+        return False
+    now = timezone.now()
+    filters = {
+        "state": state,
+        "app_key": app_key,
+        "mode": mode,
+        "used_at__isnull": True,
+        "expires_at__gt": now,
+    }
+    if redirect_uri is not None:
+        filters["redirect_uri"] = redirect_uri
+    return WeChatWorkAuthState.objects.filter(**filters).update(used_at=now) == 1
 
 
 def _append_query(redirect_uri, params):

@@ -122,6 +122,45 @@ def consume_refresh_jti(jti, ttl=None):
     return bool(_cache_call(cache.add, used_refresh_key(jti), 1, timeout=timeout))
 
 
+def tenant_sessions_key(tenant_id):
+    return f"auth:tenant:sessions:{tenant_id}"
+
+
+def _tenant_session_ttl():
+    return max(3600, int(settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS) * 86400 + 3600)
+
+
+def register_tenant_session(tenant_id, sid, ttl=None):
+    """登记租户活跃会话 sid，租户停用时按 sid 统一撤销"""
+    if not tenant_id or not sid:
+        return
+    key = tenant_sessions_key(tenant_id)
+    timeout = max(1, int(ttl or _tenant_session_ttl()))
+    sessions = _cache_call(cache.get, key) or []
+    if not isinstance(sessions, list):
+        sessions = list(sessions)
+    sid_text = str(sid)
+    if sid_text not in sessions:
+        sessions.append(sid_text)
+    _cache_call(cache.set, key, sessions, timeout=timeout)
+
+
+def revoke_tenant_sessions(tenant_id, ttl=None):
+    """撤销租户全部活跃会话（按登记的 sid 逐个撤销），返回撤销数量"""
+    if not tenant_id:
+        return 0
+    key = tenant_sessions_key(tenant_id)
+    sessions = _cache_call(cache.get, key) or []
+    if not isinstance(sessions, list):
+        sessions = list(sessions)
+    timeout = max(1, int(ttl or _tenant_session_ttl()))
+    for sid in sessions:
+        _cache_call(cache.set, revoked_sid_key(sid), 1, timeout=timeout)
+    if sessions:
+        _cache_call(cache.delete, key)
+    return len(sessions)
+
+
 def cache_add_nonce(key, ttl):
     """原子占位（nonce/防重放），已存在返回 False"""
     return bool(_cache_call(cache.add, key, 1, timeout=max(1, int(ttl))))

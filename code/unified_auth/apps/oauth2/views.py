@@ -4,11 +4,12 @@ from django.urls import reverse
 from django.http import HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.contrib.auth import login as django_login
-from apps.accounts.models import User
+from apps.accounts.models import Tenant, User
 from apps.applications.models import Application
 from common.response import success, error, apply_no_store
 from common.errors import ErrorCode
 from common.utils import create_access_token, generate_refresh_token, new_session_id
+from common.token_security import register_tenant_session
 from .models import AuthCode
 from .utils import validate_redirect_uri, generate_auth_code, verify_app_secret
 
@@ -26,6 +27,8 @@ def authorize(request):
         app = Application.objects.get(id=app_id, status=True)
     except Application.DoesNotExist:
         return HttpResponseBadRequest("应用不存在或已禁用")
+    if not Tenant.objects.filter(id=app.tenant_id, status=True).exists():
+        return JsonResponse(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
 
     if not validate_redirect_uri(app, redirect_uri):
         return HttpResponseBadRequest("回调地址不在白名单中")
@@ -70,6 +73,8 @@ def authorize_confirm(request):
         app = Application.objects.get(id=app_id, status=True)
     except Application.DoesNotExist:
         return HttpResponseBadRequest("应用不存在或已禁用")
+    if not Tenant.objects.filter(id=app.tenant_id, status=True).exists():
+        return JsonResponse(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
 
     # 兜底：授权确认阶段再次校验账号与应用租户一致
     if request.user.tenant_id != app.tenant_id:
@@ -111,6 +116,11 @@ def oauth_login_page(request):
                     "error": "租户选择已失效，请重新输入用户名和密码",
                     "next": next_url,
                 })
+            if not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+                return render(request, "oauth2/login.html", {
+                    "error": "租户已停用，请联系管理员",
+                    "next": next_url,
+                }, status=403)
             django_login(request, user)
             return redirect(next_url)
 
@@ -124,10 +134,15 @@ def oauth_login_page(request):
 
         # OAuth2 登录始终绑定发起授权的应用所属租户，同名用户不再产生歧义
         app = Application.objects.filter(id=request.session.get("oauth_app_id"), status=True).first()
+        if app is not None and not Tenant.objects.filter(id=app.tenant_id, status=True).exists():
+            return render(request, "oauth2/login.html", {
+                "error": "租户已停用，请联系管理员",
+                "next": next_url,
+            }, status=403)
         users = User.objects.select_related("tenant").filter(username=username)
         if app is not None:
             users = users.filter(tenant_id=app.tenant_id)
-        matched = [u for u in users if u.status == 1 and u.check_password(password)]
+        matched = [u for u in users if u.status == 1 and u.tenant.status and u.check_password(password)]
         if len(matched) == 1:
             django_login(request, matched[0])
             return redirect(next_url)
@@ -170,6 +185,9 @@ def token_exchange(request):
     if not verify_app_secret(app, app_secret):
         return JsonResponse(error(ErrorCode.SIGNATURE_INVALID), status=401)
 
+    if not Tenant.objects.filter(id=app.tenant_id, status=True).exists():
+        return JsonResponse(error(ErrorCode.TENANT_DISABLED, message="租户已停用"), status=403)
+
     # 防御：授权码用户与应用必须同租户，杜绝跨租户换取 Token
     try:
         auth_code = AuthCode.objects.select_related("user").get(code=code, app=app)
@@ -203,6 +221,7 @@ def token_exchange(request):
     }
     access_token = create_access_token(claims)
     refresh_token = generate_refresh_token(claims)
+    register_tenant_session(user.tenant_id, claims["sid"])
 
     return apply_no_store(JsonResponse(success({
         "access_token": access_token,
