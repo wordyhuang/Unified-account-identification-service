@@ -183,6 +183,10 @@ class SocialAccount(models.Model):
         ("external", "企业外部联系人"),
     )
 
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="social_accounts",
+        verbose_name="所属租户",
+    )
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="social_accounts")
     provider = models.CharField(max_length=32, choices=PROVIDER_CHOICES)
     open_id = models.CharField(max_length=128)
@@ -196,8 +200,13 @@ class SocialAccount(models.Model):
 
     class Meta:
         db_table = "social_account"
-        unique_together = [("provider", "open_id")]
+        unique_together = [("tenant", "provider", "open_id")]
         verbose_name = "社交账号"
+
+    def save(self, *args, **kwargs):
+        if self.tenant_id is None and self.user_id:
+            self.tenant_id = self.user.tenant_id
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.get_provider_display()}:{self.open_id}"
@@ -268,6 +277,7 @@ class WeChatWorkAuthState(models.Model):
     scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
     mode = models.CharField(max_length=32, default="oauth", verbose_name="授权入口 oauth/qr")
     client_state = models.CharField(max_length=256, null=True, blank=True, verbose_name="应用自定义state")
+    bind_user_id = models.IntegerField(null=True, blank=True, verbose_name="绑定目标用户ID")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")
     used_at = models.DateTimeField(null=True, blank=True, verbose_name="消费时间")
@@ -275,3 +285,66 @@ class WeChatWorkAuthState(models.Model):
     class Meta:
         db_table = "accounts_wechat_work_auth_state"
         indexes = [models.Index(fields=["expires_at", "used_at"])]
+
+
+class WeChatWorkBindTicket(models.Model):
+    """UAIS 托管绑定通道票据/会话（一次性、带 TTL、强制二次验证）"""
+    VERIFICATION_CHOICES = (
+        ("", "未验证"),
+        ("password", "密码验证"),
+        ("sms", "短信验证"),
+        ("degraded", "降级免验证"),
+    )
+
+    ticket_hash = models.CharField(max_length=64, unique=True, verbose_name="票据哈希")
+    session_hash = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, verbose_name="绑定会话哈希"
+    )
+    app = models.ForeignKey(
+        "applications.Application",
+        on_delete=models.CASCADE,
+        related_name="wechat_work_bind_tickets",
+        verbose_name="应用",
+    )
+    tenant = models.ForeignKey(
+        Tenant,
+        on_delete=models.CASCADE,
+        related_name="wechat_work_bind_tickets",
+        verbose_name="租户",
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="wechat_work_bind_tickets",
+        verbose_name="用户",
+    )
+    redirect_uri = models.CharField(max_length=512, verbose_name="应用结果回跳地址")
+    scene = models.CharField(max_length=16, default="qr", verbose_name="绑定场景")
+    scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
+    client_state = models.CharField(
+        max_length=256, null=True, blank=True, verbose_name="应用自定义state"
+    )
+    verification_method = models.CharField(
+        max_length=16,
+        choices=VERIFICATION_CHOICES,
+        blank=True,
+        default="",
+        verbose_name="二次验证方式",
+    )
+    verification_attempts = models.IntegerField(default=0, verbose_name="验证失败次数")
+    verified_at = models.DateTimeField(null=True, blank=True, verbose_name="二次验证通过时间")
+    auth_state = models.CharField(
+        max_length=64, null=True, blank=True, db_index=True, verbose_name="企业微信授权state"
+    )
+    ticket_used_at = models.DateTimeField(null=True, blank=True, verbose_name="票据换取会话时间")
+    completed_at = models.DateTimeField(null=True, blank=True, verbose_name="完成时间")
+    result_status = models.CharField(
+        max_length=16, blank=True, default="", verbose_name="绑定结果"
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")
+
+    class Meta:
+        db_table = "accounts_wechat_work_bind_ticket"
+        indexes = [models.Index(fields=["expires_at", "completed_at"])]
+        verbose_name = "企业微信托管绑定票据"

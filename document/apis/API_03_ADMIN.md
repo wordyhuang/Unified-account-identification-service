@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-20 01:45:00
-> **当前版本**: V_1.11
+> **最后修改时间**: 2026-12-22 16:05:00
+> **当前版本**: V_1.15
 > **适用对象**: 对接本服务的 AI Agent、Web 管理后台前端开发者、企业管理员
 > **核心目标**: 提供 `/api/v1/admin/*` 全部企业管理后台接口的完整清单与认证要求
-> **文档简略描述**: V_1.11 新增 §2.13 免费版配额查询/新手引导接口与配额拦截规则（403 `-11101`），补充租户停用返回 `-10205` 说明
+> **文档简略描述**: V_1.15 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）及 §2.7 相关说明（`WeChatWorkBindCode` 无用户侧核销入口且无法脱离企业微信应用独立完成绑定）；V_1.14 微信 / 企业微信绑定码响应新增 `short_url`（绑定短链，供管理端生成绑定二维码）；V_1.13 新增企业微信绑定码管理接口（`/wechat-work-bind-codes`），同步补充微信绑定码管理接口说明
 
 ---
 
@@ -56,6 +56,9 @@
 | GET/PUT        | `/users/<id>/tags`            | 用户标签查看（GET）/ 全量替换（PUT） |
 | POST           | `/users/<id>/tags/bind`        | 追加绑定标签         |
 | DELETE         | `/users/<id>/tags/unbind`      | 解绑标签           |
+| GET            | `/users/<id>/social-accounts`  | 查看用户社交绑定（V_1.12） |
+| DELETE         | `/users/<id>/social-accounts/<social_id>` | 解绑用户社交绑定（V_1.12） |
+| POST           | `/users/<id>/merge`            | 合并来源用户社交绑定并禁用来源用户（V_1.12） |
 | POST           | `/users/batch-status`          | 批量启用 / 禁用       |
 | POST           | `/users/batch-user-type`       | 批量修改用户类型       |
 | POST           | `/users/batch-delete`          | 批量删除用户         |
@@ -149,9 +152,9 @@
 | GET  | `/audit-logs/export`   | 审计日志导出    |
 | GET  | `/permissions`        | 权限列表      |
 
-### 2.7 邀请码与资料补全码
+### 2.7 邀请码、资料补全码与绑定码
 
-邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API_05_PUBLIC。
+邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API_05_PUBLIC。微信绑定码用于将微信账号绑定到指定用户，首版仅提供管理端生成、启停与删除，用户侧核销接口后续接入。
 
 | 方法               | 路径                              | 功能                          |
 | ---------------- | ------------------------------- | --------------------------- |
@@ -160,6 +163,8 @@
 | GET/POST         | `/profile-completion-codes`     | 补全码列表 / 创建                  |
 | GET/PATCH/DELETE | `/profile-completion-codes/<id>` | 补全码详情 / 配置修改 / 删除 |
 | GET              | `/profile-completion-fields`    | 补全字段白名单（{name,label,type} 列表，供创建时勾选） |
+| GET/POST         | `/wechat-bind-codes`            | 微信绑定码列表 / 创建                  |
+| GET/PATCH/DELETE | `/wechat-bind-codes/<id>`       | 微信绑定码详情 / 配置修改 / 删除       |
 
 **创建/修改邀请码（✅ V_1.2 扩展）**：
 
@@ -201,6 +206,26 @@
 - `mode=shared`：不能绑定用户；用户先短信验证身份再补全（多人通用）。
 - `fields` 必须为 `/profile-completion-fields` 返回白名单的子集。
 - 响应含 `code`、`short_code`、`field_labels`、`page_url`、`short_url`。
+
+**绑定码创建/修改入参（微信）**：
+
+```json
+{
+  "mode": "single",
+  "user_id": 1,
+  "max_uses": 5,
+  "expires_at": "2027-12-31T23:59:59",
+  "remark": "研发团队"
+}
+```
+
+- `mode`：`single`（单人绑定，默认）或 `shared`（多人通用）；创建后不可修改。
+- `user_id`：`mode=single` 时必填且必须属于当前租户（不存在/跨租户返回 404 `-10101`）；`mode=shared` 时不允许传。
+- `max_uses`：使用次数上限，可选；传入时必须 ≥1；修改时不得低于 `used_count`。
+- `expires_at`：有效期至，可选，ISO 时间字符串；修改时传 `null` 表示清除有效期。
+- `remark`：备注，最长 255 字符。
+- 列表支持 `search`（短码 / 备注 / 用户名）、`status`（`0`/`1`）、`page` / `page_size`（1~100）；响应字段含 `id`、`code`、`short_code`、`short_url`（绑定短链 `/s/<short_code>`，管理端用于生成绑定二维码）、`mode`、`user_id`、`username`、`max_uses`、`used_count`、`expires_at`、`status`、`remark`、`created_by`、`created_at`。
+- 审计日志：`admin.wechat_bind_code.create/update/delete`，`resource_type` 为 `wechat_bind_code`。
 
 ### 2.8 邀请注册页配置（✅ V_1.2 新增）
 
@@ -416,6 +441,92 @@
 - 自动建号超限时阻止新建并返回 `-11101`，**已有用户登录不受影响**
 - 租户被超管暂停后，管理端登录、业务登录、存量 Token 访问及开放 API 统一返回 403 `-10205`（`/api/v1/open/token/verify` 仍返回 200 且 `valid=false`）
 
+### 2.14 用户社交绑定管理与合并（✅ V_1.12 新增）
+
+用于多企业微信应用 / 多企微号场景下，由管理员查看、解绑用户的社交绑定，或在确认归属后将来源用户的社交绑定合并到目标用户。仅可操作当前管理员所属租户内的用户与绑定；跨租户或不存在统一返回 404 `-10602`。
+
+| 方法 | 路径 | 功能 |
+| --- | --- | --- |
+| GET | `/users/<user_id>/social-accounts` | 查看指定用户的社交绑定列表 |
+| DELETE | `/users/<user_id>/social-accounts/<social_id>` | 解绑指定社交绑定 |
+| POST | `/users/<user_id>/merge` | 将来源用户社交绑定合并到目标用户并禁用来源用户 |
+
+**查看用户社交绑定** `GET /api/v1/admin/users/<user_id>/social-accounts`
+
+- 用户不存在或不属于当前租户返回 404 `-10602`
+- 响应头 `Cache-Control: no-store`
+- 出参 `data`：
+
+```json
+{
+  "user_id": 12,
+  "count": 1,
+  "social_accounts": [
+    {
+      "id": 7,
+      "provider": "wechat_work",
+      "provider_display": "企业微信",
+      "open_id": "wwxxxxxxxx:zhangsan",
+      "identity_type": "internal",
+      "corpid": "wwxxxxxxxx",
+      "userid": "zhangsan",
+      "openid": "",
+      "scope": "snsapi_base",
+      "created_at": "2026-12-22T10:00:00"
+    }
+  ]
+}
+```
+
+**解绑用户社交绑定** `DELETE /api/v1/admin/users/<user_id>/social-accounts/<social_id>`
+
+- 用户或绑定不存在 / 跨租户返回 404 `-10602`「绑定关系不存在」
+- 成功响应 `data`：
+
+```json
+{
+  "unbound": true,
+  "user_id": 12,
+  "social_account_id": 7
+}
+```
+
+- 写入审计：`action=admin.wechat_work.unbind`，`resource_type=social_account`，`resource_id=<social_id>`，详情含 `target_user_id`、`social_account_id`、`provider`、`open_id`、`identity_type`
+- 管理员解绑不受「最后登录方式」保护限制（用户自助解绑 `DELETE /api/v1/auth/me/social-accounts/<social_id>` 仍受限制）
+
+**合并用户社交绑定** `POST /api/v1/admin/users/<user_id>/merge`
+
+- 路径 `<user_id>` 为目标用户；请求体：
+
+```json
+{
+  "source_user_id": 15
+}
+```
+
+- 规则：
+  - `source_user_id` 必填且为正整数，缺失 / 非法返回 400 `-10602`
+  - 不能将用户合并到自身（`source_user_id == user_id`）→ 400 `-10602`「不能将用户合并到自身」
+  - 来源用户不存在或跨租户 → 404 `-10602`
+  - 事务内将来源用户的全部 `SocialAccount` 迁移到目标用户，并禁用来源用户（`status=0`）；不自动迁移密码及其他资料
+- 成功响应 `data`：
+
+```json
+{
+  "merged": true,
+  "target_user_id": 12,
+  "source_user_id": 15,
+  "moved_count": 1,
+  "moved_social_account_ids": [9],
+  "source_disabled": true,
+  "social_accounts": []
+}
+```
+
+- 写入审计：`action=admin.user.merge`，`resource_type=user`，`resource_id=<target_user_id>`，详情含 `target_user_id`、`source_user_id`、`moved_social_account_ids`、`moved_count`
+
+> 安全约束：合并必须由管理员显式调用，系统不会仅凭手机号自动合并 UAIS 账号；社交绑定唯一键为 `(tenant, provider, open_id)`，同一企微身份不可绑定同租户多个用户；迁移过程中若发生唯一约束冲突，事务整体回滚。
+
 ---
 
 ## 3. 文档版本与变更记录
@@ -434,3 +545,6 @@
 | V_1.9 | 2026-12-10 | 与实现对齐：补齐用户组管理（§2.10）、标签管理（§2.11）、租户短信配置（§2.12）；补用户批量操作、用户标签绑定、导入/导出实际方法；补应用准入组绑定与准入诊断、角色复制、登录测试；明确管理端统一走 `is_staff`/`is_superuser` 校验、不走开放 API 权限项体系 |
 | V_1.11 | 2026-12-20 | 新增 §2.13 免费版配额查询（`/tenant-quota`）、新手引导（`/onboarding`）接口与各建号入口的配额拦截规则（403 `-11101`）；补充租户停用统一返回 `-10205` 说明 |
 | V_1.10 | 2026-12-17 | 应用管理新增密码修改页配置字段 `password_change_mode` / `password_change_page_url`，补充校验规则与运行期回退说明 |
+| V_1.12 | 2026-12-22 | 新增 §2.14 用户社交绑定查看、解绑与合并接口（`/users/<id>/social-accounts`、`/users/<id>/social-accounts/<social_id>`、`/users/<id>/merge`）及审计说明；§2.2 用户管理表格补充对应条目 |
+| V_1.15 | 2026-12-22 | 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）、相关入参/审计说明与「企业微信绑定码」描述；§2.7 仅保留微信绑定码 |
+| V_1.13 | 2026-12-22 | §2.7 新增企业微信绑定码管理接口（`/wechat-work-bind-codes`）与微信绑定码管理接口说明，统一补充绑定码入参、校验、列表与审计日志规则 |

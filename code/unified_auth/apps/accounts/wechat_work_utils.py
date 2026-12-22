@@ -20,6 +20,9 @@ STATE_TTL_SECONDS = 600
 SELF_HOSTED_QR_MODE = "self_hosted_qr"
 SELF_HOSTED_OAUTH_MODE = "self_hosted_oauth"
 SELF_HOSTED_MODES = (SELF_HOSTED_QR_MODE, SELF_HOSTED_OAUTH_MODE)
+SELF_HOSTED_BIND_QR_MODE = "self_hosted_bind_qr"
+SELF_HOSTED_BIND_OAUTH_MODE = "self_hosted_bind_oauth"
+SELF_HOSTED_BIND_MODES = (SELF_HOSTED_BIND_QR_MODE, SELF_HOSTED_BIND_OAUTH_MODE)
 HOSTED_MODES = ("oauth", "qr")
 
 
@@ -197,7 +200,7 @@ def build_authorize_url(mode, corpid, agentid, callback_url, scope, state):
     return f"https://open.weixin.qq.com/connect/oauth2/authorize?{query}#wechat_redirect"
 
 
-def issue_state(app_key, redirect_uri, scope, mode, client_state=None):
+def issue_state(app_key, redirect_uri, scope, mode, client_state=None, bind_user_id=None):
     now = timezone.now()
     state = "ww_state_" + secrets.token_hex(16)
     return WeChatWorkAuthState.objects.create(
@@ -207,6 +210,7 @@ def issue_state(app_key, redirect_uri, scope, mode, client_state=None):
         scope=scope or "",
         mode=mode,
         client_state=client_state or None,
+        bind_user_id=bind_user_id,
         expires_at=now + timedelta(seconds=STATE_TTL_SECONDS),
     )
 
@@ -228,7 +232,8 @@ def consume_state(state):
 
 
 def consume_state_bound(
-    state, app_key, redirect_uri=None, mode=SELF_HOSTED_QR_MODE, modes=None
+    state, app_key, redirect_uri=None, mode=SELF_HOSTED_QR_MODE, modes=None,
+    bind_user_id=None,
 ):
     """自托管模式原子消费 state：成功返回 state 记录，失败返回 None"""
     if not state or not app_key:
@@ -246,6 +251,8 @@ def consume_state_bound(
         filters["mode"] = mode
     if redirect_uri is not None:
         filters["redirect_uri"] = redirect_uri
+    if bind_user_id is not None:
+        filters["bind_user_id"] = bind_user_id
     updated = WeChatWorkAuthState.objects.filter(**filters).update(used_at=now)
     if updated != 1:
         return None

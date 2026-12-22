@@ -759,7 +759,7 @@ class TestWechatWorkUserResolution:
         assert social.extra_data["identity_type"] == "external"
         assert social.extra_data["openid"] == "oEXT123"
 
-    def test_cross_tenant_social_account_not_matched(
+    def test_cross_tenant_social_account_isolated(
         self, api_client, ww_app, user_b, tenant_b, monkeypatch, tenant_default
     ):
         SocialAccount.objects.create(
@@ -769,11 +769,24 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         _, params = location_params(resp)
-        # open_id 全局唯一且归属其他租户，无法在本租户确认绑定，返回业务错误且不创建半绑定用户
-        assert params["error_code"] == ["-10804"]
-        assert "access_token" not in params
-        assert User.objects.filter(tenant_id=tenant_default.id).count() == 0
+        # 社交绑定按租户隔离：同 open_id 在其他租户已绑定不影响本租户登录
+        assert params["persisted"] == ["true"]
+        assert "access_token" in params
+        new_user = User.objects.get(
+            id=decode_access_token(params["access_token"][0])["user_id"]
+        )
+        assert new_user.tenant_id == tenant_default.id
+        assert new_user.id != user_b.id
+        assert User.objects.filter(tenant_id=tenant_default.id).count() == 1
         assert User.objects.filter(tenant_id=tenant_b.id).count() == 1
+        assert SocialAccount.objects.filter(
+            tenant_id=tenant_default.id, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", user_id=new_user.id,
+        ).exists()
+        assert SocialAccount.objects.filter(
+            tenant_id=tenant_b.id, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", user_id=user_b.id,
+        ).exists()
 
     def test_username_conflict_append_suffix(self, api_client, ww_app, monkeypatch, tenant_default):
         existing = User.objects.create_user(
@@ -1558,9 +1571,9 @@ class TestAdminWechatWorkConfig:
         })
         assert resp.status_code == 200
         ww_app.refresh_from_db()
-        # 空 CorpID 规范化为 NULL，配合普通唯一约束允许多个应用未配置
+        # 空 CorpID / AgentId 规范化为 NULL，配合普通唯一约束允许多个应用未配置
         assert ww_app.wechat_work_corpid is None
-        assert ww_app.wechat_work_agentid == ""
+        assert ww_app.wechat_work_agentid is None
 
     @pytest.mark.parametrize("value", ["invalid", None, ""])
     def test_update_invalid_policy(

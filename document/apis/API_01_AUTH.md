@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-19 10:00:00
-> **当前版本**: V\_1.4
+> **最后修改时间**: 2026-12-22 14:23:56
+> **当前版本**: V\_1.5
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.4 新增 §2.15 企业微信托管登录（authorize / callback），补充 -10803 / -10804 错误码说明；自托管二维码登录接口见 API\_06\_WEWORK.md
+> **文档简略描述**: V\_1.5 新增 §2.16 社交账号查看与自助解绑（支持多企业微信应用 / 多企微号管理）；V\_1.4 新增 §2.15 企业微信托管登录（authorize / callback），补充 -10803 / -10804 错误码说明；自托管登录与绑定接口见 API\_06\_WEWORK.md
 
 ***
 
@@ -352,6 +352,57 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 
 ***
 
+### 2.16 社交账号查看与解绑 `GET /api/v1/auth/me/social-accounts` / `DELETE /api/v1/auth/me/social-accounts/<social_id>`（✅ V\_1.5 新增）
+
+用于已登录用户查看并自助解绑绑定在当前 UAIS 账号下的社交账号（如企业微信）。仅操作当前用户在当前租户内的绑定，响应头包含 `Cache-Control: no-store`。
+
+**鉴权**：URL 参数 `?access_token=<应用级Token>` + Header `Authorization: Bearer <用户 access_token>`；未携带/用户 Token 无效返回 401 `-10002`。
+
+#### 查看我的社交绑定 `GET /api/v1/auth/me/social-accounts`
+
+**出参 `data`**：
+
+```json
+{
+  "count": 1,
+  "social_accounts": [
+    {
+      "id": 7,
+      "provider": "wechat_work",
+      "provider_display": "企业微信",
+      "open_id": "wwxxxxxxxx:zhangsan",
+      "identity_type": "internal",
+      "corpid": "wwxxxxxxxx",
+      "userid": "zhangsan",
+      "openid": "",
+      "scope": "snsapi_base",
+      "created_at": "2026-12-22T10:00:00"
+    }
+  ]
+}
+```
+
+- 仅返回当前用户、当前租户的 `SocialAccount` 记录；同一用户可绑定多个企业微信身份
+- `identity_type`：`internal`（企业成员 userid）/ `external`（外部联系人 openid）
+- `openid` 仅外部联系人身份存在，内部成员为空字符串
+
+#### 解绑社交账号 `DELETE /api/v1/auth/me/social-accounts/<social_id>`
+
+- 只能解绑属于当前用户且属于当前租户的绑定；不存在 / 非本人 / 跨租户统一返回 404 `-10602`「绑定关系不存在」
+- **最后登录方式保护**：若当前用户无可用密码，且该绑定是其唯一的第三方绑定，返回 400 `-10602`「至少保留一种登录方式，暂不能解绑最后一个第三方绑定」
+- 成功响应 `data`：
+
+```json
+{
+  "unbound": true,
+  "social_account_id": 7
+}
+```
+
+- 成功写入审计日志，`action=wechat_work.unbind`，`resource_type=social_account`，详情包含 `target_user_id`、`social_account_id`、`provider`、`open_id`、`identity_type`
+
+***
+
 ## 3. 通用错误码
 
 | code   | HTTP | 含义                           |
@@ -407,3 +458,4 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 | V\_1.2 | 2026-12-10 | 按真实实现重写：登录响应改为 `token` 结构且支持手机号登录；短信接口移除 `scene` 参数（verify 返回 `verified`）；社交/微信登录入参修正；登出说明改为无状态且无黑名单；`me` / `me/password` / `me/profile` 补齐字段；错误码表改为真实 `-10xxx` 编码 |
 | V\_1.3 | 2026-12-17 | 新增 §2.14 改密入口 `POST /api/v1/auth/me/password/entry`，按应用配置路由到平台自带或应用自定义密码修改页；新增错误码 `-10706`；强制改密白名单加入该入口                                                            |
 | V\_1.4 | 2026-12-19 | 新增 §2.15 企业微信托管登录（`authorize` / `callback`）说明；错误码表补充 `-10803`、`-10804` 并明确 `-10801`/`-10802` 覆盖企业微信；自托管二维码登录接口指向 `API_06_WEWORK.md`                                |
+| V\_1.5 | 2026-12-22 | 新增 §2.16 社交账号查看与自助解绑（`GET /api/v1/auth/me/social-accounts`、`DELETE /api/v1/auth/me/social-accounts/<social_id>`），支持多企业微信应用 / 多企微号场景下的用户自助管理；补充最后登录方式保护与 `wechat_work.unbind` 审计说明 |

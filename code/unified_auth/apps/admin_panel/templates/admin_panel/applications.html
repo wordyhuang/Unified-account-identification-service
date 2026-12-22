@@ -257,7 +257,7 @@
           <el-divider content-position="left">企业微信（选填）</el-divider>
           <el-form-item label="CorpID" prop="wechat_work_corpid">
             <el-input v-model="model.wechat_work_corpid" placeholder="企业微信「我的企业 → 企业信息」中的企业 ID" clearable ></el-input>
-            <div class="form-hint">企业微信管理后台「我的企业 → 企业信息」中的企业 ID。同一 CorpID 全局只能配置在一个应用下，重复配置将保存失败并提示「该企业微信 CorpID 已被其他应用配置」。</div>
+            <div class="form-hint">企业微信管理后台「我的企业 → 企业信息」中的企业 ID。同一租户内按「CorpID + AgentId」唯一，允许同租户多个自建应用复用同一 CorpID（AgentId 不同）；重复配置将保存失败并提示「该企业微信 CorpID 与 AgentId 组合已被当前租户的其他应用配置」。</div>
           </el-form-item>
           <el-form-item label="AgentId" prop="wechat_work_agentid">
             <el-input v-model="model.wechat_work_agentid" placeholder="自建应用的 AgentId" clearable ></el-input>
@@ -444,7 +444,7 @@
         <p class="guide-title">6. 安全语义（托管模式同样适用）</p>
         <p class="guide-text">
           手机号命中同租户已有账号时不再自动合并，返回 -10804「该手机号已存在 UAIS 账号，请先登录原账号后再绑定企业微信」；
-          Token 响应使用 <code>Cache-Control: no-store</code>，refresh token 单次轮换，重复使用会撤销整个会话；同一 CorpID 全局只能配置在一个应用下，
+          Token 响应使用 <code>Cache-Control: no-store</code>，refresh token 单次轮换，重复使用会撤销整个会话；同一租户内按「CorpID + AgentId」唯一，允许同租户多个应用复用同一 CorpID，
           且仅接受托管模式签发的 <code>state</code>（<code>oauth</code>/<code>qr</code>），不接受自托管模式的 <code>state</code>。
         </p>
 

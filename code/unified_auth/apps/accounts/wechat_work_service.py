@@ -212,6 +212,7 @@ def _create_user_and_social(
                 user_type="internal" if identity_type == "internal" else "external",
             )
             SocialAccount.objects.create(
+                tenant_id=tenant.id,
                 user=user,
                 provider="wechat_work",
                 open_id=social_open_id,
@@ -222,9 +223,9 @@ def _create_user_and_social(
     except IntegrityError:
         # 并发创建或唯一键冲突：回查已创建的社交账号绑定，否则按绑定冲突处理
         social = SocialAccount.objects.filter(
+            tenant_id=tenant.id,
             provider="wechat_work",
             open_id=social_open_id,
-            user__tenant_id=tenant.id,
         ).select_related("user").first()
         if social is None:
             raise WeChatWorkLoginError(
@@ -290,9 +291,9 @@ def complete_wechat_work_login(
 
     social_open_id = f"{corpid}:{identity_value}"
     social = SocialAccount.objects.filter(
+        tenant_id=tenant.id,
         provider="wechat_work",
         open_id=social_open_id,
-        user__tenant_id=tenant.id,
     ).select_related("user").first()
 
     if social:
@@ -348,6 +349,123 @@ def complete_wechat_work_login(
         "token_type": "Bearer",
         "expires_in": int(settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60),
         "persisted": True,
+        "user": {
+            "id": user.id,
+            "tenant_id": user.tenant_id,
+            "username": user.username,
+            "nickname": user.nickname,
+            "user_type": user.user_type,
+        },
+    }
+
+
+def serialize_social_account(social):
+    extra = social.extra_data or {}
+    return {
+        "id": social.id,
+        "provider": social.provider,
+        "provider_display": social.get_provider_display(),
+        "open_id": social.open_id,
+        "identity_type": social.identity_type or "",
+        "corpid": extra.get("corpid") or "",
+        "userid": extra.get("userid") or "",
+        "openid": extra.get("openid") or "",
+        "scope": extra.get("scope") or "",
+        "created_at": social.created_at.isoformat() if social.created_at else None,
+    }
+
+
+def write_social_binding_audit(
+    tenant_id, actor_id, actor_name, action, social=None, detail=None,
+):
+    try:
+        from apps.audit.models import AuditLog
+        payload = dict(detail or {})
+        if social is not None:
+            payload.setdefault("provider", social.provider)
+            payload.setdefault("open_id", social.open_id)
+            payload.setdefault("identity_type", social.identity_type or "")
+            payload.setdefault("social_account_id", social.id)
+        AuditLog.objects.create(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            actor_name=actor_name or "",
+            action=action,
+            resource_type="social_account",
+            resource_id=social.id if social is not None else None,
+            detail=payload,
+        )
+    except Exception as exc:
+        logger.warning("写入社交绑定审计日志失败: %s", type(exc).__name__)
+
+
+def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
+    """将企业微信身份显式绑定到当前已登录用户，不创建用户、不签发 Token"""
+    corpid = (app.wechat_work_corpid or "").strip()
+    identity_type, identity_value = resolve_identity(identity)
+    social_open_id = f"{corpid}:{identity_value}"
+    existing = SocialAccount.objects.filter(
+        tenant_id=tenant.id, provider="wechat_work", open_id=social_open_id
+    ).first()
+    if existing is not None:
+        if existing.user_id != user.id:
+            raise WeChatWorkLoginError(
+                ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+                "该企业微信身份已绑定其他账号，请联系管理员处理",
+                http_status=409,
+            )
+        _save_social_identity_type(existing, identity_type)
+        social = existing
+        already_bound = True
+    else:
+        try:
+            with transaction.atomic():
+                social = SocialAccount.objects.create(
+                    tenant_id=tenant.id,
+                    user=user,
+                    provider="wechat_work",
+                    open_id=social_open_id,
+                    identity_type=identity_type,
+                    extra_data=_build_social_extra(
+                        corpid, identity, identity_type, scope
+                    ),
+                )
+        except IntegrityError:
+            social = SocialAccount.objects.filter(
+                tenant_id=tenant.id,
+                provider="wechat_work",
+                open_id=social_open_id,
+            ).first()
+            if social is None:
+                raise WeChatWorkLoginError(
+                    ErrorCode.WECHAT_WORK_BINDING_REQUIRED, http_status=409
+                )
+            if social.user_id != user.id:
+                raise WeChatWorkLoginError(
+                    ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+                    "该企业微信身份已绑定其他账号，请联系管理员处理",
+                    http_status=409,
+                )
+            _save_social_identity_type(social, identity_type)
+            already_bound = True
+        else:
+            already_bound = False
+
+    write_social_binding_audit(
+        tenant.id, user.id, user.nickname or user.username,
+        "wechat_work.bind", social=social,
+        detail={
+            "result": "success",
+            "already_bound": already_bound,
+            "login_mode": login_mode,
+            "app_id": app.id,
+            "app_key": app.app_key,
+        },
+    )
+    return {
+        "bound": True,
+        "already_bound": already_bound,
+        "social_account": serialize_social_account(social),
         "user": {
             "id": user.id,
             "tenant_id": user.tenant_id,

@@ -8,7 +8,7 @@ import secrets
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from django.conf import settings
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.http import HttpResponse
 from django.utils import timezone as tz
@@ -29,7 +29,11 @@ from common.token_security import (
     register_tenant_session,
     revoke_tenant_sessions,
 )
-from apps.accounts.models import Tenant, User, Department, UserProfile
+from apps.accounts.models import Tenant, User, Department, UserProfile, SocialAccount
+from apps.accounts.wechat_work_service import (
+    serialize_social_account,
+    write_social_binding_audit,
+)
 from apps.applications.models import Application
 from apps.rbac.models import Role, ApiPermission, RolePermission, AppRoleBinding
 from apps.audit.models import AuditLog
@@ -789,14 +793,21 @@ def app_detail_view(request, app_id):
             status=400,
         )
 
-    # 同一企业微信 CorpID 全局只能配置在一个应用下
+    # 同一租户内同一企业微信 (CorpID, AgentId) 组合只能配置在一个应用下
     merged_corpid = data["wechat_work_corpid"] if "wechat_work_corpid" in data else app.wechat_work_corpid
     merged_corpid = (merged_corpid or "").strip() or None
+    merged_agentid = data["wechat_work_agentid"] if "wechat_work_agentid" in data else app.wechat_work_agentid
+    merged_agentid = (merged_agentid or "").strip() or None
     if merged_corpid and Application.objects.filter(
-        wechat_work_corpid=merged_corpid
+        tenant_id=request.tenant_id,
+        wechat_work_corpid=merged_corpid,
+        wechat_work_agentid=merged_agentid,
     ).exclude(id=app.id).exists():
         return Response(
-            error(ErrorCode.PARAM_INVALID, message="该企业微信 CorpID 已被其他应用配置"),
+            error(
+                ErrorCode.PARAM_INVALID,
+                message="该企业微信 CorpID 与 AgentId 组合已被当前租户的其他应用配置",
+            ),
             status=400,
         )
 
@@ -814,7 +825,10 @@ def app_detail_view(request, app_id):
             app.save(update_fields=update_fields)
         except IntegrityError:
             return Response(
-                error(ErrorCode.PARAM_INVALID, message="该企业微信 CorpID 已被其他应用配置"),
+                error(
+                    ErrorCode.PARAM_INVALID,
+                    message="该企业微信 CorpID 与 AgentId 组合已被当前租户的其他应用配置",
+                ),
                 status=400,
             )
 
@@ -3331,3 +3345,122 @@ def onboarding_view(request):
         "total": len(steps),
         "all_completed": completed_count == len(steps),
     }))
+
+
+# ======================== 用户社交绑定管理 ========================
+
+
+def _get_tenant_user(user_id, tenant_id):
+    return User.objects.filter(id=user_id, tenant_id=tenant_id).first()
+
+
+@api_view(["GET"])
+def user_social_accounts_view(request, user_id):
+    user = _get_tenant_user(user_id, request.tenant_id)
+    if user is None:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="用户不存在"), status=404)
+    socials = SocialAccount.objects.filter(
+        user_id=user.id, tenant_id=request.tenant_id
+    ).order_by("id")
+    data = [serialize_social_account(s) for s in socials]
+    return apply_no_store(Response(success({
+        "user_id": user.id,
+        "count": len(data),
+        "social_accounts": data,
+    })))
+
+
+@api_view(["DELETE"])
+def user_social_account_detail_view(request, user_id, social_id):
+    user = _get_tenant_user(user_id, request.tenant_id)
+    if user is None:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="用户不存在"), status=404)
+    social = SocialAccount.objects.filter(
+        id=social_id, user_id=user.id, tenant_id=request.tenant_id
+    ).first()
+    if social is None:
+        return Response(error(ErrorCode.PARAM_INVALID, message="绑定关系不存在"), status=404)
+    snapshot = serialize_social_account(social)
+    with transaction.atomic():
+        social.delete()
+        AuditLog.objects.create(
+            tenant_id=request.tenant_id,
+            actor_id=request.user_id,
+            actor_name=request.user.username,
+            action="admin.wechat_work.unbind",
+            resource_type="social_account",
+            resource_id=snapshot["id"],
+            detail={
+                "result": "success",
+                "target_user_id": user.id,
+                "social_account_id": snapshot["id"],
+                "provider": snapshot["provider"],
+                "open_id": snapshot["open_id"],
+                "identity_type": snapshot["identity_type"],
+            },
+        )
+    return apply_no_store(Response(success({
+        "unbound": True,
+        "user_id": user.id,
+        "social_account_id": snapshot["id"],
+    })))
+
+
+@api_view(["POST"])
+def user_merge_social_accounts_view(request, user_id):
+    target = _get_tenant_user(user_id, request.tenant_id)
+    if target is None:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="目标用户不存在"), status=404)
+    raw_source = request.data.get("source_user_id") if isinstance(request.data, dict) else None
+    try:
+        source_user_id = int(raw_source)
+    except (TypeError, ValueError):
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="参数格式错误: source_user_id"), status=400
+        )
+    if source_user_id == target.id:
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="不能将用户合并到自身"), status=400
+        )
+    source = _get_tenant_user(source_user_id, request.tenant_id)
+    if source is None:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="来源用户不存在"), status=404)
+    moved_ids = list(
+        SocialAccount.objects.filter(
+            user_id=source.id, tenant_id=request.tenant_id
+        ).order_by("id").values_list("id", flat=True)
+    )
+    with transaction.atomic():
+        if moved_ids:
+            SocialAccount.objects.filter(id__in=moved_ids).update(user_id=target.id)
+        source.status = 0
+        source.save(update_fields=["status"])
+        AuditLog.objects.create(
+            tenant_id=request.tenant_id,
+            actor_id=request.user_id,
+            actor_name=request.user.username,
+            action="admin.user.merge",
+            resource_type="user",
+            resource_id=target.id,
+            detail={
+                "result": "success",
+                "target_user_id": target.id,
+                "source_user_id": source.id,
+                "moved_social_account_ids": moved_ids,
+                "moved_count": len(moved_ids),
+            },
+        )
+    return apply_no_store(Response(success({
+        "merged": True,
+        "target_user_id": target.id,
+        "source_user_id": source.id,
+        "moved_count": len(moved_ids),
+        "moved_social_account_ids": moved_ids,
+        "source_disabled": True,
+        "social_accounts": [
+            serialize_social_account(s)
+            for s in SocialAccount.objects.filter(
+                user_id=target.id, tenant_id=request.tenant_id
+            ).order_by("id")
+        ],
+    })))

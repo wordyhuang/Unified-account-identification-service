@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>绑定企业微信 - 统一账号认证平台</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+    background: linear-gradient(160deg, #eef3fb 0%, #f7f9fc 55%, #eef6f4 100%);
+    color: #1f2937;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .page { width: 100%; max-width: 460px; }
+  .card {
+    background: #ffffff;
+    border-radius: 16px;
+    box-shadow: 0 18px 48px rgba(31, 41, 55, 0.12);
+    padding: 32px 28px;
+  }
+  .brand {
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    color: #2563eb;
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  h1 { font-size: 22px; margin: 0 0 10px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .subtitle { margin: 0 0 20px; color: #6b7280; font-size: 14px; line-height: 1.6; }
+  .info {
+    background: #f8fafc;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 18px;
+  }
+  .row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 0;
+    font-size: 14px;
+  }
+  .row span { color: #6b7280; }
+  .row strong { font-weight: 600; text-align: right; word-break: break-all; }
+  .alert {
+    border-radius: 10px;
+    padding: 11px 14px;
+    font-size: 14px;
+    line-height: 1.5;
+    margin-bottom: 16px;
+  }
+  .alert-error { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
+  .alert-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; }
+  .form-block { margin-bottom: 18px; }
+  label { display: block; font-size: 13px; color: #4b5563; margin-bottom: 8px; }
+  input[type="password"], input[type="text"] {
+    width: 100%;
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid #d1d5db;
+    border-radius: 10px;
+    font-size: 15px;
+    outline: none;
+    margin-bottom: 12px;
+  }
+  input[type="password"]:focus, input[type="text"]:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  }
+  .sms-row { display: flex; gap: 10px; }
+  .sms-row input { flex: 1; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 44px;
+    border-radius: 10px;
+    border: none;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-primary { background: #2563eb; color: #ffffff; }
+  .btn-secondary {
+    width: auto;
+    flex-shrink: 0;
+    padding: 0 14px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    margin-bottom: 12px;
+  }
+  .divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: #9ca3af;
+    font-size: 13px;
+    margin: 6px 0 18px;
+  }
+  .divider::before, .divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: #e5e7eb;
+  }
+  .hint, .expire { font-size: 13px; color: #6b7280; line-height: 1.6; margin: 14px 0 0; }
+  .form-hint { font-size: 13px; min-height: 18px; margin: 8px 0 0; color: #4b5563; }
+  .hint-error { color: #b91c1c; }
+  .expire { margin-top: 22px; padding-top: 14px; border-top: 1px solid #f1f5f9; }
+</style>
+</head>
+<body>
+<main class="page">
+  <section class="card">
+    <div class="brand">统一账号认证平台</div>
+    {% if page_state == "error" %}
+      <h1>无法继续绑定</h1>
+      <div class="alert alert-error">{{ error_message }}</div>
+      <p class="hint">请返回发起绑定的应用，重新发起绑定流程。</p>
+    {% else %}
+      <h1>绑定企业微信</h1>
+      <p class="subtitle">请确认以下信息，完成二次验证后前往企业微信完成身份绑定。</p>
+      <div class="info">
+        <div class="row"><span>应用</span><strong>{{ app_name }}</strong></div>
+        <div class="row"><span>企业</span><strong>{{ tenant_name }}</strong></div>
+        <div class="row"><span>当前账号</span><strong>{{ username }}{% if nickname %}（{{ nickname }}）{% endif %}</strong></div>
+        {% if phone_masked %}
+        <div class="row"><span>手机号</span><strong>{{ phone_masked }}</strong></div>
+        {% endif %}
+        <div class="row"><span>授权方式</span><strong>{{ scene_label }}</strong></div>
+      </div>
+      {% if error_message %}
+      <div class="alert alert-error">{{ error_message }}</div>
+      {% endif %}
+      {% if page_state == "verify" %}
+        {% if password_available %}
+        <form method="post" action="/wework/bind/verify/password" class="form-block">
+          {% csrf_token %}
+          <h2>密码验证</h2>
+          <label for="password">请输入当前账号登录密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button type="submit" class="btn btn-primary">验证密码</button>
+        </form>
+        {% endif %}
+        {% if password_available and sms_available %}
+        <div class="divider"><span>或</span></div>
+        {% endif %}
+        {% if sms_available %}
+        <form method="post" action="/wework/bind/verify/sms" class="form-block" id="sms-form">
+          {% csrf_token %}
+          <h2>短信验证</h2>
+          <label for="code">短信验证码将发送至 {{ phone_masked }}</label>
+          <div class="sms-row">
+            <input id="code" name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required>
+            <button type="button" class="btn btn-secondary" id="send-sms-btn">发送验证码</button>
+          </div>
+          <button type="submit" class="btn btn-primary">验证并继续</button>
+          <p class="form-hint" id="sms-hint" role="status"></p>
+        </form>
+        {% endif %}
+        <p class="hint">为保障账号安全，绑定企业微信前必须验证身份。</p>
+      {% elif page_state == "confirm" %}
+        {% if notice_message %}
+        <div class="alert alert-info">{{ notice_message }}</div>
+        {% endif %}
+        <form method="post" action="/wework/bind/start">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-primary">前往企业微信授权绑定</button>
+        </form>
+        <p class="hint">点击后将整页跳转到企业微信完成身份确认，授权后自动返回应用。若该企业微信身份已绑定其他 UAIS 账号，将无法绑定。</p>
+      {% endif %}
+      <p class="expire">本次绑定请求将在约 {{ remaining_seconds }} 秒后过期。</p>
+    {% endif %}
+  </section>
+</main>
+{% if page_state == "verify" and sms_available %}
+<script>
+(function () {
+  var btn = document.getElementById("send-sms-btn");
+  var hint = document.getElementById("sms-hint");
+  if (!btn) { return; }
+  var timer = null;
+  function setHint(text, isError) {
+    if (!hint) { return; }
+    hint.textContent = text;
+    hint.className = "form-hint" + (isError ? " hint-error" : "");
+  }
+  function startCooldown(seconds) {
+    var countdown = seconds;
+    btn.disabled = true;
+    btn.textContent = countdown + " 秒后重发";
+    timer = setInterval(function () {
+      countdown -= 1;
+      if (countdown <= 0) {
+        clearInterval(timer);
+        btn.disabled = false;
+        btn.textContent = "重新发送";
+      } else {
+        btn.textContent = countdown + " 秒后重发";
+      }
+    }, 1000);
+  }
+  btn.addEventListener("click", function () {
+    var tokenInput = document.querySelector("input[name=csrfmiddlewaretoken]");
+    var csrfToken = tokenInput ? tokenInput.value : "";
+    btn.disabled = true;
+    setHint("正在发送验证码…", false);
+    fetch("/wework/bind/sms/send", {
+      method: "POST",
+      headers: { "X-CSRFToken": csrfToken, "X-Requested-With": "XMLHttpRequest" },
+      credentials: "same-origin"
+    }).then(function (resp) {
+      return resp.json().then(function (data) {
+        return { status: resp.status, data: data };
+      });
+    }).then(function (result) {
+      if (result.status === 200 && result.data && result.data.code === 0) {
+        setHint("验证码已发送，请注意查收。", false);
+        startCooldown(60);
+      } else {
+        var message = (result.data && result.data.message) || "验证码发送失败，请稍后重试";
+        setHint(message, true);
+        btn.disabled = false;
+      }
+    }).catch(function () {
+      setHint("网络异常，请稍后重试", true);
+      btn.disabled = false;
+    });
+  });
+})();
+</script>
+{% endif %}
+</body>
+</html>

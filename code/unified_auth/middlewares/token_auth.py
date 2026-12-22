@@ -76,6 +76,9 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
                 return None
         if request.path.startswith("/api/v1/open/"):
             return None
+        # UAIS 托管绑定页：票据 + 绑定会话 Cookie 鉴权，不依赖用户 Token
+        if request.path == "/wework/bind" or request.path.startswith("/wework/bind/"):
+            return None
         # 自托管企业微信接口使用应用服务端签名鉴权，不依赖用户 Token，也不加入 PUBLIC_PATHS
         if request.path.startswith("/api/v1/wework/"):
             return None

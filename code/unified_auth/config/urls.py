@@ -6,6 +6,7 @@ from apps.admin_panel import views as admin_views
 from apps.invites import views as invites_views
 from apps.accounts import views as accounts_views
 from apps.saas import views as saas_views
+from apps.wework import bind_views as wework_bind_views
 
 
 def admin_panel_index(request):
@@ -57,6 +58,12 @@ urlpatterns = [
     path('s/<str:short_code>', invites_views.short_link, name="invite-short-link"),
     path('appearance-preview/<str:token>', invites_views.appearance_preview_page, name="appearance-preview"),
     path('password-change', accounts_views.password_change_page, name="password-change-page"),
+    path('wework/bind', wework_bind_views.bind_page, name="wework-bind-page"),
+    path('wework/bind/verify/password', wework_bind_views.bind_verify_password, name="wework-bind-verify-password"),
+    path('wework/bind/sms/send', wework_bind_views.bind_sms_send, name="wework-bind-sms-send"),
+    path('wework/bind/verify/sms', wework_bind_views.bind_verify_sms, name="wework-bind-verify-sms"),
+    path('wework/bind/start', wework_bind_views.bind_start, name="wework-bind-start"),
+    path('wework/bind/callback', wework_bind_views.bind_callback, name="wework-bind-callback"),
     path('signup', saas_views.signup_page, name="platform-signup-page"),
     path('terms', saas_views.terms_page, name="platform-terms-page"),
     path('privacy', saas_views.privacy_page, name="platform-privacy-page"),

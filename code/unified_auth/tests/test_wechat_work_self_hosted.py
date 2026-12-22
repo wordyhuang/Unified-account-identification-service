@@ -1034,14 +1034,20 @@ class TestIdentityTypeMigrationBackfill:
 
 
 class TestAdminCorpIdUnique:
-    def test_duplicate_corpid_rejected(self, api_client, staff_auth_headers, ww_app):
+    def test_duplicate_corpid_and_agentid_rejected(
+        self, api_client, staff_auth_headers, ww_app
+    ):
         other = Application.objects.create(
             tenant=ww_app.tenant, name="另一个应用",
             app_key="anotherkey001", app_secret="another_secret",
         )
         resp = api_client.put(
             f"/api/v1/admin/applications/{other.id}",
-            json.dumps({"name": other.name, "wechat_work_corpid": CORPID}),
+            json.dumps({
+                "name": other.name,
+                "wechat_work_corpid": CORPID,
+                "wechat_work_agentid": AGENTID,
+            }),
             content_type="application/json",
             **staff_auth_headers,
         )
@@ -1049,8 +1055,77 @@ class TestAdminCorpIdUnique:
         body = _json(resp)
         assert body["code"] == -10602
         assert "CorpID" in body["message"]
+        assert "AgentId" in body["message"]
         other.refresh_from_db()
         assert other.wechat_work_corpid is None
+        assert other.wechat_work_agentid is None
+
+    def test_same_corpid_different_agentid_allowed(
+        self, api_client, staff_auth_headers, ww_app
+    ):
+        other = Application.objects.create(
+            tenant=ww_app.tenant, name="另一个应用",
+            app_key="anotherkey001", app_secret="another_secret",
+        )
+        resp = api_client.put(
+            f"/api/v1/admin/applications/{other.id}",
+            json.dumps({
+                "name": other.name,
+                "wechat_work_corpid": CORPID,
+                "wechat_work_agentid": "2000003",
+            }),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 200
+        other.refresh_from_db()
+        assert other.wechat_work_corpid == CORPID
+        assert other.wechat_work_agentid == "2000003"
+
+    def test_partial_update_keeps_merged_agentid_unique(
+        self, api_client, staff_auth_headers, ww_app
+    ):
+        other = Application.objects.create(
+            tenant=ww_app.tenant, name="另一个应用",
+            app_key="anotherkey001", app_secret="another_secret",
+            wechat_work_corpid=CORPID, wechat_work_agentid="2000003",
+        )
+        # 仅修改名称：合并后 (CORPID, 2000003) 仍不与 ww_app 冲突
+        resp = api_client.put(
+            f"/api/v1/admin/applications/{other.id}",
+            json.dumps({"name": "改名应用"}),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 200
+
+    def test_same_corpid_agentid_in_other_tenant_allowed(
+        self, api_client, staff_auth_headers, ww_app
+    ):
+        other_tenant = Tenant.objects.create(name="其他企业", slug="corpid_other")
+        Application.objects.create(
+            tenant=other_tenant, name="跨租户应用",
+            app_key="otherkey002", app_secret="other_secret",
+            wechat_work_corpid=CORPID, wechat_work_agentid="2000009",
+        )
+        other = Application.objects.create(
+            tenant=ww_app.tenant, name="另一个应用",
+            app_key="anotherkey001", app_secret="another_secret",
+        )
+        # 不同租户可复用同一 (CorpID, AgentId)，约束按租户隔离
+        resp = api_client.put(
+            f"/api/v1/admin/applications/{other.id}",
+            json.dumps({
+                "name": other.name,
+                "wechat_work_corpid": CORPID,
+                "wechat_work_agentid": "2000009",
+            }),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 200
+        other.refresh_from_db()
+        assert other.wechat_work_agentid == "2000009"
 
     def test_clear_corpid_normalized_to_null(self, api_client, staff_auth_headers,
                                               ww_app):
@@ -1063,3 +1138,753 @@ class TestAdminCorpIdUnique:
         assert resp.status_code == 200
         ww_app.refresh_from_db()
         assert ww_app.wechat_work_corpid is None
+
+
+# ======================== 多应用 / 多企微号绑定相关测试 ========================
+
+BIND_SESSIONS_PATH = "/api/v1/wework/self_hosted/bind_sessions"
+SELF_HOSTED_BINDINGS_PATH = "/api/v1/wework/self_hosted/bindings"
+
+
+def _post_signed_auth(client, app, path, payload, token):
+    raw_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = make_headers(app, path, raw_body)
+    content_type = headers.pop("content_type")
+    if token is not None:
+        headers["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+    return client.post(path, data=raw_body, content_type=content_type, **headers)
+
+
+def _user_access_token(user, app=None, **extra):
+    claims = {
+        "user_id": user.id,
+        "tenant_id": user.tenant_id,
+        "user_type": user.user_type,
+    }
+    if app is not None:
+        claims.update({"app_id": app.id, "app_key": app.app_key})
+    claims.update(extra)
+    return create_access_token(claims)
+
+
+def _create_bind_state(client, app, token, scene="qr",
+                       redirect_uri=REDIRECT_URI, scope=None):
+    payload = {"redirect_uri": redirect_uri, "scene": scene}
+    if scope is not None:
+        payload["scope"] = scope
+    resp = _post_signed_auth(client, app, BIND_SESSIONS_PATH, payload, token)
+    body = _json(resp)
+    assert resp.status_code == 200, body
+    return body["data"]["state"], body["data"]
+
+
+def _create_extra_app(tenant, app_key, corpid, agentid, secret, name="扩展应用"):
+    return Application.objects.create(
+        tenant=tenant,
+        name=name,
+        app_key=app_key,
+        app_secret=f"{app_key}_secret",
+        callback_urls=[REDIRECT_URI],
+        default_access_user_types=["internal", "external"],
+        unpersisted_user_policy="auto_create",
+        wechat_work_corpid=corpid,
+        wechat_work_agentid=agentid,
+        wechat_work_secret=secret,
+    )
+
+
+class TestSocialAccountTenantIsolation:
+    def test_save_fills_tenant_from_user(self, normal_user, tenant_b):
+        social = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:fill", identity_type="internal",
+        )
+        assert social.tenant_id == normal_user.tenant_id
+
+    def test_same_open_id_allowed_across_tenants(self, normal_user, user_b):
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:same", identity_type="internal",
+        )
+        social_b = SocialAccount.objects.create(
+            user=user_b, provider="wechat_work",
+            open_id=f"{CORPID}:same", identity_type="internal",
+        )
+        assert social_b.tenant_id == user_b.tenant_id
+
+    def test_same_open_id_rejected_in_same_tenant(self, normal_user):
+        from django.db import IntegrityError as DjangoIntegrityError
+
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:dup", identity_type="internal",
+        )
+        other = User.objects.create_user(
+            tenant=normal_user.tenant, username="dupuse", password="test1234"
+        )
+        with pytest.raises(DjangoIntegrityError):
+            SocialAccount.objects.create(
+                user=other, provider="wechat_work",
+                open_id=f"{CORPID}:dup", identity_type="internal",
+            )
+
+    def test_same_user_can_hold_multiple_open_ids(self, normal_user):
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:multi1", identity_type="internal",
+        )
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id="ww_other_corp:multi2", identity_type="internal",
+        )
+        assert SocialAccount.objects.filter(user=normal_user).count() == 2
+
+
+class TestSelfHostedBind:
+    def test_bind_sessions_requires_bearer(
+        self, api_client, ww_app
+    ):
+        resp = _post_signed_auth(
+            api_client, ww_app, BIND_SESSIONS_PATH,
+            {"redirect_uri": REDIRECT_URI, "scene": "qr"}, None,
+        )
+        assert resp.status_code == 401
+        assert _json(resp)["code"] != 0
+
+    def test_bind_sessions_rejects_invalid_token(
+        self, api_client, ww_app
+    ):
+        resp = _post_signed_auth(
+            api_client, ww_app, BIND_SESSIONS_PATH,
+            {"redirect_uri": REDIRECT_URI, "scene": "qr"}, "invalid-token",
+        )
+        assert resp.status_code == 401
+
+    def test_bind_sessions_rejects_cross_tenant_token(
+        self, api_client, ww_app, user_b
+    ):
+        token = _user_access_token(user_b, ww_app)
+        resp = _post_signed_auth(
+            api_client, ww_app, BIND_SESSIONS_PATH,
+            {"redirect_uri": REDIRECT_URI, "scene": "qr"}, token,
+        )
+        assert resp.status_code == 403
+
+    def test_bind_sessions_rejects_transient_token(
+        self, api_client, ww_app, normal_user
+    ):
+        token = _user_access_token(normal_user, ww_app, transient=True)
+        resp = _post_signed_auth(
+            api_client, ww_app, BIND_SESSIONS_PATH,
+            {"redirect_uri": REDIRECT_URI, "scene": "qr"}, token,
+        )
+        assert resp.status_code == 401
+
+    def test_bind_session_qr_creates_bind_state(
+        self, api_client, ww_app, normal_user
+    ):
+        token = _user_access_token(normal_user, ww_app)
+        state, data = _create_bind_state(api_client, ww_app, token)
+        assert data["purpose"] == "bind"
+        assert data["user_id"] == normal_user.id
+        assert state in data["qr_login_url"]
+        record = WeChatWorkAuthState.objects.get(state=state)
+        assert record.mode == "self_hosted_bind_qr"
+        assert record.bind_user_id == normal_user.id
+        assert record.app_key == ww_app.app_key
+
+    def test_bind_session_oauth_returns_authorize_url(
+        self, api_client, ww_app, normal_user
+    ):
+        token = _user_access_token(normal_user, ww_app)
+        state, data = _create_bind_state(api_client, ww_app, token, scene="oauth")
+        assert data["purpose"] == "bind"
+        assert "open.weixin.qq.com" in data["authorize_url"]
+        assert state in data["authorize_url"]
+        record = WeChatWorkAuthState.objects.get(state=state)
+        assert record.mode == "self_hosted_bind_oauth"
+        assert record.scope == "snsapi_base"
+        assert record.bind_user_id == normal_user.id
+
+    def test_bind_session_skips_login_policy(
+        self, api_client, ww_app, normal_user
+    ):
+        ww_app.unpersisted_user_policy = "pass_without_persist"
+        ww_app.default_access_user_types = ["internal"]
+        ww_app.save(update_fields=[
+            "unpersisted_user_policy", "default_access_user_types",
+        ])
+        token = _user_access_token(normal_user, ww_app)
+        state, data = _create_bind_state(api_client, ww_app, token)
+        assert data["purpose"] == "bind"
+
+    def test_bind_session_rejects_unconfigured_app(
+        self, api_client, ww_app, normal_user
+    ):
+        ww_app.wechat_work_agentid = None
+        ww_app.save(update_fields=["wechat_work_agentid"])
+        token = _user_access_token(normal_user, ww_app)
+        resp = _post_signed_auth(
+            api_client, ww_app, BIND_SESSIONS_PATH,
+            {"redirect_uri": REDIRECT_URI, "scene": "qr"}, token,
+        )
+        assert resp.status_code == 400
+
+    def test_bind_success_attaches_identity_without_new_user_or_token(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        token = _user_access_token(normal_user, ww_app)
+        state, _ = _create_bind_state(api_client, ww_app, token)
+        user_count = User.objects.count()
+        resp = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": state, "redirect_uri": REDIRECT_URI},
+            token,
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        assert resp["Cache-Control"] == "no-store"
+        data = body["data"]
+        assert data["bound"] is True
+        assert data["already_bound"] is False
+        assert "access_token" not in data and "refresh_token" not in data
+        social = data["social_account"]
+        assert social["open_id"] == f"{CORPID}:lisi"
+        assert social["identity_type"] == "internal"
+        assert social["userid"] == "lisi"
+        assert social["corpid"] == CORPID
+        assert data["user"]["id"] == normal_user.id
+        assert User.objects.count() == user_count
+        record = SocialAccount.objects.get(id=social["id"])
+        assert record.user_id == normal_user.id
+        assert record.tenant_id == normal_user.tenant_id
+        audit = AuditLog.objects.filter(
+            tenant_id=normal_user.tenant_id, action="wechat_work.bind"
+        ).latest("id")
+        assert audit.actor_id == normal_user.id
+        assert audit.detail["already_bound"] is False
+        assert audit.detail["login_mode"] == "self_hosted_bind_qr"
+        assert audit.detail["app_id"] == ww_app.id
+        state_record = WeChatWorkAuthState.objects.get(state=state)
+        assert state_record.used_at is not None
+
+    def test_bind_same_identity_again_returns_already_bound(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        token = _user_access_token(normal_user, ww_app)
+        state1, _ = _create_bind_state(api_client, ww_app, token)
+        resp1 = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": state1, "redirect_uri": REDIRECT_URI},
+            token,
+        )
+        assert resp1.status_code == 200
+        social_id = _json(resp1)["data"]["social_account"]["id"]
+        state2, _ = _create_bind_state(api_client, ww_app, token)
+        resp2 = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": state2, "redirect_uri": REDIRECT_URI},
+            token,
+        )
+        body = _json(resp2)
+        assert resp2.status_code == 200
+        assert body["data"]["already_bound"] is True
+        assert body["data"]["social_account"]["id"] == social_id
+        assert SocialAccount.objects.filter(user=normal_user).count() == 1
+
+    def test_bind_identity_owned_by_other_user_conflict(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        other = User.objects.create_user(
+            tenant=normal_user.tenant, username="owner", password="test1234"
+        )
+        existing = SocialAccount.objects.create(
+            user=other, provider="wechat_work",
+            open_id=f"{CORPID}:lisi", identity_type="internal",
+        )
+        token = _user_access_token(normal_user, ww_app)
+        state, _ = _create_bind_state(api_client, ww_app, token)
+        resp = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": state, "redirect_uri": REDIRECT_URI},
+            token,
+        )
+        body = _json(resp)
+        assert resp.status_code == 409
+        assert body["code"] == -10804
+        assert "其他账号" in body["message"]
+        existing.refresh_from_db()
+        assert existing.user_id == other.id
+        assert SocialAccount.objects.filter(user=normal_user).count() == 0
+
+    def test_bindings_rejects_login_state_and_login_still_usable(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        login_state = create_self_hosted_state(api_client, ww_app)
+        token = _user_access_token(normal_user, ww_app)
+        resp = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": login_state,
+             "redirect_uri": REDIRECT_URI},
+            token,
+        )
+        body = _json(resp)
+        assert resp.status_code == 400
+        assert body["code"] != 0
+        assert WeChatWorkAuthState.objects.get(state=login_state).used_at is None
+        # 登录 state 未被绑定接口消费，仍可用于登录
+        exchange = post_signed(
+            api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": login_state, "redirect_uri": REDIRECT_URI},
+        )
+        assert exchange.status_code == 200
+        assert _json(exchange)["data"]["access_token"]
+
+    def test_token_exchange_rejects_bind_state_and_bind_keeps_working(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        token = _user_access_token(normal_user, ww_app)
+        bind_state, _ = _create_bind_state(api_client, ww_app, token)
+        exchange = post_signed(
+            api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": bind_state, "redirect_uri": REDIRECT_URI},
+        )
+        assert exchange.status_code == 400
+        assert WeChatWorkAuthState.objects.get(state=bind_state).used_at is None
+        bind = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": bind_state, "redirect_uri": REDIRECT_URI},
+            token,
+        )
+        assert bind.status_code == 200
+        assert _json(bind)["data"]["bound"] is True
+
+    def test_bind_state_cannot_be_consumed_by_other_user(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        token = _user_access_token(normal_user, ww_app)
+        bind_state, _ = _create_bind_state(api_client, ww_app, token)
+        other = User.objects.create_user(
+            tenant=normal_user.tenant, username="sibling", password="test1234"
+        )
+        other_token = _user_access_token(other, ww_app)
+        resp = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": bind_state,
+             "redirect_uri": REDIRECT_URI},
+            other_token,
+        )
+        assert resp.status_code == 400
+        assert WeChatWorkAuthState.objects.get(state=bind_state).used_at is None
+        ok = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": bind_state,
+             "redirect_uri": REDIRECT_URI},
+            token,
+        )
+        assert ok.status_code == 200
+        assert SocialAccount.objects.filter(user=normal_user).count() == 1
+
+    def test_bind_missing_params_rejected(
+        self, api_client, ww_app, normal_user
+    ):
+        token = _user_access_token(normal_user, ww_app)
+        resp = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE"}, token,
+        )
+        assert resp.status_code == 400
+        assert _json(resp)["code"] == -10601
+
+    def test_multi_wework_app_binding_flow(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        normal_user.phone = "13800138000"
+        normal_user.save(update_fields=["phone"])
+        same_corp_app = _create_extra_app(
+            ww_app.tenant, "wwkeysamecorp", CORPID, "1000003", WB_SECRET,
+            name="同企业另一应用",
+        )
+        other_corp_app = _create_extra_app(
+            ww_app.tenant, "wwkeyothercorp", "ww_other_corp", "2000001",
+            "other_corp_secret", name="另一企业应用",
+        )
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+
+        # 1) 手机号命中同租户已有用户：不自动合并，返回需绑定引导
+        state1 = create_self_hosted_state(api_client, ww_app)
+        conflict = post_signed(
+            api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": state1, "redirect_uri": REDIRECT_URI},
+        )
+        assert conflict.status_code == 409
+        assert _json(conflict)["code"] == -10804
+        assert SocialAccount.objects.filter(user=normal_user).count() == 0
+
+        # 2) 用户自助绑定第一个企微身份
+        token1 = _user_access_token(normal_user, ww_app)
+        bind_state1, _ = _create_bind_state(api_client, ww_app, token1)
+        bind1 = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": bind_state1,
+             "redirect_uri": REDIRECT_URI},
+            token1,
+        )
+        assert bind1.status_code == 200, _json(bind1)
+        assert _json(bind1)["data"]["social_account"]["open_id"] == (
+            f"{CORPID}:zhangsan"
+        )
+
+        # 3) 同租户同 CorpID 另一 AgentId 应用直接登录到已有用户
+        state2 = create_self_hosted_state(api_client, same_corp_app)
+        login_same_corp = post_signed(
+            api_client, same_corp_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": state2, "redirect_uri": REDIRECT_URI},
+        )
+        body2 = _json(login_same_corp)
+        assert login_same_corp.status_code == 200, body2
+        assert body2["data"]["user"]["id"] == normal_user.id
+        assert body2["data"]["persisted"] is True
+        assert decode_access_token(
+            body2["data"]["access_token"]
+        )["user_id"] == normal_user.id
+
+        # 4) 不同 CorpID 应用手机号命中已有用户，仍走绑定引导
+        state3 = create_self_hosted_state(api_client, other_corp_app)
+        conflict2 = post_signed(
+            api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": state3, "redirect_uri": REDIRECT_URI},
+        )
+        assert conflict2.status_code == 409
+        assert _json(conflict2)["code"] == -10804
+
+        # 5) 绑定第二个企业身份后，同一用户持有两个企微绑定
+        token2 = _user_access_token(normal_user, other_corp_app)
+        bind_state2, _ = _create_bind_state(
+            api_client, other_corp_app, token2
+        )
+        bind2 = _post_signed_auth(
+            api_client, other_corp_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": bind_state2,
+             "redirect_uri": REDIRECT_URI},
+            token2,
+        )
+        assert bind2.status_code == 200, _json(bind2)
+        assert _json(bind2)["data"]["social_account"]["open_id"] == (
+            "ww_other_corp:zhangsan"
+        )
+        assert SocialAccount.objects.filter(user=normal_user).count() == 2
+
+        # 6) 再次通过不同企业应用登录，直接命中已绑定用户
+        state4 = create_self_hosted_state(api_client, other_corp_app)
+        login_other = post_signed(
+            api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": state4, "redirect_uri": REDIRECT_URI},
+        )
+        body4 = _json(login_other)
+        assert login_other.status_code == 200, body4
+        assert body4["data"]["user"]["id"] == normal_user.id
+        assert User.objects.filter(
+            tenant=ww_app.tenant, phone="13800138000"
+        ).count() == 1
+
+
+class TestSelfServiceSocialAccounts:
+    def _url(self, app_token, path="/api/v1/auth/me/social-accounts"):
+        return f"{path}?access_token={app_token}"
+
+    def test_list_only_own_accounts(
+        self, api_client, app, app_access_token, normal_user, user_b
+    ):
+        mine = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:mine", identity_type="internal",
+        )
+        other = User.objects.create_user(
+            tenant=normal_user.tenant, username="peer", password="test1234"
+        )
+        SocialAccount.objects.create(
+            user=other, provider="wechat_work",
+            open_id=f"{CORPID}:peer", identity_type="internal",
+        )
+        SocialAccount.objects.create(
+            user=user_b, provider="wechat_work",
+            open_id=f"{CORPID}:tenantb", identity_type="internal",
+        )
+        resp = api_client.get(
+            self._url(app_access_token),
+            HTTP_AUTHORIZATION=f"Bearer {_user_access_token(normal_user, app)}",
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        assert resp["Cache-Control"] == "no-store"
+        assert body["data"]["count"] == 1
+        items = body["data"]["social_accounts"]
+        assert [item["id"] for item in items] == [mine.id]
+        assert items[0]["open_id"] == f"{CORPID}:mine"
+        assert items[0]["provider"] == "wechat_work"
+
+    def test_unbind_own_binding_writes_audit(
+        self, api_client, app, app_access_token, normal_user
+    ):
+        social = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:unbind", identity_type="internal",
+        )
+        resp = api_client.delete(
+            self._url(
+                app_access_token,
+                f"/api/v1/auth/me/social-accounts/{social.id}",
+            ),
+            HTTP_AUTHORIZATION=f"Bearer {_user_access_token(normal_user, app)}",
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        assert body["data"]["unbound"] is True
+        assert body["data"]["social_account_id"] == social.id
+        assert not SocialAccount.objects.filter(id=social.id).exists()
+        audit = AuditLog.objects.filter(
+            tenant_id=normal_user.tenant_id, action="wechat_work.unbind"
+        ).latest("id")
+        assert audit.actor_id == normal_user.id
+        assert audit.detail["social_account_id"] == social.id
+        assert audit.detail["open_id"] == f"{CORPID}:unbind"
+
+    def test_unbind_missing_or_foreign_binding_returns_404(
+        self, api_client, app, app_access_token, normal_user, user_b
+    ):
+        peer = User.objects.create_user(
+            tenant=normal_user.tenant, username="peer2", password="test1234"
+        )
+        peer_social = SocialAccount.objects.create(
+            user=peer, provider="wechat_work",
+            open_id=f"{CORPID}:peer2", identity_type="internal",
+        )
+        tenant_b_social = SocialAccount.objects.create(
+            user=user_b, provider="wechat_work",
+            open_id=f"{CORPID}:tenantb2", identity_type="internal",
+        )
+        headers = {
+            "HTTP_AUTHORIZATION": f"Bearer {_user_access_token(normal_user, app)}"
+        }
+        for sid in (peer_social.id, tenant_b_social.id, 999999):
+            resp = api_client.delete(
+                self._url(
+                    app_access_token, f"/api/v1/auth/me/social-accounts/{sid}"
+                ),
+                **headers,
+            )
+            assert resp.status_code == 404
+            assert "绑定关系不存在" in _json(resp)["message"]
+        assert SocialAccount.objects.filter(id=peer_social.id).exists()
+        assert SocialAccount.objects.filter(id=tenant_b_social.id).exists()
+
+    def test_unbind_last_login_method_rejected(
+        self, api_client, app, app_access_token, tenant_default
+    ):
+        locked = User.objects.create_user(
+            tenant=tenant_default, username="lockeduser", password=None
+        )
+        locked.set_unusable_password()
+        locked.save(update_fields=["password"])
+        first = SocialAccount.objects.create(
+            user=locked, provider="wechat_work",
+            open_id=f"{CORPID}:locked1", identity_type="internal",
+        )
+        second = SocialAccount.objects.create(
+            user=locked, provider="wechat_work",
+            open_id=f"{CORPID}:locked2", identity_type="internal",
+        )
+        headers = {
+            "HTTP_AUTHORIZATION": f"Bearer {_user_access_token(locked, app)}"
+        }
+        resp = api_client.delete(
+            self._url(
+                app_access_token,
+                f"/api/v1/auth/me/social-accounts/{first.id}",
+            ),
+            **headers,
+        )
+        assert resp.status_code == 200
+        resp2 = api_client.delete(
+            self._url(
+                app_access_token,
+                f"/api/v1/auth/me/social-accounts/{second.id}",
+            ),
+            **headers,
+        )
+        body2 = _json(resp2)
+        assert resp2.status_code == 400
+        assert "至少保留一种登录方式" in body2["message"]
+        assert SocialAccount.objects.filter(id=second.id).exists()
+
+    def test_list_requires_user_token(
+        self, api_client, app_access_token
+    ):
+        resp = api_client.get(self._url(app_access_token))
+        assert resp.status_code == 401
+
+
+class TestAdminSocialAccountManagement:
+    def test_admin_list_user_social_accounts(
+        self, api_client, staff_auth_headers, tenant_default, normal_user,
+        user_b, tenant_b,
+    ):
+        mine = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:admin1", identity_type="internal",
+        )
+        SocialAccount.objects.create(
+            user=user_b, provider="wechat_work",
+            open_id=f"{CORPID}:admin2", identity_type="internal",
+        )
+        resp = api_client.get(
+            f"/api/v1/admin/users/{normal_user.id}/social-accounts",
+            **staff_auth_headers,
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        assert resp["Cache-Control"] == "no-store"
+        assert body["data"]["user_id"] == normal_user.id
+        assert body["data"]["count"] == 1
+        assert body["data"]["social_accounts"][0]["id"] == mine.id
+        # 跨租户用户不可见
+        resp2 = api_client.get(
+            f"/api/v1/admin/users/{user_b.id}/social-accounts",
+            **staff_auth_headers,
+        )
+        assert resp2.status_code == 404
+        resp3 = api_client.get(
+            "/api/v1/admin/users/999999/social-accounts",
+            **staff_auth_headers,
+        )
+        assert resp3.status_code == 404
+
+    def test_admin_unbind_writes_audit_and_blocks_cross_tenant(
+        self, api_client, staff_auth_headers, normal_user, user_b, staff_user
+    ):
+        social = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:admin_unbind", identity_type="internal",
+        )
+        social_b = SocialAccount.objects.create(
+            user=user_b, provider="wechat_work",
+            open_id=f"{CORPID}:admin_unbind_b", identity_type="internal",
+        )
+        blocked = api_client.delete(
+            f"/api/v1/admin/users/{user_b.id}/social-accounts/{social_b.id}",
+            **staff_auth_headers,
+        )
+        assert blocked.status_code == 404
+        assert SocialAccount.objects.filter(id=social_b.id).exists()
+        resp = api_client.delete(
+            f"/api/v1/admin/users/{normal_user.id}/social-accounts/{social.id}",
+            **staff_auth_headers,
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        assert body["data"]["unbound"] is True
+        assert not SocialAccount.objects.filter(id=social.id).exists()
+        audit = AuditLog.objects.filter(
+            tenant_id=normal_user.tenant_id,
+            action="admin.wechat_work.unbind",
+        ).latest("id")
+        assert audit.actor_id == staff_user.id
+        assert audit.resource_id == social.id
+        assert audit.detail["target_user_id"] == normal_user.id
+        assert audit.detail["social_account_id"] == social.id
+
+    def test_admin_merge_moves_social_accounts_and_disables_source(
+        self, api_client, staff_auth_headers, normal_user, staff_user
+    ):
+        target_social = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:target", identity_type="internal",
+        )
+        source = User.objects.create_user(
+            tenant=normal_user.tenant, username="merge_source",
+            password="test1234",
+        )
+        source_socials = [
+            SocialAccount.objects.create(
+                user=source, provider="wechat_work",
+                open_id=f"{CORPID}:src1", identity_type="internal",
+            ),
+            SocialAccount.objects.create(
+                user=source, provider="wechat_work",
+                open_id="ww_other_corp:src2", identity_type="internal",
+            ),
+        ]
+        moved_ids = [s.id for s in source_socials]
+        resp = api_client.post(
+            f"/api/v1/admin/users/{normal_user.id}/merge",
+            json.dumps({"source_user_id": source.id}),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        data = body["data"]
+        assert data["merged"] is True
+        assert data["target_user_id"] == normal_user.id
+        assert data["source_user_id"] == source.id
+        assert data["moved_count"] == 2
+        assert data["moved_social_account_ids"] == moved_ids
+        assert data["source_disabled"] is True
+        result_ids = {item["id"] for item in data["social_accounts"]}
+        assert result_ids == {target_social.id, *moved_ids}
+        source.refresh_from_db()
+        assert source.status == 0
+        for sid in moved_ids:
+            row = SocialAccount.objects.get(id=sid)
+            assert row.user_id == normal_user.id
+            assert row.tenant_id == normal_user.tenant_id
+        audit = AuditLog.objects.filter(
+            tenant_id=normal_user.tenant_id, action="admin.user.merge"
+        ).latest("id")
+        assert audit.actor_id == staff_user.id
+        assert audit.resource_type == "user"
+        assert audit.resource_id == normal_user.id
+        assert audit.detail["target_user_id"] == normal_user.id
+        assert audit.detail["source_user_id"] == source.id
+        assert audit.detail["moved_social_account_ids"] == moved_ids
+
+    def test_admin_merge_validation(
+        self, api_client, staff_auth_headers, normal_user, user_b
+    ):
+        self_resp = api_client.post(
+            f"/api/v1/admin/users/{normal_user.id}/merge",
+            json.dumps({"source_user_id": normal_user.id}),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert self_resp.status_code == 400
+        assert "自身" in _json(self_resp)["message"]
+        missing = api_client.post(
+            f"/api/v1/admin/users/{normal_user.id}/merge",
+            json.dumps({"source_user_id": 999999}),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert missing.status_code == 404
+        cross = api_client.post(
+            f"/api/v1/admin/users/{normal_user.id}/merge",
+            json.dumps({"source_user_id": user_b.id}),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert cross.status_code == 404
+        invalid = api_client.post(
+            f"/api/v1/admin/users/{normal_user.id}/merge",
+            json.dumps({}),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert invalid.status_code == 400
+        assert _json(invalid)["code"] == -10602
