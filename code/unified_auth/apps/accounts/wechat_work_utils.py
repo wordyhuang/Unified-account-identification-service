@@ -18,6 +18,8 @@ WECHAT_API_BASE = "https://qyapi.weixin.qq.com"
 TOKEN_CACHE_TTL = 7000
 STATE_TTL_SECONDS = 600
 SELF_HOSTED_QR_MODE = "self_hosted_qr"
+SELF_HOSTED_OAUTH_MODE = "self_hosted_oauth"
+SELF_HOSTED_MODES = (SELF_HOSTED_QR_MODE, SELF_HOSTED_OAUTH_MODE)
 HOSTED_MODES = ("oauth", "qr")
 
 
@@ -225,21 +227,29 @@ def consume_state(state):
     return WeChatWorkAuthState.objects.filter(state=state).first()
 
 
-def consume_state_bound(state, app_key, redirect_uri=None, mode=SELF_HOSTED_QR_MODE):
-    """自托管模式原子消费 state：单条 UPDATE 校验全部绑定条件"""
+def consume_state_bound(
+    state, app_key, redirect_uri=None, mode=SELF_HOSTED_QR_MODE, modes=None
+):
+    """自托管模式原子消费 state：成功返回 state 记录，失败返回 None"""
     if not state or not app_key:
-        return False
+        return None
     now = timezone.now()
     filters = {
         "state": state,
         "app_key": app_key,
-        "mode": mode,
         "used_at__isnull": True,
         "expires_at__gt": now,
     }
+    if modes is not None:
+        filters["mode__in"] = tuple(modes)
+    else:
+        filters["mode"] = mode
     if redirect_uri is not None:
         filters["redirect_uri"] = redirect_uri
-    return WeChatWorkAuthState.objects.filter(**filters).update(used_at=now) == 1
+    updated = WeChatWorkAuthState.objects.filter(**filters).update(used_at=now)
+    if updated != 1:
+        return None
+    return WeChatWorkAuthState.objects.filter(state=state).first()
 
 
 def _append_query(redirect_uri, params):

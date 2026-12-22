@@ -448,7 +448,7 @@
           且仅接受托管模式签发的 <code>state</code>（<code>oauth</code>/<code>qr</code>），不接受自托管模式的 <code>state</code>。
         </p>
 
-        <p class="guide-title">二、租户自托管二维码登录（推荐用于多主体客户）</p>
+        <p class="guide-title">二、租户自托管登录（二维码 / 网页授权，推荐用于多主体客户）</p>
 
         <p class="guide-title">1. 责任边界</p>
         <p class="guide-text">
@@ -459,9 +459,10 @@
         <p class="guide-title">2. 接入步骤</p>
         <p class="guide-text">
           配置 CorpID / AgentId / Secret → 白名单登记回调地址（<code>https://</code> 绝对地址、精确匹配）→ 调
-          <code>POST /api/v1/wework/self_hosted_qr/login_sessions</code> → 用 <code>WwLogin</code> 展示二维码 →
-          回调校验浏览器会话 → 调 <code>POST /api/v1/wework/self_hosted_qr/token_exchanges</code> → 轮换租户 Session。
-          新接口位于 <code>/api/v1/wework/</code> 独立路由命名空间，独立于现有托管 <code>authorize</code>/<code>callback</code> 与 <code>/api/v1/auth/*</code> 接口，无尾斜杠、不接受任何 query 参数、仅允许 POST。
+          <code>POST /api/v1/wework/self_hosted/login_sessions</code>（<code>scene=qr</code> 或 <code>scene=oauth</code>）→
+          二维码场景用 <code>WwLogin</code> 展示二维码，网页授权场景在企业微信客户端内跳转 <code>authorize_url</code> →
+          回调校验浏览器会话 → 调 <code>POST /api/v1/wework/self_hosted/token_exchanges</code> → 轮换租户 Session。
+          新接口位于 <code>/api/v1/wework/</code> 独立路由命名空间，独立于现有托管 <code>authorize</code>/<code>callback</code> 与 <code>/api/v1/auth/*</code> 接口，无尾斜杠、不接受任何 query 参数、仅允许 POST；旧路径 <code>self_hosted_qr/*</code> 保留兼容，固定按二维码场景处理。
         </p>
 
         <p class="guide-title">3. 应用服务端签名</p>
@@ -474,17 +475,19 @@
 X-Signature = hex(HMAC_SHA256(key=app_secret, msg=签名原文))</p>
 
         <p class="guide-title">4. 创建登录会话</p>
-        <p class="guide-code">POST /api/v1/wework/self_hosted_qr/login_sessions
-请求体：{"redirect_uri": "https://app.example.com/wework/callback"}
-响应 data：{"appid", "agentid", "redirect_uri", "state", "qr_login_url", "js_sdk_url", "expires_in": 600}</p>
+        <p class="guide-code">POST /api/v1/wework/self_hosted/login_sessions
+请求体（二维码）：{"redirect_uri": "https://app.example.com/wework/callback", "scene": "qr"}
+响应 data（qr）：{"scene", "appid", "agentid", "redirect_uri", "state", "qr_login_url", "js_sdk_url", "expires_in": 600}
+请求体（网页授权）：{"redirect_uri": "https://app.example.com/wework/callback", "scene": "oauth", "scope": "snsapi_base"}
+响应 data（oauth）：{"scene", "appid", "agentid", "redirect_uri", "state", "scope", "authorize_url", "expires_in": 600}</p>
 
         <p class="guide-title">5. 换取 UAIS Token</p>
-        <p class="guide-code">POST /api/v1/wework/self_hosted_qr/token_exchanges
+        <p class="guide-code">POST /api/v1/wework/self_hosted/token_exchanges
 请求体：{"code": "企业微信授权码", "state": "登录会话 state", "redirect_uri": "https://app.example.com/wework/callback"}
 响应 data：{"access_token", "refresh_token", "token_type": "Bearer", "expires_in", "persisted", "user"}</p>
         <p class="guide-text">
           <code>state</code> 一次性使用，并与 <code>app_key</code>、<code>redirect_uri</code>、调用时间绑定；
-          <code>code</code> 不可复用，失败后须重新创建登录会话获取新 <code>state</code>。
+          <code>code</code> 不可复用，失败后须重新创建登录会话获取新 <code>state</code>；网页授权返回的 <code>authorize_url</code> 仅能在企业微信客户端内置浏览器中打开。
         </p>
 
         <p class="guide-title">6. WwLogin 最小示例与整页跳转</p>

@@ -266,7 +266,7 @@ class WeChatWorkAuthState(models.Model):
     app_key = models.CharField(max_length=128, db_index=True, verbose_name="应用AppKey")
     redirect_uri = models.CharField(max_length=512, verbose_name="应用回调地址")
     scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
-    mode = models.CharField(max_length=16, default="oauth", verbose_name="授权入口 oauth/qr")
+    mode = models.CharField(max_length=32, default="oauth", verbose_name="授权入口 oauth/qr")
     client_state = models.CharField(max_length=256, null=True, blank=True, verbose_name="应用自定义state")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")

@@ -28,6 +28,8 @@ REDIRECT_URI = "https://app.example.com/wework/callback"
 REDIRECT_URI_2 = "https://app.example.com/wework/callback2"
 LOGIN_PATH = "/api/v1/wework/self_hosted_qr/login_sessions"
 EXCHANGE_PATH = "/api/v1/wework/self_hosted_qr/token_exchanges"
+SELF_HOSTED_LOGIN_PATH = "/api/v1/wework/self_hosted/login_sessions"
+SELF_HOSTED_EXCHANGE_PATH = "/api/v1/wework/self_hosted/token_exchanges"
 HOSTED_CALLBACK_PATH = "/api/v1/auth/wechat_work/callback"
 
 pytestmark = pytest.mark.django_db
@@ -159,6 +161,21 @@ def create_login_session(client, app, redirect_uri=REDIRECT_URI, **overrides):
 
 def create_self_hosted_state(client, app, redirect_uri=REDIRECT_URI):
     resp, body = create_login_session(client, app, redirect_uri=redirect_uri)
+    assert resp.status_code == 200, body
+    return body["data"]["state"]
+
+
+def create_scene_session(client, app, payload, path=SELF_HOSTED_LOGIN_PATH, **overrides):
+    resp = post_signed(client, app, path, payload, **overrides)
+    return resp, _json(resp)
+
+
+def create_oauth_state(client, app, scope="snsapi_base", redirect_uri=REDIRECT_URI):
+    resp, body = create_scene_session(client, app, {
+        "redirect_uri": redirect_uri,
+        "scene": "oauth",
+        "scope": scope,
+    })
     assert resp.status_code == 200, body
     return body["data"]["state"]
 
@@ -717,6 +734,250 @@ class TestTokenExchanges:
         second = post_signed(api_client, ww_app, EXCHANGE_PATH, payload)
         assert second.status_code == 429
         assert _json(second)["code"] == -10401
+
+
+# ==================== 自托管场景物料 ====================
+
+
+class TestSelfHostedLoginSessionScenes:
+    def test_qr_scene_returns_targeted_materials(self, api_client, ww_app):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": "qr",
+        })
+        assert resp.status_code == 200
+        data = body["data"]
+        assert data["scene"] == "qr"
+        assert data["appid"] == CORPID
+        assert data["agentid"] == AGENTID
+        assert data["redirect_uri"] == REDIRECT_URI
+        assert data["expires_in"] == 600
+        assert data["qr_login_url"].startswith("https://login.work.weixin.qq.com/")
+        assert data["js_sdk_url"].startswith("https://wwcdn.weixin.qq.com/")
+        assert "authorize_url" not in data
+        assert "scope" not in data
+        state_record = WeChatWorkAuthState.objects.get(state=data["state"])
+        assert state_record.mode == "self_hosted_qr"
+        assert state_record.scope == ""
+        assert resp["Cache-Control"] == "no-store"
+
+    def test_qr_scene_is_default_when_scene_omitted(self, api_client, ww_app):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 200
+        data = body["data"]
+        assert data["scene"] == "qr"
+        assert "qr_login_url" in data
+        assert "authorize_url" not in data
+        assert WeChatWorkAuthState.objects.get(state=data["state"]).mode == "self_hosted_qr"
+
+    def test_oauth_scene_returns_targeted_materials(self, api_client, ww_app):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": "oauth",
+        })
+        assert resp.status_code == 200
+        data = body["data"]
+        assert data["scene"] == "oauth"
+        assert data["scope"] == "snsapi_base"
+        assert data["appid"] == CORPID
+        assert data["agentid"] == AGENTID
+        assert data["redirect_uri"] == REDIRECT_URI
+        assert data["expires_in"] == 600
+        assert "qr_login_url" not in data
+        assert "js_sdk_url" not in data
+        parsed = urlparse(data["authorize_url"])
+        assert parsed.netloc == "open.weixin.qq.com"
+        assert parsed.path == "/connect/oauth2/authorize"
+        assert parsed.fragment == "wechat_redirect"
+        query = parse_qs(parsed.query)
+        assert query["appid"] == [CORPID]
+        assert query["agentid"] == [AGENTID]
+        assert query["redirect_uri"] == [REDIRECT_URI]
+        assert query["response_type"] == ["code"]
+        assert query["scope"] == ["snsapi_base"]
+        assert query["state"] == [data["state"]]
+        state_record = WeChatWorkAuthState.objects.get(state=data["state"])
+        assert state_record.mode == "self_hosted_oauth"
+        assert state_record.scope == "snsapi_base"
+        assert state_record.used_at is None
+        assert resp["Cache-Control"] == "no-store"
+
+    def test_oauth_scene_privateinfo_scope(self, api_client, ww_app):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": "oauth",
+            "scope": "snsapi_privateinfo",
+        })
+        assert resp.status_code == 200
+        data = body["data"]
+        assert data["scope"] == "snsapi_privateinfo"
+        parsed = urlparse(data["authorize_url"])
+        assert parse_qs(parsed.query)["scope"] == ["snsapi_privateinfo"]
+        assert WeChatWorkAuthState.objects.get(state=data["state"]).scope == "snsapi_privateinfo"
+
+    @pytest.mark.parametrize("scene", ["web", "QR", 123, ["qr"]])
+    def test_invalid_scene_rejected(self, api_client, ww_app, scene):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": scene,
+        })
+        assert resp.status_code == 400
+        assert body["code"] == -10602
+
+    @pytest.mark.parametrize("scope", ["snsapi_userinfo", 123, ["snsapi_base"]])
+    def test_invalid_scope_rejected(self, api_client, ww_app, scope):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": "oauth",
+            "scope": scope,
+        })
+        assert resp.status_code == 400
+        assert body["code"] == -10602
+
+    def test_oauth_scene_skips_js_sdk_material_and_config(self, api_client, ww_app):
+        with override_settings(WECHAT_WORK_JS_SDK_URL="https://evil.example.com/wwLogin.js"):
+            resp, body = create_scene_session(api_client, ww_app, {
+                "redirect_uri": REDIRECT_URI,
+                "scene": "oauth",
+            })
+            assert resp.status_code == 200, body
+            assert "js_sdk_url" not in body["data"]
+            qr_resp, qr_body = create_scene_session(api_client, ww_app, {
+                "redirect_uri": REDIRECT_URI,
+                "scene": "qr",
+            })
+        assert qr_resp.status_code == 500
+        assert qr_body["code"] == -10901
+
+    def test_oauth_scene_still_checks_config_whitelist_and_policy(self, api_client, ww_app):
+        ww_app.wechat_work_agentid = ""
+        ww_app.save(update_fields=["wechat_work_agentid"])
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": "oauth",
+        })
+        assert resp.status_code == 400
+        assert body["code"] == -10801
+
+        ww_app.wechat_work_agentid = AGENTID
+        ww_app.unpersisted_user_policy = "pass_without_persist"
+        ww_app.default_access_user_types = ["internal"]
+        ww_app.save()
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": "oauth",
+        })
+        assert resp.status_code == 400
+        assert body["code"] == -10602
+
+    def test_legacy_qr_path_only_accepts_qr_scene(self, api_client, ww_app):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": REDIRECT_URI,
+            "scene": "oauth",
+        }, path=LOGIN_PATH)
+        assert resp.status_code == 400
+        assert body["code"] == -10602
+
+    def test_oauth_scene_redirect_uri_not_in_whitelist(self, api_client, ww_app):
+        resp, body = create_scene_session(api_client, ww_app, {
+            "redirect_uri": "https://evil.example.com/callback",
+            "scene": "oauth",
+        })
+        assert resp.status_code == 400
+        assert body["code"] == -10602
+
+
+# ==================== 自托管网页授权换取 Token ====================
+
+
+class TestSelfHostedOAuthTokenExchanges:
+    def test_oauth_exchange_success_with_privateinfo_scope(
+        self, api_client, ww_app, monkeypatch
+    ):
+        patch_wechat(monkeypatch)
+        state = create_oauth_state(api_client, ww_app, scope="snsapi_privateinfo")
+        resp = post_signed(api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH, {
+            "code": "CODE_OAUTH",
+            "state": state,
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 200
+        body = _json(resp)
+        assert body["code"] == 0
+        data = body["data"]
+        assert data["persisted"] is True
+        assert resp["Cache-Control"] == "no-store"
+        access = decode_access_token(data["access_token"])
+        assert access["login_mode"] == "self_hosted_oauth"
+        assert access["provider"] == "wechat_work"
+        social = SocialAccount.objects.get(
+            provider="wechat_work", open_id=f"{CORPID}:zhangsan"
+        )
+        assert social.extra_data["scope"] == "snsapi_privateinfo"
+        state_record = WeChatWorkAuthState.objects.get(state=state)
+        assert state_record.used_at is not None
+        audit = AuditLog.objects.filter(action="wechat_work.login").latest("id")
+        assert audit.detail["result"] == "success"
+        assert audit.detail["login_mode"] == "self_hosted_oauth"
+
+        fake = patch_wechat(monkeypatch)
+        state2 = create_oauth_state(api_client, ww_app, scope="snsapi_privateinfo")
+        resp2 = post_signed(api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH, {
+            "code": "CODE_OAUTH_2",
+            "state": state2,
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp2.status_code == 200
+        assert any(
+            call[0] == "POST" and call[1].endswith("/cgi-bin/auth/getuserdetail")
+            for call in fake.calls
+        )
+
+    def test_oauth_state_single_use(self, api_client, ww_app, monkeypatch):
+        patch_wechat(monkeypatch)
+        state = create_oauth_state(api_client, ww_app)
+        payload = {"code": "CODE_OAUTH", "state": state, "redirect_uri": REDIRECT_URI}
+        first = post_signed(api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH, payload)
+        assert first.status_code == 200
+        second = post_signed(api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH, payload)
+        assert second.status_code == 400
+        assert _json(second)["code"] == -10602
+        audit = AuditLog.objects.filter(action="wechat_work.login").latest("id")
+        assert audit.detail["reason"] == "state_invalid"
+        assert audit.detail["login_mode"] == "self_hosted"
+
+    def test_oauth_state_rejected_by_hosted_callback(self, api_client, ww_app):
+        state = create_oauth_state(api_client, ww_app)
+        resp = api_client.get(HOSTED_CALLBACK_PATH, {"state": state, "code": "CODE_1"})
+        assert resp.status_code == 400
+        assert _json(resp)["code"] == -10602
+        assert WeChatWorkAuthState.objects.get(state=state).used_at is None
+
+    def test_qr_state_exchanged_via_unified_endpoint(self, api_client, ww_app, monkeypatch):
+        patch_wechat(monkeypatch)
+        state = create_self_hosted_state(api_client, ww_app)
+        resp = post_signed(api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH, {
+            "code": "CODE_QR",
+            "state": state,
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 200
+        data = _json(resp)["data"]
+        assert decode_access_token(data["access_token"])["login_mode"] == "self_hosted_qr"
+
+    def test_oauth_state_exchanged_via_legacy_endpoint(self, api_client, ww_app, monkeypatch):
+        patch_wechat(monkeypatch)
+        state = create_oauth_state(api_client, ww_app)
+        resp = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_OAUTH",
+            "state": state,
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 200
+        data = _json(resp)["data"]
+        assert decode_access_token(data["access_token"])["login_mode"] == "self_hosted_oauth"
 
 
 # ==================== 状态清理命令 ====================

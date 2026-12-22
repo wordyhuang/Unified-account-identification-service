@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-12-19 10:00:00
-> **最后修改时间**: 2026-12-19 10:00:00
-> **当前版本**: V\_1.0
-> **适用对象**: 接入租户自托管企业微信二维码登录的租户后端开发者、AI Agent
-> **核心目标**: 提供 `/api/v1/wework/*` 自托管二维码登录接口的完整签名规范、入参出参与错误码定义
-> **文档简略描述**: 首版：服务端签名鉴权规范、登录会话创建、授权码换取 Token、限流与审计、错误码汇总；托管登录接口见 API\_01\_AUTH §2.15
+> **最后修改时间**: 2026-12-22 10:00:00
+> **当前版本**: V\_1.1
+> **适用对象**: 接入租户自托管企业微信登录（二维码 / 网页授权）的租户后端开发者、AI Agent
+> **核心目标**: 提供 `/api/v1/wework/*` 自托管企业微信登录接口的完整签名规范、按场景下发物料、入参出参与错误码定义
+> **文档简略描述**: V1.1：统一自托管登录会话与换取接口，通过 `scene` 按需下发二维码或网页授权物料，新增网页授权场景 `self_hosted_oauth`；托管登录接口见 API\_01\_AUTH §2.15
 
 ***
 
@@ -52,7 +52,7 @@ source    = "POST\n{path}\n{app_key}\n{timestamp}\n{nonce}\n{body_hash}"
 X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 ```
 
-- `path`：请求路径（如 `/api/v1/wework/self_hosted_qr/login_sessions`），不含域名与查询串；
+- `path`：请求路径（如 `/api/v1/wework/self_hosted/login_sessions`），不含域名与查询串；
 - `raw_body`：实际发送的原始请求体字节，签名与发送必须为同一份字节；
 - 校验失败（含请求头缺失/格式错误、时间戳超差、nonce 重复、Content-Type 非法、应用不存在、Secret 不匹配）统一返回 401 `-10003`，不透露具体原因；
 - 应用被禁用返回 403 `-10502`；租户被停用返回 403 `-10205`；应用 Secret 解密失败返回 500 `-10901`；
@@ -72,39 +72,52 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 
 ## 2. 接口清单
 
-### 2.1 创建登录会话 `POST /api/v1/wework/self_hosted_qr/login_sessions`
+### 2.1 创建登录会话（物料下发）`POST /api/v1/wework/self_hosted/login_sessions`
 
-租户后端调用，获取企业微信二维码登录所需的参数与 `state`。
+租户后端调用，按 `scene` 获取对应场景的登录物料与 `state`。**物料按场景最小化下发**：二维码场景只返回二维码所需字段，网页授权场景只返回网页授权所需字段。
 
 **请求体：**
 
 | 字段             | 类型     | 必填 | 说明                                                                    |
 | -------------- | ------ | -- | --------------------------------------------------------------------- |
 | `redirect_uri` | string | 是  | 租户自己的 HTTPS 回调页地址，须在应用回调白名单中精确匹配；须为 `https://`、有主机名、无 `#`、无空白、≤512 字符 |
+| `scene`        | string | 否  | 登录场景：`qr`（二维码，默认）或 `oauth`（企业微信网页授权直接登录）；其他值返回 400 `-10602` «参数格式错误: scene» |
+| `scope`        | string | 否  | 仅 `scene=oauth` 生效，`snsapi_base`（默认）或 `snsapi_privateinfo`；其他非法值返回 400 `-10602` «参数格式错误: scope»；`scene=qr` 时不生效 |
 
 ```json
-{ "redirect_uri": "https://app.example.com/wework/callback" }
+{ "redirect_uri": "https://app.example.com/wework/callback", "scene": "qr" }
 ```
 
-**处理顺序**：请求体解析 → `redirect_uri` 格式 → 应用企业微信配置完整性（`-10801`）→ JS SDK 地址配置（非法 `-10901`）→ 回调白名单（`-10602`）→ 未落库策略（`-10602`）→ 创建 `state`（`mode=self_hosted_qr`，TTL 600 秒）。
+```json
+{ "redirect_uri": "https://app.example.com/wework/callback", "scene": "oauth", "scope": "snsapi_base" }
+```
 
-**成功响应 `data`：**
+**处理顺序**：请求体解析 → `redirect_uri` 格式 → `scene` / `scope` 校验 → 应用企业微信配置完整性（`-10801`）→ JS SDK 地址配置（仅 `scene=qr` 校验，非法 `-10901`）→ 回调白名单（`-10602`）→ 未落库策略（`-10602`）→ 创建 `state`（`scene=qr` 为 `self_hosted_qr`，`scene=oauth` 为 `self_hosted_oauth`；TTL 600 秒）。
+
+**成功响应 `data` 公共字段：**
+
+| 字段             | 类型     | 说明                                  |
+| -------------- | ------ | ----------------------------------- |
+| `scene`        | string | 本次下发的登录场景：`qr` 或 `oauth`           |
+| `appid`        | string | 企业微信 CorpID                        |
+| `agentid`      | string | 企业微信应用 AgentId                      |
+| `redirect_uri` | string | 原样返回的回调地址                           |
+| `state`        | string | 一次性登录状态，租户后端须绑定当前浏览器 HttpOnly 会话   |
+| `expires_in`   | int    | `state` 有效期，固定 `600` 秒              |
+
+**`scene=qr` 额外字段：**
 
 | 字段             | 类型     | 说明                                                                     |
 | -------------- | ------ | ---------------------------------------------------------------------- |
-| `appid`        | string | 企业微信 CorpID                                                            |
-| `agentid`      | string | 企业微信应用 AgentId                                                         |
-| `redirect_uri` | string | 原样返回的回调地址                                                              |
-| `state`        | string | 一次性登录状态，租户后端须绑定当前浏览器 HttpOnly 会话                                       |
 | `qr_login_url` | string | 企业微信整页扫码登录地址（`https://login.work.weixin.qq.com/wwlogin/sso/login?...`） |
 | `js_sdk_url`   | string | 企业微信官方 `WwLogin` JS SDK 地址（来自服务端 `WECHAT_WORK_JS_SDK_URL`）             |
-| `expires_in`   | int    | `state` 有效期，固定 `600` 秒                                                 |
 
 ```json
 {
   "code": 0,
   "message": "success",
   "data": {
+    "scene": "qr",
     "appid": "wwxxxxxxxxxxxxxxxx",
     "agentid": "1000002",
     "redirect_uri": "https://app.example.com/wework/callback",
@@ -116,20 +129,48 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 }
 ```
 
+**`scene=oauth` 额外字段：**
+
+| 字段             | 类型     | 说明                                                              |
+| -------------- | ------ | --------------------------------------------------------------- |
+| `scope`        | string | 本次网页授权 scope：`snsapi_base` 或 `snsapi_privateinfo`              |
+| `authorize_url` | string | 企业微信网页授权地址（`https://open.weixin.qq.com/connect/oauth2/authorize?...`），仅可在企业微信客户端内置 WebView 中跳转 |
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "scene": "oauth",
+    "appid": "wwxxxxxxxxxxxxxxxx",
+    "agentid": "1000002",
+    "redirect_uri": "https://app.example.com/wework/callback",
+    "state": "ww_state_0123456789abcdef0123456789abcdef",
+    "scope": "snsapi_base",
+    "authorize_url": "https://open.weixin.qq.com/connect/oauth2/authorize?appid=wwxxxxxxxxxxxxxxxx&redirect_uri=https%3A%2F%2Fapp.example.com%2Fwework%2Fcallback&response_type=code&scope=snsapi_base&state=ww_state_...&agentid=1000002#wechat_redirect",
+    "expires_in": 600
+  }
+}
+```
+
+> 兼容说明：旧接口 `POST /api/v1/wework/self_hosted_qr/login_sessions` 保留，固定按 `scene=qr` 处理；若在该路径传入 `scene` 且不为 `qr`，返回 400 `-10602` «参数格式错误: scene»。新接入请使用 `/api/v1/wework/self_hosted/login_sessions`。
+
 **失败示例：**
 
 | HTTP | code   | message               |
 | ---- | ------ | --------------------- |
 | 400  | -10601 | 缺少必要参数: redirect\_uri |
 | 400  | -10602 | 回调地址必须是合法的 HTTPS 地址   |
+| 400  | -10602 | 参数格式错误: scene          |
+| 400  | -10602 | 参数格式错误: scope          |
 | 400  | -10602 | 回调地址不在白名单内            |
 | 400  | -10602 | 开启登录放行不落库前请先开放外部用户    |
 | 400  | -10801 | 企业微信应用未配置，请联系管理员      |
 | 500  | -10901 | 服务内部错误                |
 
-### 2.2 授权码换取 Token `POST /api/v1/wework/self_hosted_qr/token_exchanges`
+### 2.2 授权码换取 Token `POST /api/v1/wework/self_hosted/token_exchanges`
 
-企业微信回调租户回调页后，由租户后端调用，核验企业微信身份并换取 UAIS Token。
+企业微信回调租户回调页后，由租户后端调用，核验企业微信身份并换取 UAIS Token。二维码与网页授权共用本接口，无需传 `scene`：UAIS 会原子消费 `state` 并读取其中记录的场景（`self_hosted_qr` / `self_hosted_oauth`）与 `scope`。
 
 **请求体：**
 
@@ -151,9 +192,9 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 
 1. 字段存在性（缺失 `-10601` «缺少必要参数: {field}»）与类型/非空（`-10602` «参数格式错误: {field}»）；
 2. `redirect_uri` 格式 → 应用配置（未配置写失败审计并返回 `-10801`）→ 未落库策略（`-10602`）→ 回调白名单（`-10602`）；
-3. 原子消费 `state`（同时匹配 `state`、`app_key`、`redirect_uri`、`mode=self_hosted_qr`、未使用、未过期）；失败写失败审计 `reason=state_invalid` 并返回 400 `-10602` «state 无效或已过期»；
-4. 调企业微信 `gettoken` / `auth/getuserinfo`（40001/42001 清缓存重试一次）；`userid` 存在按内部成员调用 `getuserdetail`，仅 `openid` 按外部联系人处理（不取详情）；身份为空返回 502 `-10802`；`40029`/`42007` 返回 400 `-10803`；
-5. 按应用未落库策略完成用户匹配/创建并签发 Token；
+3. 原子消费 `state`（同时匹配 `state`、`app_key`、`redirect_uri`、`mode ∈ {self_hosted_qr, self_hosted_oauth}`、未使用、未过期）；失败写失败审计 `reason=state_invalid` 并返回 400 `-10602` «state 无效或已过期»；
+4. 根据 `state` 记录的场景与 `scope` 调企业微信 `gettoken` / `auth/getuserinfo`（40001/42001 清缓存重试一次）；`userid` 存在按内部成员调用 `getuserdetail`（`snsapi_privateinfo` 授权时携带 `user_ticket`），仅 `openid` 按外部联系人处理（不取详情）；身份为空返回 502 `-10802`；`40029`/`42007` 返回 400 `-10803`；
+5. 按应用未落库策略完成用户匹配/创建并签发 Token；`scope` 与 `login_mode`（`self_hosted_qr` / `self_hosted_oauth`）写入 Token 与审计，新用户社交账号 `extra_data.scope` 记录授权 scope；
 6. 成功/失败均写审计。
 
 **成功响应 `data`：**
@@ -217,6 +258,8 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 
 临时身份 Token 仅可访问 `GET /api/v1/auth/me`、`GET/PUT /api/v1/auth/me/profile`、`POST /api/v1/auth/token/refresh`、`POST /api/v1/auth/logout`；其 refresh token 有效期由 `WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS` 控制（默认 7200 秒）。
 
+> 兼容说明：旧接口 `POST /api/v1/wework/self_hosted_qr/token_exchanges` 保留并以同一逻辑处理，同时接受 `self_hosted_qr` 与 `self_hosted_oauth` 两种 `state`。
+
 **失败示例：**
 
 | HTTP | code   | message                         | 说明                          |
@@ -245,7 +288,7 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | -10401 | 429       | 请求过于频繁（触发限流）                                        |
 | -10502 | 403       | 应用已被禁用                                              |
 | -10601 | 400       | 缺少必要参数                                              |
-| -10602 | 400       | 参数格式错误 / 状态无效 / 仅支持 POST（405）                       |
+| -10602 | 400       | 参数格式错误 / 场景或 scope 非法 / 状态无效 / 仅支持 POST（405）    |
 | -10801 | 400       | 企业微信应用未配置                                           |
 | -10802 | 502       | 企业微信 API 调用失败                                       |
 | -10803 | 400       | 企业微信授权码无效或已过期                                       |
@@ -263,14 +306,14 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | `login_sessions`  | `WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`  | 60 次/分钟/应用 |
 | `token_exchanges` | `WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT` | 30 次/分钟/应用 |
 
-窗口由 `WECHAT_WORK_RATE_LIMIT_WINDOW_SECONDS` 控制，默认 60 秒；超限返回 429 `-10401`。
+新接口 `/api/v1/wework/self_hosted/*` 与旧接口 `/api/v1/wework/self_hosted_qr/*` 共用上述限流配额。窗口由 `WECHAT_WORK_RATE_LIMIT_WINDOW_SECONDS` 控制，默认 60 秒；超限返回 429 `-10401`。
 
 ### 4.2 审计
 
 `token_exchanges` 成功/失败均写入 `AuditLog`：
 
 - `action`: `wechat_work.login`
-- `detail`: `{"result": "success" | "failure", "reason": "", "login_mode": "self_hosted_qr", "app_id": ..., "app_key": ...}` 等
+- `detail`: `{"result": "success" | "failure", "reason": "", "login_mode": "self_hosted_qr" | "self_hosted_oauth", "app_id": ..., "app_key": ...}` 等；在消费 `state` 之前即失败的记录 `login_mode` 为 `self_hosted`
 - `reason` 取值：`""`（成功）、`state_invalid`、`binding_required`、`wechat_auth_expired`、`wechat_api_error`、`wechat_not_configured`、`internal_error`
 
 审计内容脱敏，不记录 `code`、Token 与 Secret。
@@ -282,3 +325,4 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | 版本     | 日期         | 变更说明                                                                                   |
 | ------ | ---------- | -------------------------------------------------------------------------------------- |
 | V\_1.0 | 2026-12-19 | 首版：新增 `/api/v1/wework/*` 自托管二维码登录接口文档（签名鉴权、login\_sessions、token\_exchanges、错误码、限流与审计） |
+| V\_1.1 | 2026-12-22 | 统一 `self_hosted` 接口；`login_sessions` 新增 `scene`（`qr`/`oauth`）与 `scope` 按场景下发物料；新增网页授权 `self_hosted_oauth` 换取流程；旧 `self_hosted_qr/*` 路径兼容保留 |
