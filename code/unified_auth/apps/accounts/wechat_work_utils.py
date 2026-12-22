@@ -261,7 +261,7 @@ def consume_state_bound(
 
 def _append_query(redirect_uri, params):
     separator = "&" if "?" in redirect_uri else "?"
-    return f"{redirect_uri}{separator}{urlencode(params)}"
+    return f"{redirect_uri}{separator}{urlencode(params, doseq=True)}"
 
 
 def _redirect(url):
@@ -271,12 +271,18 @@ def _redirect(url):
     return response
 
 
-def redirect_with_tokens(state_record, access_token, refresh_token, persisted):
+def redirect_with_tokens(
+    state_record, access_token, refresh_token, persisted,
+    created_new_user=False, mismatched_fields=None,
+):
     params = {
         "access_token": access_token,
         "refresh_token": refresh_token,
         "persisted": "true" if persisted else "false",
+        "created_new_user": "true" if created_new_user else "false",
     }
+    if mismatched_fields:
+        params["mismatched_fields"] = list(mismatched_fields)
     if state_record.client_state:
         params["state"] = state_record.client_state
     return _redirect(_append_query(state_record.redirect_uri, params))

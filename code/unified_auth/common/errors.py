@@ -42,6 +42,7 @@ class ErrorCode:
     WECHAT_API_ERROR = -10802
     WECHAT_WORK_AUTH_EXPIRED = -10803
     WECHAT_WORK_BINDING_REQUIRED = -10804
+    WECHAT_WORK_LOGIN_DISABLED = -10805
 
     INTERNAL_ERROR = -10901
 
@@ -89,7 +90,8 @@ ERROR_MESSAGES = {
     ErrorCode.WECHAT_NOT_CONFIGURED: "微信应用未配置，请联系管理员",
     ErrorCode.WECHAT_API_ERROR: "微信API调用失败",
     ErrorCode.WECHAT_WORK_AUTH_EXPIRED: "企业微信授权码无效或已过期",
-    ErrorCode.WECHAT_WORK_BINDING_REQUIRED: "该手机号已存在 UAIS 账号，请先登录原账号后再绑定企业微信",
+    ErrorCode.WECHAT_WORK_BINDING_REQUIRED: "企业微信身份绑定冲突，请先登录原账号后再绑定企业微信",
+    ErrorCode.WECHAT_WORK_LOGIN_DISABLED: "企业微信登录已关闭，请联系管理员",
     ErrorCode.INTERNAL_ERROR: "服务内部错误",
     ErrorCode.SIGNUP_DISABLED: "平台开放注册未开启",
     ErrorCode.SIGNUP_CODE_INVALID: "验证码错误",

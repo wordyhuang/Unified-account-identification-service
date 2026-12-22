@@ -589,10 +589,16 @@ class TestWechatWorkUserResolution:
         user = User.objects.get(id=access["user_id"])
         assert user.tenant_id == tenant_default.id
         assert user.user_type == "internal"
-        assert user.username == f"wechat_work_{CORPID}_zhangsan"
+        assert user.username == "zhangsan"
         assert user.nickname == "张三"
         assert user.phone == "13800138000"
         assert user.last_login_at is not None
+        assert params["created_new_user"] == ["true"]
+        assert "mismatched_fields" not in params
+        assert user.has_usable_password()
+        assert user.password and user.password != ""
+        # 落库密码应为随机密码哈希，而非明文或空值
+        assert not user.password.startswith("13800138000")
         assert access["tenant_id"] == tenant_default.id
         social = SocialAccount.objects.get(provider="wechat_work", open_id=f"{CORPID}:zhangsan")
         assert social.user_id == user.id
@@ -601,6 +607,17 @@ class TestWechatWorkUserResolution:
         assert social.extra_data["identity_type"] == "internal"
         # 未携带 user_ticket → 调用 user/get 详情
         assert any("user/get" in c[1] for c in fake.calls if c[0] == "GET")
+
+    def test_new_user_password_meets_policy(self, monkeypatch):
+        monkeypatch.setenv("PASSWORD_MIN_LENGTH", "20")
+        monkeypatch.setenv("PASSWORD_MUST_HAVE_DIGIT", "true")
+        monkeypatch.setenv("PASSWORD_MUST_HAVE_UPPER", "true")
+        from apps.accounts.wechat_work_service import _generate_policy_password
+        password = _generate_policy_password()
+        assert len(password) >= 20
+        assert any(ch.isdigit() for ch in password)
+        assert any(ch.isupper() for ch in password)
+        assert any(ch.islower() for ch in password)
 
     def test_internal_privateinfo_detail_and_phone_match(self, api_client, ww_app, monkeypatch, tenant_default):
         existing = User.objects.create_user(
@@ -620,16 +637,25 @@ class TestWechatWorkUserResolution:
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
         _, params = location_params(resp)
-        # 手机号命中同租户已有账号时禁止自动合并，必须先用原账号登录后显式绑定
-        assert params["error_code"] == ["-10804"]
-        assert "access_token" not in params
+        # 手机号命中同租户已有账号时自动建立社交绑定并登录该已有用户
+        assert params["persisted"] == ["true"]
+        access = decode_access_token(params["access_token"][0])
+        assert access["user_id"] == existing.id
         assert User.objects.filter(tenant_id=tenant_default.id).count() == 1
-        assert not SocialAccount.objects.filter(
+        social = SocialAccount.objects.get(
             provider="wechat_work", open_id=f"{CORPID}:zhangsan"
-        ).exists()
+        )
+        assert social.user_id == existing.id
+        assert social.extra_data["identity_type"] == "internal"
         assert any(c[0] == "POST" and "getuserdetail" in c[1] for c in fake.calls)
         existing.refresh_from_db()
-        assert existing.last_login_at is None
+        assert existing.last_login_at is not None
+        assert existing.username == "existing_by_phone"
+        assert existing.nickname != "张三"
+        assert params["created_new_user"] == ["false"]
+        assert params["mismatched_fields"] == [
+            "username", "nickname", "avatar", "department", "email",
+        ]
 
     def test_social_account_match_updates_last_login(self, api_client, ww_app, monkeypatch, tenant_default):
         user = User.objects.create_user(
@@ -687,7 +713,7 @@ class TestWechatWorkUserResolution:
         resp = callback(api_client, state, code="CODE")
         _, params = location_params(resp)
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
-        assert user.username == f"wechat_work_{CORPID}_lisi"
+        assert user.username == "lisi"
         assert user.nickname == "李四"
         assert user.phone == "13900139000"
 
@@ -750,7 +776,7 @@ class TestWechatWorkUserResolution:
         assert params["persisted"] == ["true"]
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
         assert user.user_type == "external"
-        assert user.username == f"wechat_work_{CORPID}_oEXT123"
+        assert user.username == "oEXT123"
         assert user.nickname == "企业微信用户"
         assert user.phone is None
         assert not any("getuserdetail" in c[1] for c in fake.calls)
@@ -788,20 +814,52 @@ class TestWechatWorkUserResolution:
             open_id=f"{CORPID}:zhangsan", user_id=user_b.id,
         ).exists()
 
-    def test_username_conflict_append_suffix(self, api_client, ww_app, monkeypatch, tenant_default):
+    def test_username_case_insensitive_match_binds_existing(
+        self, api_client, ww_app, monkeypatch, tenant_default
+    ):
         existing = User.objects.create_user(
-            tenant=tenant_default,
-            username=f"wechat_work_{CORPID}_zhangsan",
+            tenant=tenant_default, username="ZhangSan",
             password="test1234", user_type="internal",
         )
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
+        assert resp.status_code == 302
         _, params = location_params(resp)
-        new_user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
+        assert params["persisted"] == ["true"]
+        access = decode_access_token(params["access_token"][0])
+        assert access["user_id"] == existing.id
+        assert User.objects.filter(tenant_id=tenant_default.id).count() == 1
+        social = SocialAccount.objects.get(
+            provider="wechat_work", open_id=f"{CORPID}:zhangsan"
+        )
+        assert social.user_id == existing.id
+        existing.refresh_from_db()
+        assert existing.last_login_at is not None
+        assert existing.username == "ZhangSan"
+        assert params["created_new_user"] == ["false"]
+        # 登录名命中大小写不敏感，但实际字符串不同需作为差异字段返回
+        assert "username" in params.get("mismatched_fields", [])
+
+    def test_username_conflict_with_inactive_user_append_suffix(
+        self, api_client, ww_app, monkeypatch, tenant_default
+    ):
+        existing = User.objects.create_user(
+            tenant=tenant_default, username="zhangsan",
+            password="test1234", user_type="internal", status=0,
+        )
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        _, _, state = authorize_and_state(api_client, ww_app)
+        resp = callback(api_client, state, code="CODE")
+        assert resp.status_code == 302
+        _, params = location_params(resp)
+        assert params["persisted"] == ["true"]
+        new_user = User.objects.get(
+            id=decode_access_token(params["access_token"][0])["user_id"]
+        )
         assert new_user.id != existing.id
         assert new_user.username != existing.username
-        assert new_user.username.startswith(f"wechat_work_{CORPID}_zhangsan_")
+        assert new_user.username.startswith("zhangsan_")
         assert len(new_user.username) <= 64
 
     def test_username_too_long_truncated(self, api_client, ww_app, monkeypatch):
@@ -812,7 +870,7 @@ class TestWechatWorkUserResolution:
         _, params = location_params(resp)
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
         assert len(user.username) <= 64
-        assert user.username.startswith(f"wechat_work_{CORPID}_")
+        assert user.username.startswith("u" * 50)
 
     def test_callback_login_audit_logged(self, api_client, ww_app, monkeypatch, tenant_default):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})

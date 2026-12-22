@@ -525,7 +525,7 @@
 
 - 写入审计：`action=admin.user.merge`，`resource_type=user`，`resource_id=<target_user_id>`，详情含 `target_user_id`、`source_user_id`、`moved_social_account_ids`、`moved_count`
 
-> 安全约束：合并必须由管理员显式调用，系统不会仅凭手机号自动合并 UAIS 账号；社交绑定唯一键为 `(tenant, provider, open_id)`，同一企微身份不可绑定同租户多个用户；迁移过程中若发生唯一约束冲突，事务整体回滚。
+> 安全约束：用户数据合并必须由管理员显式调用，系统不会自动迁移用户资料或密码（企业微信登录时的手机号 / 登录名匹配仅自动建立社交绑定并登录已有用户）；社交绑定唯一键为 `(tenant, provider, open_id)`，同一企微身份不可绑定同租户多个用户；迁移过程中若发生唯一约束冲突，事务整体回滚。
 
 ---
 

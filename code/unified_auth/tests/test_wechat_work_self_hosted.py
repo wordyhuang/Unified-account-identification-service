@@ -437,7 +437,7 @@ class TestTokenExchanges:
         assert data["token_type"] == "Bearer"
         assert resp["Cache-Control"] == "no-store"
         assert data["user"]["tenant_id"] == ww_app.tenant_id
-        assert data["user"]["username"].startswith(f"wechat_work_{CORPID}_zhangsan")
+        assert data["user"]["username"] == "zhangsan"
 
         access = decode_access_token(data["access_token"])
         refresh = decode_access_token(data["refresh_token"])
@@ -582,8 +582,8 @@ class TestTokenExchanges:
         assert audit.detail["reason"] == "state_invalid"
         assert audit.detail["app_key"] == ww_app.app_key
 
-    def test_phone_conflict_no_auto_merge(self, api_client, ww_app,
-                                          tenant_default, monkeypatch):
+    def test_phone_match_auto_binds_existing_user(self, api_client, ww_app,
+                                                  tenant_default, monkeypatch):
         patch_wechat(monkeypatch)
         existing = User.objects.create_user(
             tenant=tenant_default, username="existing_phone",
@@ -593,18 +593,50 @@ class TestTokenExchanges:
         resp = post_signed(api_client, ww_app, EXCHANGE_PATH, {
             "code": "CODE_1", "state": state, "redirect_uri": REDIRECT_URI,
         })
-        assert resp.status_code == 409
+        assert resp.status_code == 200
         body = _json(resp)
-        assert body["code"] == -10804
+        assert body["code"] == 0
+        assert body["data"]["user"]["id"] == existing.id
+        assert body["data"]["persisted"] is True
+        assert body["data"]["created_new_user"] is False
+        assert body["data"]["mismatched_fields"] == [
+            "username", "nickname", "avatar", "department", "email",
+        ]
         assert User.objects.filter(tenant_id=tenant_default.id).count() == 1
-        assert not SocialAccount.objects.filter(
+        social = SocialAccount.objects.get(
             provider="wechat_work", open_id=f"{CORPID}:zhangsan"
-        ).exists()
+        )
+        assert social.user_id == existing.id
         existing.refresh_from_db()
-        assert existing.last_login_at is None
+        assert existing.last_login_at is not None
         audit = AuditLog.objects.filter(action="wechat_work.login").latest("id")
-        assert audit.detail["result"] == "failure"
-        assert audit.detail["reason"] == "binding_required"
+        assert audit.actor_id == existing.id
+        assert audit.detail["result"] == "success"
+
+    def test_social_bound_login_returns_mismatched_fields(self, api_client, ww_app,
+                                                         tenant_default, monkeypatch):
+        patch_wechat(monkeypatch)
+        user = User.objects.create_user(
+            tenant=tenant_default, username="zhangsan",
+            password="test1234", nickname="旧昵称", avatar="",
+            department="", email=None, phone="13800138000",
+            user_type="internal",
+        )
+        SocialAccount.objects.create(
+            user=user, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", identity_type="internal",
+        )
+        state = create_self_hosted_state(api_client, ww_app)
+        resp = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_1", "state": state, "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 200
+        data = _json(resp)["data"]
+        assert data["persisted"] is True
+        assert data["created_new_user"] is False
+        assert data["mismatched_fields"] == [
+            "nickname", "avatar", "department", "email",
+        ]
 
     def test_pass_without_persist_returns_transient(self, api_client, pass_app,
                                                     monkeypatch):
@@ -616,6 +648,8 @@ class TestTokenExchanges:
         assert resp.status_code == 200
         data = _json(resp)["data"]
         assert data["persisted"] is False
+        assert data["created_new_user"] is False
+        assert data["mismatched_fields"] == []
         assert data["user"] is None
         access = decode_access_token(data["access_token"])
         refresh = decode_access_token(data["refresh_token"])
@@ -640,6 +674,8 @@ class TestTokenExchanges:
         assert resp.status_code == 200
         data = _json(resp)["data"]
         assert data["persisted"] is True
+        assert data["created_new_user"] is True
+        assert data["mismatched_fields"] == []
         assert data["user"]["user_type"] == "external"
         social = SocialAccount.objects.get(
             provider="wechat_work", open_id=f"{CORPID}:OPENID_X"
@@ -1517,31 +1553,20 @@ class TestSelfHostedBind:
         )
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
 
-        # 1) 手机号命中同租户已有用户：不自动合并，返回需绑定引导
+        # 1) 手机号命中同租户已有用户：自动建立社交绑定并登录该已有用户
         state1 = create_self_hosted_state(api_client, ww_app)
-        conflict = post_signed(
+        login1 = post_signed(
             api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH,
             {"code": "CODE", "state": state1, "redirect_uri": REDIRECT_URI},
         )
-        assert conflict.status_code == 409
-        assert _json(conflict)["code"] == -10804
-        assert SocialAccount.objects.filter(user=normal_user).count() == 0
+        body1 = _json(login1)
+        assert login1.status_code == 200, body1
+        assert body1["data"]["user"]["id"] == normal_user.id
+        assert body1["data"]["persisted"] is True
+        first_social = SocialAccount.objects.get(user=normal_user)
+        assert first_social.open_id == f"{CORPID}:zhangsan"
 
-        # 2) 用户自助绑定第一个企微身份
-        token1 = _user_access_token(normal_user, ww_app)
-        bind_state1, _ = _create_bind_state(api_client, ww_app, token1)
-        bind1 = _post_signed_auth(
-            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
-            {"code": "CODE", "state": bind_state1,
-             "redirect_uri": REDIRECT_URI},
-            token1,
-        )
-        assert bind1.status_code == 200, _json(bind1)
-        assert _json(bind1)["data"]["social_account"]["open_id"] == (
-            f"{CORPID}:zhangsan"
-        )
-
-        # 3) 同租户同 CorpID 另一 AgentId 应用直接登录到已有用户
+        # 2) 同租户同 CorpID 另一 AgentId 应用直接登录到已有用户
         state2 = create_self_hosted_state(api_client, same_corp_app)
         login_same_corp = post_signed(
             api_client, same_corp_app, SELF_HOSTED_EXCHANGE_PATH,
@@ -1555,33 +1580,21 @@ class TestSelfHostedBind:
             body2["data"]["access_token"]
         )["user_id"] == normal_user.id
 
-        # 4) 不同 CorpID 应用手机号命中已有用户，仍走绑定引导
+        # 3) 不同 CorpID 应用手机号命中已有用户，自动绑定第二个企微身份
         state3 = create_self_hosted_state(api_client, other_corp_app)
-        conflict2 = post_signed(
+        login2 = post_signed(
             api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
             {"code": "CODE", "state": state3, "redirect_uri": REDIRECT_URI},
         )
-        assert conflict2.status_code == 409
-        assert _json(conflict2)["code"] == -10804
-
-        # 5) 绑定第二个企业身份后，同一用户持有两个企微绑定
-        token2 = _user_access_token(normal_user, other_corp_app)
-        bind_state2, _ = _create_bind_state(
-            api_client, other_corp_app, token2
-        )
-        bind2 = _post_signed_auth(
-            api_client, other_corp_app, SELF_HOSTED_BINDINGS_PATH,
-            {"code": "CODE", "state": bind_state2,
-             "redirect_uri": REDIRECT_URI},
-            token2,
-        )
-        assert bind2.status_code == 200, _json(bind2)
-        assert _json(bind2)["data"]["social_account"]["open_id"] == (
-            "ww_other_corp:zhangsan"
-        )
+        body3 = _json(login2)
+        assert login2.status_code == 200, body3
+        assert body3["data"]["user"]["id"] == normal_user.id
         assert SocialAccount.objects.filter(user=normal_user).count() == 2
+        assert SocialAccount.objects.filter(
+            user=normal_user, open_id="ww_other_corp:zhangsan"
+        ).exists()
 
-        # 6) 再次通过不同企业应用登录，直接命中已绑定用户
+        # 4) 再次通过不同企业应用登录，直接命中已绑定用户
         state4 = create_self_hosted_state(api_client, other_corp_app)
         login_other = post_signed(
             api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,

@@ -44,6 +44,7 @@ class Application(models.Model):
     wechat_work_corpid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信CorpID")
     wechat_work_agentid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信AgentId")
     wechat_work_secret = EncryptedCharField(max_length=512, null=True, blank=True, verbose_name="企业微信Secret")
+    wechat_work_login_enabled = models.BooleanField(default=True, verbose_name="企业微信登录启用")
 
     UNPERSISTED_USER_POLICY_CHOICES = (
         ("auto_create", "自动创建本地用户"),

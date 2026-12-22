@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-12-19 10:00:00
-> **最后修改时间**: 2026-12-22 14:55:41
-> **当前版本**: V\_1.3
+> **最后修改时间**: 2026-12-22 21:06:10
+> **当前版本**: V\_1.5
 > **适用对象**: 接入租户自托管企业微信登录（二维码 / 网页授权）及多企微账号绑定的租户后端开发者、AI Agent
 > **核心目标**: 提供 `/api/v1/wework/*` 自托管企业微信登录与自助绑定接口的完整签名规范、按场景下发物料、入参出参与错误码定义，并说明 UAIS 托管绑定页（整页跳转）接入方式
-> **文档简略描述**: V1.3：新增 `POST /api/v1/wework/self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`），支持绑定前强制二次验证（密码 / 短信，无可用方式时降级）与整页跳转授权，回调完成绑定后 302 回跳应用并携带 `wework_bind` 结果；多应用按租户内 `CorpID + AgentId` 唯一；托管登录接口见 API\_01\_AUTH §2.15
+> **文档简略描述**: V1.5：新增登录诊断返回字段 `created_new_user`（本次是否实际新建用户）与 `mismatched_fields`（未新建用户时企业微信映射字段与已有用户字段不一致的字段名列表，空值与 `null` 视为一致，仅诊断不影响登录结果）；V1.4：调整企业微信登录新用户落库规则（未命中社交绑定时先按手机号、再按企业微信账号与 UAIS 登录名大小写不敏感匹配同租户已有用户，命中则自动建立绑定并登录，未命中则按企业微信字段映射创建新用户并生成符合密码策略的随机密码）；V1.3：新增 `POST /api/v1/wework/self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`），支持绑定前强制二次验证（密码 / 短信，无可用方式时降级）与整页跳转授权，回调完成绑定后 302 回跳应用并携带 `wework_bind` 结果；多应用按租户内 `CorpID + AgentId` 唯一；托管登录接口见 API\_01\_AUTH §2.15
 
 ***
 
@@ -197,7 +197,7 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 2. `redirect_uri` 格式 → 应用配置（未配置写失败审计并返回 `-10801`）→ 未落库策略（`-10602`）→ 回调白名单（`-10602`）；
 3. 原子消费 `state`（同时匹配 `state`、`app_key`、`redirect_uri`、`mode ∈ {self_hosted_qr, self_hosted_oauth}`、未使用、未过期）；失败写失败审计 `reason=state_invalid` 并返回 400 `-10602` «state 无效或已过期»；
 4. 根据 `state` 记录的场景与 `scope` 调企业微信 `gettoken` / `auth/getuserinfo`（40001/42001 清缓存重试一次）；`userid` 存在按内部成员调用 `getuserdetail`（`snsapi_privateinfo` 授权时携带 `user_ticket`），仅 `openid` 按外部联系人处理（不取详情）；身份为空返回 502 `-10802`；`40029`/`42007` 返回 400 `-10803`；
-5. 按应用未落库策略完成用户匹配/创建并签发 Token；`scope` 与 `login_mode`（`self_hosted_qr` / `self_hosted_oauth`）写入 Token 与审计，新用户社交账号 `extra_data.scope` 记录授权 scope；
+5. 按应用未落库策略完成用户匹配/创建并签发 Token；未命中已有社交绑定时，先按企业微信手机号匹配同租户正常用户，再按企业微信账号（`userid` / `openid`）与 UAIS 登录名（大小写不敏感）匹配同租户正常用户，命中则自动建立社交绑定并登录该已有用户；均未命中则创建新用户（`userid` / `openid` → `username`，`name` → `nickname`，`avatar` → `avatar`，`department_name` → `department`，`email` → `email`，`mobile` → `phone`，身份类型 → `user_type`，并按当前密码策略生成随机密码哈希落库）；命中已有用户（含社交绑定命中与手机号/登录名匹配命中）时，将企业微信映射字段与已有用户字段比对（空值与 `null` 视为一致），返回 `created_new_user=false` 与不一致字段名 `mismatched_fields`（仅诊断信息，不影响登录结果）；新建用户时 `created_new_user=true`、`mismatched_fields=[]`；`scope` 与 `login_mode`（`self_hosted_qr` / `self_hosted_oauth`）写入 Token 与审计，新用户社交账号 `extra_data.scope` 记录授权 scope；
 6. 成功/失败均写审计。
 
 **成功响应 `data`：**
@@ -209,6 +209,8 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | `token_type`    | string         | 固定 `Bearer`            |
 | `expires_in`    | int            | Access Token 有效期（秒）    |
 | `persisted`     | bool           | 是否为落库用户；`false` 表示临时身份 |
+| `created_new_user` | bool        | 本次登录是否实际新建了用户                 |
+| `mismatched_fields` | string[]   | 未新建用户时，企业微信映射字段与已有用户字段不一致的字段名列表（`username` / `nickname` / `avatar` / `department` / `email` / `phone`），空值与 `null` 视为一致；新建用户或临时身份为空数组 |
 | `user`          | object \| null | 落库用户信息，临时身份为 `null`    |
 
 `user` 字段：
@@ -231,10 +233,12 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
     "token_type": "Bearer",
     "expires_in": 7200,
     "persisted": true,
+    "created_new_user": true,
+    "mismatched_fields": [],
     "user": {
       "id": 12,
       "tenant_id": 1,
-      "username": "wechat_work_wwxxx_zhangsan",
+      "username": "zhangsan",
       "nickname": "张三",
       "user_type": "internal"
     }
@@ -254,6 +258,8 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
     "token_type": "Bearer",
     "expires_in": 7200,
     "persisted": false,
+    "created_new_user": false,
+    "mismatched_fields": [],
     "user": null
   }
 }
@@ -273,15 +279,14 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | 400  | -10602 | 回调地址不在白名单内                      | redirect\_uri 与白名单不一致       |
 | 400  | -10801 | 企业微信应用未配置，请联系管理员                | 应用未配置 CorpID/AgentId/Secret |
 | 400  | -10803 | 企业微信授权码无效或已过期                   | 企业微信侧 errcode 40029/42007   |
-| 409  | -10804 | 该手机号已存在 UAIS 账号，请先登录原账号后再绑定企业微信 | 禁止按手机号自动合并                  |
-| 409  | -10804 | 企业微信身份绑定冲突，请联系管理员               | 同一 open\_id 已绑定其他内部/外部身份类型  |
+| 409  | -10804 | 企业微信身份绑定冲突，请联系管理员               | 同一 open\_id 已绑定其他内部/外部身份类型或唯一键冲突  |
 | 502  | -10802 | 企业微信API调用失败                     | 企业微信接口异常或身份为空               |
 | 500  | -10901 | 服务内部错误                          | Secret 解密失败/未预期异常           |
 | 503  | -10901 | 服务暂时不可用，请稍后再试                   | 安全缓存不可用                     |
 
 ### 2.3 创建自助绑定会话 `POST /api/v1/wework/self_hosted/bind_sessions`
 
-已登录用户将新的企业微信身份绑定到当前 UAIS 账号时调用，用于获取二维码或网页授权物料。适用于“同一租户配置多个企业微信应用 / 多个企微号，或手机号冲突时不自动合并、需登录后显式绑定”的场景。
+已登录用户将新的企业微信身份绑定到当前 UAIS 账号时调用，用于获取二维码或网页授权物料。适用于“同一租户配置多个企业微信应用 / 多个企微号，或需主动将新的企业微信身份绑定到当前账号”的场景。
 
 **鉴权**：应用签名请求头 + `Authorization: Bearer <当前用户 access_token>`。Token 必须为有效的 access token、非临时身份（`persisted=true`）、未撤销、用户状态正常，且 Token 租户与当前应用租户一致。
 
@@ -445,7 +450,7 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | -10801 | 400       | 企业微信应用未配置                                           |
 | -10802 | 502       | 企业微信 API 调用失败                                       |
 | -10803 | 400       | 企业微信授权码无效或已过期                                       |
-| -10804 | 409       | 手机号已存在 UAIS 账号或企业微信身份绑定冲突                           |
+| -10804 | 409       | 企业微信身份绑定冲突                                   |
 | -10901 | 500 / 503 | 服务内部错误 / 安全缓存不可用                                    |
 
 ***
@@ -551,3 +556,5 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | V\_1.1 | 2026-12-22 | 统一 `self_hosted` 接口；`login_sessions` 新增 `scene`（`qr`/`oauth`）与 `scope` 按场景下发物料；新增网页授权 `self_hosted_oauth` 换取流程；旧 `self_hosted_qr/*` 路径兼容保留                  |
 | V\_1.2 | 2026-12-22 | 新增 `self_hosted/bind_sessions` 与 `self_hosted/bindings` 自助绑定接口（应用签名 + 用户 Bearer 双鉴权）；支持同租户多企微应用 / 多企微号绑定与 `wechat_work.bind` 审计；补充绑定 `state` 模式隔离与错误码       |
 | V\_1.3 | 2026-12-22 | 新增 `self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`）：绑定前强制二次验证（密码 / 短信，无可用方式时降级）、整页跳转授权、回调完成绑定并 302 回跳应用携带 `wework_bind` 结果；补充回调地址环境变量与限流配置 |
+| V\_1.4 | 2026-12-22 | 调整企业微信登录新用户落库规则：未命中社交绑定时先按手机号、再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户已有用户并自动建立绑定；均未命中时按企业微信字段映射创建新用户（`username` 取 `userid` / `openid`） |
+| V\_1.5 | 2026-12-22 | 登录成功响应新增 `created_new_user`（本次是否实际新建用户）与 `mismatched_fields`（未新建用户时，映射字段 `username` / `nickname` / `avatar` / `department` / `email` / `phone` 与已有用户不一致的字段名列表；空值与 `null` 视为一致；新建用户与临时身份为 `[]`）；明确二者仅作诊断、不影响登录结果；同步成功响应示例与字段说明 |

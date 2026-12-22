@@ -123,6 +123,22 @@ class TestAdminPanelTemplatesRender:
         assert "quota-limit-hint" in html
         assert "tenant-quota" in html
 
+    def test_applications_page_wechat_work_config_guide_is_current(self, api_client):
+        resp = api_client.get("/admin-panel/applications/")
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "以上三项须全部填写后才能发起企业微信登录与企业微信绑定" in html
+        assert "WECHAT_WORK_BIND_CALLBACK_URL" in html
+        assert "需配置项" in html
+        assert "按业务选择接入方式" in html
+        assert "/api/v1/wework/self_hosted/bind_tickets" in html
+        assert "/api/v1/wework/self_hosted/bind_sessions" in html
+        assert "/api/v1/admin/wechat-work-bind-codes" in html
+        assert "document/apis/API_06_WEWORK.md" in html
+        assert "document/apis/API_01_AUTH.md" in html
+        assert "document/apis/API_03_ADMIN.md" in html
+        assert ".wechat-guide-tabs .el-tabs__content { height: 420px; overflow-y: auto;" in html
+
     def test_users_page_has_empty_and_limit_hint(self, api_client):
         resp = api_client.get("/admin-panel/users/")
         assert resp.status_code == 200

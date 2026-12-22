@@ -1,6 +1,7 @@
 import logging
 import re
 import secrets
+import string
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -88,13 +89,32 @@ def validate_redirect_uri_format(redirect_uri):
 def _unique_username_in_tenant(tenant_id, base_username):
     max_length = 64
     if len(base_username) <= max_length and \
-            not User.objects.filter(tenant_id=tenant_id, username=base_username).exists():
+            not User.objects.filter(
+                tenant_id=tenant_id, username__iexact=base_username
+            ).exists():
         return base_username
     while True:
         suffix = "_" + secrets.token_hex(2)
         candidate = base_username[: max_length - len(suffix)] + suffix
-        if not User.objects.filter(tenant_id=tenant_id, username=candidate).exists():
+        if not User.objects.filter(
+            tenant_id=tenant_id, username__iexact=candidate
+        ).exists():
             return candidate
+
+
+def _find_existing_user_for_wechat_work(tenant_id, identity_value, mobile):
+    """按手机号、企业微信账号（登录名大小写不敏感）匹配同租户已有正常用户"""
+    if mobile:
+        user = User.objects.filter(
+            tenant_id=tenant_id, phone=mobile, status=1
+        ).first()
+        if user is not None:
+            return user
+    if identity_value:
+        return User.objects.filter(
+            tenant_id=tenant_id, username__iexact=identity_value, status=1
+        ).first()
+    return None
 
 
 def get_identity_with_retry(app, code):
@@ -191,25 +211,70 @@ def _save_social_identity_type(social, identity_type):
         )
 
 
+def _generate_policy_password():
+    """按当前密码策略生成随机密码，保证含大写、小写、数字、符号"""
+    from apps.saas.services import get_password_policy
+
+    policy = get_password_policy()
+    length = max(16, policy["min_length"])
+    symbols = "!@#$%^&*"
+    pools = [string.ascii_uppercase, string.ascii_lowercase, string.digits, symbols]
+    chars = [secrets.choice(pool) for pool in pools]
+    all_chars = string.ascii_letters + string.digits + symbols
+    chars += [secrets.choice(all_chars) for _ in range(length - len(chars))]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+MAPPED_COMPARE_FIELDS = (
+    "username", "nickname", "avatar", "department", "email", "phone",
+)
+
+
+def _mapped_user_profile(identity_value, identity_type, detail, mobile):
+    """企业微信字段到 UAIS 用户字段的映射"""
+    return {
+        "username": identity_value or "",
+        "nickname": detail.get("name") or "企业微信用户",
+        "avatar": detail.get("avatar") or "",
+        "department": detail.get("department_name") or "",
+        "email": detail.get("email") or None,
+        "phone": mobile,
+        "user_type": "internal" if identity_type == "internal" else "external",
+    }
+
+
+def _normalize_compare_value(value):
+    return "" if value is None else str(value)
+
+
+def _compare_mapped_profile(user, mapped_profile):
+    return [
+        field for field in MAPPED_COMPARE_FIELDS
+        if _normalize_compare_value(getattr(user, field))
+        != _normalize_compare_value(mapped_profile[field])
+    ]
+
+
 def _create_user_and_social(
     tenant, corpid, identity, identity_type, identity_value,
     detail, scope, mobile, social_open_id,
 ):
-    username = _unique_username_in_tenant(
-        tenant.id, f"wechat_work_{corpid}_{identity_value}"
-    )
+    username = _unique_username_in_tenant(tenant.id, identity_value)
+    profile = _mapped_user_profile(identity_value, identity_type, detail, mobile)
     check_quota(tenant, "max_users")
     try:
         with transaction.atomic():
-            user = User.objects.create(
-                tenant_id=tenant.id,
+            user = User.objects.create_user(
+                tenant=tenant,
                 username=username,
-                nickname=detail.get("name") or "企业微信用户",
-                avatar=detail.get("avatar") or "",
-                department=detail.get("department_name") or "",
-                email=detail.get("email") or None,
-                phone=mobile,
-                user_type="internal" if identity_type == "internal" else "external",
+                password=_generate_policy_password(),
+                nickname=profile["nickname"],
+                avatar=profile["avatar"],
+                department=profile["department"],
+                email=profile["email"],
+                phone=profile["phone"],
+                user_type=profile["user_type"],
             )
             SocialAccount.objects.create(
                 tenant_id=tenant.id,
@@ -222,6 +287,34 @@ def _create_user_and_social(
             return user
     except IntegrityError:
         # 并发创建或唯一键冲突：回查已创建的社交账号绑定，否则按绑定冲突处理
+        social = SocialAccount.objects.filter(
+            tenant_id=tenant.id,
+            provider="wechat_work",
+            open_id=social_open_id,
+        ).select_related("user").first()
+        if social is None:
+            raise WeChatWorkLoginError(
+                ErrorCode.WECHAT_WORK_BINDING_REQUIRED, http_status=409
+            )
+        _save_social_identity_type(social, identity_type)
+        return social.user
+
+
+def _bind_social_account_to_user(
+    tenant, user, corpid, identity, identity_type, scope, social_open_id,
+):
+    try:
+        with transaction.atomic():
+            SocialAccount.objects.create(
+                tenant_id=tenant.id,
+                user=user,
+                provider="wechat_work",
+                open_id=social_open_id,
+                identity_type=identity_type,
+                extra_data=_build_social_extra(corpid, identity, identity_type, scope),
+            )
+        return user
+    except IntegrityError:
         social = SocialAccount.objects.filter(
             tenant_id=tenant.id,
             provider="wechat_work",
@@ -271,6 +364,8 @@ def _build_transient_result(
         "token_type": "Bearer",
         "expires_in": int(settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60),
         "persisted": False,
+        "created_new_user": False,
+        "mismatched_fields": [],
         "user": None,
     }
 
@@ -296,6 +391,7 @@ def complete_wechat_work_login(
         open_id=social_open_id,
     ).select_related("user").first()
 
+    created_new_user = False
     if social:
         _save_social_identity_type(social, identity_type)
         user = social.user
@@ -309,16 +405,26 @@ def complete_wechat_work_login(
             app, tenant, identity_type, identity_value, detail, mobile, login_mode
         )
     else:
-        # 禁止仅凭企业微信手机号自动合并已有 UAIS 账号
-        if mobile and User.objects.filter(
-            tenant_id=tenant.id, phone=mobile, status=1
-        ).exists():
-            raise WeChatWorkLoginError(
-                ErrorCode.WECHAT_WORK_BINDING_REQUIRED, http_status=409
+        existing_user = _find_existing_user_for_wechat_work(
+            tenant.id, identity_value, mobile
+        )
+        if existing_user is not None:
+            user = _bind_social_account_to_user(
+                tenant, existing_user, corpid, identity, identity_type, scope,
+                social_open_id,
             )
-        user = _create_user_and_social(
-            tenant, corpid, identity, identity_type, identity_value,
-            detail, scope, mobile, social_open_id,
+        else:
+            user = _create_user_and_social(
+                tenant, corpid, identity, identity_type, identity_value,
+                detail, scope, mobile, social_open_id,
+            )
+            created_new_user = True
+
+    if created_new_user:
+        mismatched_fields = []
+    else:
+        mismatched_fields = _compare_mapped_profile(
+            user, _mapped_user_profile(identity_value, identity_type, detail, mobile)
         )
 
     user.last_login_at = timezone.now()
@@ -349,6 +455,8 @@ def complete_wechat_work_login(
         "token_type": "Bearer",
         "expires_in": int(settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60),
         "persisted": True,
+        "created_new_user": created_new_user,
+        "mismatched_fields": mismatched_fields,
         "user": {
             "id": user.id,
             "tenant_id": user.tenant_id,

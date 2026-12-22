@@ -133,6 +133,11 @@ def _subject_active(ticket):
     return True
 
 
+def _login_disabled(ticket):
+    """应用关闭企业微信登录后阻断托管绑定流程（保留已有配置与绑定信息）。"""
+    return not ticket.app.wechat_work_login_enabled
+
+
 def _get_ticket_from_cookie(request):
     token = request.COOKIES.get(BIND_COOKIE_NAME)
     if not token or len(token) > 256:
@@ -206,6 +211,8 @@ def _error_page(request, message, status=400):
 def _render_bind_state(request, ticket, error_message="", status=200):
     if not _subject_active(ticket):
         return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+    if _login_disabled(ticket):
+        return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     context = _base_context(ticket)
     context["error_message"] = error_message
     if ticket.verified_at is None:
@@ -258,6 +265,8 @@ def _enter_from_ticket(request, raw_ticket):
         return _error_page(request, "绑定链接已使用，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
         return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+    if _login_disabled(ticket):
+        return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
 
     session_token = secrets.token_urlsafe(32)
     updated = WeChatWorkBindTicket.objects.filter(
@@ -297,6 +306,8 @@ def bind_verify_password(request):
         return _error_page(request, "绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
         return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+    if _login_disabled(ticket):
+        return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     if ticket.verified_at is not None:
         return _redirect_page(BIND_PAGE_PATH)
     password_available, _sms_available = _verification_options(ticket)
@@ -344,6 +355,12 @@ def bind_sms_send(request):
         return _json_error("绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
         return _json_error("应用、租户或账号状态异常，无法继续绑定", status=403)
+    if _login_disabled(ticket):
+        return _json_error(
+            "企业微信登录已关闭，无法继续绑定",
+            status=403,
+            code=ErrorCode.WECHAT_WORK_LOGIN_DISABLED,
+        )
     if ticket.verified_at is not None:
         return _json_error("二次验证已通过，无需重复发送验证码", status=400)
     _password_available, sms_available = _verification_options(ticket)
@@ -374,6 +391,8 @@ def bind_verify_sms(request):
         return _error_page(request, "绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
         return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+    if _login_disabled(ticket):
+        return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     if ticket.verified_at is not None:
         return _redirect_page(BIND_PAGE_PATH)
     _password_available, sms_available = _verification_options(ticket)
@@ -429,6 +448,8 @@ def bind_start(request):
         return _error_page(request, "绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
         return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+    if _login_disabled(ticket):
+        return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     if ticket.verified_at is None:
         return _redirect_page(BIND_PAGE_PATH)
 
@@ -528,6 +549,10 @@ def bind_callback(request):
     if not _subject_active(ticket):
         return _finish_bind_error(
             ticket, ErrorCode.USER_ACCESS_DENIED, "应用、租户或账号状态异常，无法继续绑定"
+        )
+    if _login_disabled(ticket):
+        return _finish_bind_error(
+            ticket, ErrorCode.WECHAT_WORK_LOGIN_DISABLED, "企业微信登录已关闭，无法继续绑定"
         )
 
     app = ticket.app
