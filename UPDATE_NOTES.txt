@@ -44,6 +44,9 @@
   - applications: 0014_wechat_work_corpid_unique.py
   - applications: 0015_tenant_wechat_work_config_unique.py
   - applications: 0016_application_wechat_work_login_enabled.py
+  - applications: 0017_application_auto_group_ids.py
+  - applications: 0018_rename_auto_group_ids_wechat_work_auto_group_ids.py
+  - applications: 0019_alter_application_wechat_work_auto_group_ids.py
   - audit: 0001_initial.py
   - audit: 0002_alter_auditlog_tenant.py
   - invites: 0001_initial.py

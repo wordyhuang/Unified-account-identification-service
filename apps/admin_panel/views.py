@@ -167,6 +167,7 @@ def _app_serialize(a):
         "wechat_work_secret": "***" if a.wechat_work_secret else "",
         "wechat_work_login_enabled": a.wechat_work_login_enabled,
         "unpersisted_user_policy": a.unpersisted_user_policy or "auto_create",
+        "wechat_work_auto_group_ids": a.wechat_work_auto_group_ids or [],
         "status": a.status,
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "updated_at": a.updated_at.isoformat() if a.updated_at else None,
@@ -793,6 +794,26 @@ def app_detail_view(request, app_id):
             error(ErrorCode.PARAM_INVALID, message="开启登录放行不落库前请先开放外部用户"),
             status=400,
         )
+
+    # 企业微信自动落库用户组：必须为当前租户启用中的用户组，去重后保存
+    if data.get("wechat_work_auto_group_ids") is not None:
+        from apps.users.models import UserGroup
+        group_ids = list(dict.fromkeys(data["wechat_work_auto_group_ids"]))
+        valid_ids = set(
+            UserGroup.objects.filter(
+                tenant_id=request.tenant_id, id__in=group_ids, status=True,
+            ).values_list("id", flat=True)
+        )
+        invalid_ids = [gid for gid in group_ids if gid not in valid_ids]
+        if invalid_ids:
+            return Response(
+                error(
+                    ErrorCode.PARAM_INVALID,
+                    message=f"企业微信自动落库用户组不存在、已禁用或不属于当前租户：{invalid_ids}",
+                ),
+                status=400,
+            )
+        data["wechat_work_auto_group_ids"] = group_ids
 
     # 同一租户内同一企业微信 (CorpID, AgentId) 组合只能配置在一个应用下
     merged_corpid = data["wechat_work_corpid"] if "wechat_work_corpid" in data else app.wechat_work_corpid

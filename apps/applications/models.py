@@ -56,6 +56,11 @@ class Application(models.Model):
         default="auto_create",
         verbose_name="未落库用户处理方式",
     )
+    wechat_work_auto_group_ids = CompatibleJSONField(
+        null=True, blank=True, default=list,
+        verbose_name="企业微信自动落库用户组ID列表",
+        help_text="企业微信登录自动创建新用户时自动加入的用户组ID列表",
+    )
 
     status = models.BooleanField(default=True, verbose_name="状态")
     created_at = models.DateTimeField(auto_now_add=True)
