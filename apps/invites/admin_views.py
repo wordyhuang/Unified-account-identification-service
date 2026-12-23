@@ -17,8 +17,8 @@ from apps.invites.appearance import (
 )
 from apps.invites.fields import FIELD_REGISTRY
 from apps.invites.models import (
-    InviteCode, ProfileCompletionCode, RegistrationApplication, WechatBindCode,
-    generate_code, generate_short_code,
+    InviteCode, ProfileCompletionCode, RegistrationApplication,
+    WechatBindCode, generate_code, generate_short_code,
 )
 from apps.invites.services import provision_invite_user, restore_extra_values
 from common.errors import ErrorCode
@@ -33,6 +33,11 @@ def _links(request, code, short_code, page_path):
         "page_url": request.build_absolute_uri(f"{page_path}/{code}"),
         "short_url": request.build_absolute_uri(f"/s/{short_code}"),
     }
+
+
+def _bind_links(request, short_code):
+    """生成绑定码短链接（域名取当前请求），用于管理端展示与生成绑定二维码。"""
+    return {"short_url": request.build_absolute_uri(f"/s/{short_code}")}
 
 
 def _invite_serialize(obj, request):
@@ -671,7 +676,7 @@ def completion_code_detail_view(request, code_id):
 # ==================== 微信绑定码管理 ====================
 
 
-def _wechat_serialize(obj):
+def _wechat_serialize(obj, request):
     data = {
         "id": obj.id,
         "code": obj.code,
@@ -687,6 +692,7 @@ def _wechat_serialize(obj):
         "created_by": obj.created_by,
         "created_at": obj.created_at,
     }
+    data.update(_bind_links(request, obj.short_code))
     return data
 
 
@@ -710,7 +716,7 @@ def wechat_bind_codes_view(request):
         total = qs.count()
         items = qs[(page - 1) * page_size: page * page_size]
         return Response(success({
-            "items": [_wechat_serialize(o) for o in items],
+            "items": [_wechat_serialize(o, request) for o in items],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -781,7 +787,7 @@ def wechat_bind_codes_view(request):
         resource_id=obj.id,
         detail={"mode": mode, "username": user.username if user else None, "short_code": obj.short_code},
     )
-    return Response(success(_wechat_serialize(obj)))
+    return Response(success(_wechat_serialize(obj, request)))
 
 
 @api_view(["GET", "PATCH", "DELETE"])
@@ -792,7 +798,7 @@ def wechat_bind_code_detail_view(request, code_id):
         return Response(error(ErrorCode.USER_NOT_FOUND, message="绑定码不存在"), status=404)
 
     if request.method == "GET":
-        return Response(success(_wechat_serialize(obj)))
+        return Response(success(_wechat_serialize(obj, request)))
 
     if request.method == "PATCH":
         body = request.data if isinstance(request.data, dict) else {}
@@ -856,7 +862,7 @@ def wechat_bind_code_detail_view(request, code_id):
             resource_id=obj.id,
             detail={"changed": changed},
         )
-        return Response(success(_wechat_serialize(obj)))
+        return Response(success(_wechat_serialize(obj, request)))
 
     AuditLog.objects.create(
         tenant_id=request.tenant_id,

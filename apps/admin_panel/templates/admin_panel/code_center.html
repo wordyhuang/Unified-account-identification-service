@@ -67,6 +67,13 @@
   .brand-logo-preview { max-width: 180px; max-height: 60px; border: 1px solid var(--el-border-color); border-radius: 6px; padding: 4px; background: #fff; }
   .brand-logo-empty { color: var(--el-text-color-secondary); font-size: 12px; }
   .appearance-preview-frame { width: 100%; height: 380px; border: 1px solid var(--el-border-color); border-radius: 8px; background: #fff; }
+  /* 所有凭证码卡片统一内嵌二维码（与绑定码卡片一致） */
+  .bind-qr-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px dashed var(--el-border-color-lighter); border-radius: 8px; background: var(--el-fill-color-blank); }
+  .bind-qr-box { width: 104px; height: 104px; flex: 0 0 104px; display: flex; align-items: center; justify-content: center; background: #fff; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; overflow: hidden; }
+  .bind-qr-box img, .bind-qr-box canvas { width: 100% !important; height: 100% !important; }
+  .bind-qr-info { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .bind-qr-title { font-size: 12.5px; font-weight: 600; color: var(--el-text-color-primary); }
+  .bind-qr-link { font-size: 12px; line-height: 1.4; color: var(--el-text-color-secondary); word-break: break-all; }
 </style>
 {% endblock %}
 
@@ -182,12 +189,21 @@
           </span>
         </div>
 
+        <div class="bind-qr-row">
+          <div class="bind-qr-box" :data-bind-qr="item.short_url"
+            :data-bind-qr-key="itemType(item) + '-' + item.id"></div>
+          <div class="bind-qr-info">
+            <div class="bind-qr-title">[[ qrHint(item) ]]</div>
+            <div class="bind-qr-link">[[ item.short_url || '-' ]]</div>
+            <el-button size="small" type="primary" plain @click="openQr(item)">查看大图</el-button>
+          </div>
+        </div>
+
         <div class="card-foot">
           <div class="card-ops">
             <span v-if="itemType(item) === 'invite' && item.requires_review" class="review-entry">
               <el-button size="small" type="warning" plain @click="openReviews(item)">审核名单<span class="review-badge">[[ item.pending_review_count || 0 ]]</span></el-button>
             </span>
-            <el-button v-if="itemType(item) !== 'wechat'" size="small" type="primary" plain @click="openQr(item)">二维码</el-button>
             <el-button size="small" @click="openEdit(item)">编辑</el-button>
             <el-button size="small" :type="item.status === 1 ? 'warning' : 'success'" plain @click="onToggleStatus(item)">[[ item.status === 1 ? '停用' : '启用' ]]</el-button>
             <el-button size="small" type="danger" plain @click="onDelete(item)">删除</el-button>
@@ -419,7 +435,7 @@
     <el-input :model-value="qrRow ? qrRow.short_url : ''" readonly ></el-input>
     <el-button size="default" type="primary" plain @click="copyText(qrRow.short_url)">复制</el-button>
   </div>
-  <div class="link-row">
+  <div class="link-row" v-if="qrRow && qrRow.page_url">
     <el-input :model-value="qrRow ? qrRow.page_url : ''" readonly ></el-input>
     <el-button size="default" plain @click="copyText(qrRow.page_url)">复制</el-button>
   </div>
@@ -650,6 +666,14 @@ AdminUI.start('/admin-panel/code-center/', {
     typeLabel: function (type) {
       return (TYPE_META[type] || {}).label || '';
     },
+    qrHint: function (item) {
+      var map = {
+        invite: '扫码打开注册页',
+        completion: '扫码打开补全页',
+        wechat: '微信扫码绑定'
+      };
+      return map[this.itemType(item)] || '扫码打开';
+    },
     isExpired: function (item) {
       if (!item.expires_at) return false;
       return new Date(item.expires_at).getTime() < Date.now();
@@ -684,6 +708,7 @@ AdminUI.start('/admin-panel/code-center/', {
           });
           self.total = total;
           self.items = merged.slice((self.page - 1) * self.pageSize, self.page * self.pageSize);
+          self.$nextTick(function () { self.renderBindQrs(); });
         }).catch(function () {
           AdminUI.toastFail(null, '加载列表失败');
         }).finally(function () {
@@ -696,6 +721,7 @@ AdminUI.start('/admin-panel/code-center/', {
         if (res && res.success && res.data) {
           self.items = res.data.items || res.data.list || [];
           self.total = res.data.total || 0;
+          self.$nextTick(function () { self.renderBindQrs(); });
         } else {
           AdminUI.toastFail(res, '加载列表失败');
         }
@@ -1050,6 +1076,19 @@ AdminUI.start('/admin-panel/code-center/', {
       box.innerHTML = '';
       new QRCode(box, { text: this.qrRow.short_url, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M });
     },
+    // 绑定码卡片内嵌二维码：按 data-bind-qr 渲染，已渲染过的卡片跳过，避免重复生成
+    renderBindQrs: function () {
+      var boxes = document.querySelectorAll('.bind-qr-box');
+      Array.prototype.forEach.call(boxes, function (box) {
+        var url = box.getAttribute('data-bind-qr') || '';
+        if (!url) return;
+        var key = box.getAttribute('data-bind-qr-key') || url;
+        if (box.getAttribute('data-qr-rendered') === key && box.childNodes.length) return;
+        box.innerHTML = '';
+        new QRCode(box, { text: url, width: 100, height: 100, correctLevel: QRCode.CorrectLevel.M });
+        box.setAttribute('data-qr-rendered', key);
+      });
+    },
     copyText: function (text) {
       navigator.clipboard.writeText(text).then(function () {
         ElementPlus.ElMessage.success('已复制');
@@ -1110,7 +1149,7 @@ AdminUI.start('/admin-panel/code-center/', {
     openBrand: function () {
       var self = this;
       if (this.codeType === 'wechat') {
-        ElementPlus.ElMessage.info('微信绑定码不支持页面外观设置');
+        ElementPlus.ElMessage.info(this.typeLabel(this.codeType) + '不支持页面外观设置');
         return;
       }
       // 「全部邀请码」下默认调整注册邀请码的页面外观

@@ -35,6 +35,7 @@ from .serializers import (
 from .password_change import (
     create_password_change_entry, exchange_password_change_ticket, submit_password_change,
 )
+from .wechat_work_service import serialize_social_account, write_social_binding_audit
 
 
 def _app_claims(request):
@@ -437,6 +438,7 @@ def social_login(request):
 
     app_wechat_config = {}
     mock_mode = False
+    social_app = None
     if provider in ("wechat_mp", "wechat_web"):
         if not app_key:
             if not getattr(settings, 'MOCK_ENABLED', False):
@@ -446,6 +448,7 @@ def social_login(request):
             app = Application.objects.filter(app_key=app_key, status=True).first()
             if not app:
                 return Response(error(ErrorCode.APP_KEY_INVALID), status=400)
+            social_app = app
             if provider == "wechat_mp":
                 if app.wechat_mp_app_id and app.wechat_mp_app_secret:
                     app_wechat_config = {
@@ -476,22 +479,32 @@ def social_login(request):
         except ValueError as e:
             return Response(error(ErrorCode.WECHAT_API_ERROR, data={"detail": str(e)}), status=400)
 
+    tenant_id = social_app.tenant_id if social_app is not None else getattr(request, "tenant_id", None)
+    if tenant_id is None:
+        first_tenant = Tenant.objects.order_by("id").first()
+        tenant_id = first_tenant.id if first_tenant else None
+
     with transaction.atomic():
-        # 策略①：同 provider + open_id 精确匹配（同一应用再次登录）
-        social = SocialAccount.objects.filter(
-            provider=provider, open_id=open_id
-        ).first()
+        # 策略①：同租户内 provider + open_id 精确匹配（同一应用再次登录）
+        social_qs = SocialAccount.objects.filter(provider=provider, open_id=open_id)
+        if tenant_id is not None:
+            social_qs = social_qs.filter(tenant_id=tenant_id)
+        social = social_qs.first()
 
         # 策略②：union_id 匹配。同一微信用户在不同应用（appid）下 open_id 不同，
         # 但绑定到同一微信开放平台账号后 union_id 相同，据此归一到同一个用户
         if social is None and union_id:
-            union_social = SocialAccount.objects.filter(union_id=union_id).first()
+            union_qs = SocialAccount.objects.filter(union_id=union_id)
+            if tenant_id is not None:
+                union_qs = union_qs.filter(tenant_id=tenant_id)
+            union_social = union_qs.first()
             if union_social:
                 if union_social.user.status == 0:
                     return Response(error(ErrorCode.USER_DISABLED), status=403)
                 social = union_social
                 # 将当前应用的 open_id 挂到已有用户名下，下次登录直接命中策略①
                 SocialAccount.objects.create(
+                    tenant_id=social.user.tenant_id,
                     user=social.user,
                     provider=provider,
                     open_id=open_id,
@@ -508,7 +521,7 @@ def social_login(request):
         else:
             # 策略③：全新用户，创建账号并记录社交身份
             created = True
-            tenant = Tenant.objects.first()
+            tenant = Tenant.objects.filter(id=tenant_id).first() if tenant_id is not None else Tenant.objects.first()
             if tenant is None:
                 return Response(error(ErrorCode.TENANT_NOT_FOUND), status=400)
             if not tenant.status:
@@ -521,6 +534,7 @@ def social_login(request):
                 nickname=f"用户({provider})",
             )
             social = SocialAccount.objects.create(
+                tenant_id=tenant.id,
                 user=user,
                 provider=provider,
                 open_id=open_id,
@@ -1054,3 +1068,59 @@ def profile(request):
     profile.save(update_fields=ser.validated_data.keys())
 
     return Response(success({"profile_id": profile.id}))
+
+
+@api_view(["GET"])
+def social_accounts_view(request):
+    socials = SocialAccount.objects.filter(
+        user_id=request.user_id, tenant_id=request.tenant_id
+    ).order_by("id")
+    data = [serialize_social_account(s) for s in socials]
+    return apply_no_store(Response(success({
+        "count": len(data),
+        "social_accounts": data,
+    })))
+
+
+@api_view(["DELETE"])
+def social_account_detail_view(request, social_id):
+    user = request.user
+    social = SocialAccount.objects.filter(
+        id=social_id, user_id=user.id, tenant_id=request.tenant_id
+    ).first()
+    if social is None:
+        return Response(
+            error(ErrorCode.PARAM_INVALID, message="绑定关系不存在"), status=404
+        )
+    has_usable_password = bool(user.password) and user.has_usable_password()
+    if not has_usable_password:
+        has_other = SocialAccount.objects.filter(
+            user_id=user.id, tenant_id=request.tenant_id
+        ).exclude(id=social.id).exists()
+        if not has_other:
+            return Response(
+                error(
+                    ErrorCode.PARAM_INVALID,
+                    message="至少保留一种登录方式，暂不能解绑最后一个第三方绑定",
+                ),
+                status=400,
+            )
+    snapshot = serialize_social_account(social)
+    with transaction.atomic():
+        social.delete()
+        write_social_binding_audit(
+            user.tenant_id, user.id, user.nickname or user.username,
+            "wechat_work.unbind", social=None,
+            detail={
+                "result": "success",
+                "target_user_id": user.id,
+                "social_account_id": snapshot["id"],
+                "provider": snapshot["provider"],
+                "open_id": snapshot["open_id"],
+                "identity_type": snapshot["identity_type"],
+            },
+        )
+    return apply_no_store(Response(success({
+        "unbound": True,
+        "social_account_id": snapshot["id"],
+    })))

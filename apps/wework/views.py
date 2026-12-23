@@ -3,12 +3,14 @@ import logging
 
 from django.http import JsonResponse
 
+from apps.accounts.models import Tenant, User
 from apps.accounts.wechat_work_service import (
     ALLOWED_SCOPES,
     PASS_WITHOUT_PERSIST_HINT,
     WeChatWorkConfigError,
     WeChatWorkLoginError,
     app_config_complete,
+    complete_wechat_work_bind,
     complete_wechat_work_login,
     get_identity_with_retry,
     policy_valid,
@@ -17,6 +19,9 @@ from apps.accounts.wechat_work_service import (
     write_login_failure_audit,
 )
 from apps.accounts.wechat_work_utils import (
+    SELF_HOSTED_BIND_MODES,
+    SELF_HOSTED_BIND_OAUTH_MODE,
+    SELF_HOSTED_BIND_QR_MODE,
     SELF_HOSTED_MODES,
     SELF_HOSTED_OAUTH_MODE,
     SELF_HOSTED_QR_MODE,
@@ -28,7 +33,14 @@ from apps.accounts.wechat_work_utils import (
 from common.errors import ErrorCode
 from common.field_crypto import SecretDecryptionError
 from common.response import api_response, apply_no_store
+from common.token_security import CacheUnavailableError, is_token_revoked
+from common.utils import decode_access_token
 from .auth import signed_app_view
+from .bind_channel import (
+    BIND_TICKET_TTL_SECONDS,
+    build_bind_url,
+    issue_bind_ticket,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +119,42 @@ def _resolve_scope(body, scene):
     return (raw_scope if scene == "oauth" else ""), None
 
 
-def _login_sessions_impl(request, forced_scene=None):
+def _authenticate_bearer_user(request, app):
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None, _error_response(ErrorCode.TOKEN_INVALID, "缺少 Token", status=401)
+    payload = decode_access_token(auth_header[7:])
+    if payload is None:
+        return None, _error_response(ErrorCode.TOKEN_EXPIRED, status=401)
+    if payload.get("token_type") != "access" or not payload.get("jti"):
+        return None, _error_response(ErrorCode.TOKEN_INVALID, "Token 类型无效", status=401)
+    if payload.get("transient") is True:
+        return None, _error_response(ErrorCode.TOKEN_INVALID, "临时身份不可绑定", status=401)
+    try:
+        if is_token_revoked(jti=payload.get("jti"), sid=payload.get("sid")):
+            return None, _error_response(ErrorCode.TOKEN_INVALID, "Token 已失效", status=401)
+    except CacheUnavailableError:
+        return None, _error_response(ErrorCode.INTERNAL_ERROR, status=503)
+    user_id = payload.get("user_id")
+    if not user_id:
+        return None, _error_response(ErrorCode.TOKEN_INVALID, status=401)
+    if payload.get("tenant_id") != app.tenant_id:
+        return None, _error_response(
+            ErrorCode.USER_ACCESS_DENIED, "Token 与当前应用租户不匹配", status=403
+        )
+    user = User.objects.filter(id=user_id, status=1).first()
+    if user is None:
+        return None, _error_response(ErrorCode.USER_NOT_FOUND, status=401)
+    if user.tenant_id != app.tenant_id:
+        return None, _error_response(
+            ErrorCode.USER_ACCESS_DENIED, "Token 与当前应用租户不匹配", status=403
+        )
+    if not Tenant.objects.filter(id=user.tenant_id, status=True).exists():
+        return None, _error_response(ErrorCode.TENANT_DISABLED, "租户已停用", status=403)
+    return user, None
+
+
+def _login_sessions_impl(request, forced_scene=None, bind_user=None):
     app = request.signed_app
     try:
         body = _parse_json_body(request.raw_body)
@@ -142,17 +189,23 @@ def _login_sessions_impl(request, forced_scene=None):
     if redirect_uri not in (app.callback_urls or []):
         return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
-    if not policy_valid(app):
+    if bind_user is None and not policy_valid(app):
         return _error_response(ErrorCode.PARAM_INVALID, PASS_WITHOUT_PERSIST_HINT, status=400)
 
-    corpid = app.wechat_work_corpid.strip()
-    agentid = app.wechat_work_agentid.strip()
-    mode = SELF_HOSTED_OAUTH_MODE if scene == "oauth" else SELF_HOSTED_QR_MODE
+    corpid = (app.wechat_work_corpid or "").strip()
+    agentid = (app.wechat_work_agentid or "").strip()
+    if bind_user is None:
+        mode = SELF_HOSTED_OAUTH_MODE if scene == "oauth" else SELF_HOSTED_QR_MODE
+        bind_user_id = None
+    else:
+        mode = SELF_HOSTED_BIND_OAUTH_MODE if scene == "oauth" else SELF_HOSTED_BIND_QR_MODE
+        bind_user_id = bind_user.id
     state_record = issue_state(
         app_key=app.app_key,
         redirect_uri=redirect_uri,
         scope=scope,
         mode=mode,
+        bind_user_id=bind_user_id,
     )
     data = {
         "scene": scene,
@@ -162,6 +215,9 @@ def _login_sessions_impl(request, forced_scene=None):
         "state": state_record.state,
         "expires_in": SELF_HOSTED_STATE_TTL_SECONDS,
     }
+    if bind_user is not None:
+        data["purpose"] = "bind"
+        data["user_id"] = bind_user.id
     if scene == "qr":
         data["qr_login_url"] = build_authorize_url(
             mode="qr",
@@ -283,3 +339,168 @@ def self_hosted_login_sessions(request):
 def self_hosted_token_exchanges(request):
     """自托管授权码换取 UAIS Token 统一接口"""
     return _token_exchanges_impl(request)
+
+
+def _bind_sessions_impl(request):
+    app = request.signed_app
+    user, error = _authenticate_bearer_user(request, app)
+    if error is not None:
+        return error
+    return _login_sessions_impl(request, bind_user=user)
+
+
+def _bindings_impl(request):
+    app = request.signed_app
+    tenant = request.signed_tenant
+    user, error = _authenticate_bearer_user(request, app)
+    if error is not None:
+        return error
+    try:
+        body = _parse_json_body(request.raw_body)
+    except ValueError as exc:
+        return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
+
+    for field in ("code", "state", "redirect_uri"):
+        if field not in body or body.get(field) is None:
+            return _error_response(ErrorCode.PARAM_MISSING, "缺少必要参数: {}".format(field), status=400)
+        if not isinstance(body.get(field), str) or not body.get(field).strip():
+            return _error_response(ErrorCode.PARAM_INVALID, "参数格式错误: {}".format(field), status=400)
+
+    code = body["code"]
+    state = body["state"]
+    redirect_uri = body["redirect_uri"]
+    if not validate_redirect_uri_format(redirect_uri):
+        return _error_response(ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400)
+
+    try:
+        if not app_config_complete(app):
+            return _error_response(
+                ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员", status=400
+            )
+    except SecretDecryptionError:
+        logger.error("自托管企业微信绑定配置解密失败: app_id=%s", app.id)
+        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+    except WeChatWorkConfigError:
+        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+
+    if redirect_uri not in (app.callback_urls or []):
+        return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
+
+    state_record = consume_state_bound(
+        state,
+        app.app_key,
+        redirect_uri=redirect_uri,
+        modes=SELF_HOSTED_BIND_MODES,
+        bind_user_id=user.id,
+    )
+    if state_record is None or state_record.bind_user_id != user.id:
+        return _error_response(
+            ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
+        )
+
+    login_mode = state_record.mode
+    scope = state_record.scope or ""
+    try:
+        identity, _access_token = get_identity_with_retry(app, code)
+        result = complete_wechat_work_bind(
+            app, tenant, user, identity, scope, login_mode
+        )
+    except WeChatWorkLoginError as exc:
+        return _error_response(exc.code, exc.message, status=exc.http_status)
+    except WeChatWorkAPIException as exc:
+        return _error_response(exc.code, exc.message, status=exc.http_status)
+    except SecretDecryptionError:
+        logger.error("自托管企业微信绑定密钥解密失败: app_id=%s", app.id)
+        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+    except Exception as exc:
+        logger.error(
+            "自托管企业微信绑定异常: app_id=%s, exception=%s",
+            app.id, type(exc).__name__,
+        )
+        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+
+    return _success_response(result)
+
+
+@signed_app_view("bind_sessions", "WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT")
+def self_hosted_bind_sessions(request):
+    """自托管绑定物料接口，需同时携带已登录用户 Bearer Token"""
+    return _bind_sessions_impl(request)
+
+
+@signed_app_view("bindings", "WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT")
+def self_hosted_bindings(request):
+    """自托管显式绑定完成接口，需同时携带已登录用户 Bearer Token"""
+    return _bindings_impl(request)
+
+
+def _bind_tickets_impl(request):
+    app = request.signed_app
+    tenant = request.signed_tenant
+    user, error = _authenticate_bearer_user(request, app)
+    if error is not None:
+        return error
+    try:
+        body = _parse_json_body(request.raw_body)
+    except ValueError as exc:
+        return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
+
+    if "redirect_uri" not in body or body.get("redirect_uri") is None:
+        return _error_response(
+            ErrorCode.PARAM_MISSING, "缺少必要参数: redirect_uri", status=400
+        )
+    redirect_uri = body.get("redirect_uri")
+    if not validate_redirect_uri_format(redirect_uri):
+        return _error_response(
+            ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400
+        )
+
+    scene, error = _resolve_scene(body)
+    if error is not None:
+        return error
+    scope, error = _resolve_scope(body, scene)
+    if error is not None:
+        return error
+
+    client_state = body.get("state")
+    if client_state is not None:
+        if not isinstance(client_state, str) or len(client_state) > 256:
+            return _error_response(ErrorCode.PARAM_INVALID, "参数格式错误: state", status=400)
+        client_state = client_state or None
+
+    try:
+        if not app_config_complete(app):
+            return _error_response(
+                ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员", status=400
+            )
+    except SecretDecryptionError:
+        logger.error("托管绑定票据配置解密失败: app_id=%s", app.id)
+        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+    except WeChatWorkConfigError:
+        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+
+    if redirect_uri not in (app.callback_urls or []):
+        return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
+
+    _ticket, raw_ticket = issue_bind_ticket(
+        app,
+        tenant,
+        user,
+        redirect_uri,
+        scene=scene,
+        scope=scope,
+        client_state=client_state,
+    )
+    return _success_response(
+        {
+            "bind_url": build_bind_url(request, raw_ticket),
+            "scene": scene,
+            "expires_in": BIND_TICKET_TTL_SECONDS,
+        }
+    )
+
+
+@signed_app_view("bind_tickets", "WECHAT_WORK_BIND_TICKET_RATE_LIMIT")
+def self_hosted_bind_tickets(request):
+    """托管绑定通道：签发一次性绑定票据并返回整页跳转地址"""
+    return _bind_tickets_impl(request)

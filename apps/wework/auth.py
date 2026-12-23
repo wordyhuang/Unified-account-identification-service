@@ -164,6 +164,8 @@ def _handle_signed_request(request, endpoint, rate_limit_setting, view_func, arg
     tenant = Tenant.objects.filter(id=app.tenant_id).first()
     if tenant is None or not tenant.status:
         return _error_response(ErrorCode.TENANT_DISABLED, status=403)
+    if not app.wechat_work_login_enabled:
+        return _error_response(ErrorCode.WECHAT_WORK_LOGIN_DISABLED, status=403)
 
     nonce_ttl = int(getattr(settings, "WECHAT_WORK_REQUEST_NONCE_TTL_SECONDS", 600))
     if not consume_request_nonce(app_key, nonce, nonce_ttl):

@@ -42,6 +42,12 @@ class RefreshSerializer(serializers.Serializer):
 class UserInfoSerializer(serializers.ModelSerializer):
     tags = serializers.SerializerMethodField()
     company = serializers.SerializerMethodField()
+    wechat_open_id = serializers.SerializerMethodField()
+    wechat_union_id = serializers.SerializerMethodField()
+    wechat_work_userid = serializers.SerializerMethodField()
+    wechat_work_openid = serializers.SerializerMethodField()
+    wechat_work_corpid = serializers.SerializerMethodField()
+    social_accounts = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -49,6 +55,9 @@ class UserInfoSerializer(serializers.ModelSerializer):
             "id", "uuid", "user_type", "username", "email", "phone",
             "nickname", "avatar", "department", "status",
             "tenant_id", "last_login_at", "created_at", "tags", "company",
+            "wechat_open_id", "wechat_union_id",
+            "wechat_work_userid", "wechat_work_openid", "wechat_work_corpid",
+            "social_accounts",
         ]
 
     def get_tags(self, obj):
@@ -61,6 +70,72 @@ class UserInfoSerializer(serializers.ModelSerializer):
             return obj.profile.company
         except AttributeError:
             return None
+
+    def _social_accounts(self, obj):
+        cache = getattr(self, "_social_cache", None)
+        if cache is None:
+            cache = {}
+            self._social_cache = cache
+        if obj.pk not in cache:
+            cache[obj.pk] = sorted(
+                obj.social_accounts.all(), key=lambda item: item.id
+            )
+        return cache[obj.pk]
+
+    def _wechat_accounts(self, obj):
+        return [
+            account for account in self._social_accounts(obj)
+            if account.provider in ("wechat_mp", "wechat_web")
+        ]
+
+    def _wechat_work_accounts(self, obj):
+        return [
+            account for account in self._social_accounts(obj)
+            if account.provider == "wechat_work"
+        ]
+
+    @staticmethod
+    def _extra(account):
+        return account.extra_data or {}
+
+    def get_wechat_open_id(self, obj):
+        accounts = self._wechat_accounts(obj)
+        return accounts[0].open_id if accounts else None
+
+    def get_wechat_union_id(self, obj):
+        return next(
+            (account.union_id for account in self._wechat_accounts(obj) if account.union_id),
+            None,
+        )
+
+    def get_wechat_work_userid(self, obj):
+        return next(
+            (self._extra(account).get("userid") for account in self._wechat_work_accounts(obj)
+             if self._extra(account).get("userid")),
+            None,
+        )
+
+    def get_wechat_work_openid(self, obj):
+        for account in self._wechat_work_accounts(obj):
+            extra = self._extra(account)
+            if extra.get("openid"):
+                return extra["openid"]
+            if account.identity_type == "external" and ":" in account.open_id:
+                return account.open_id.split(":", 1)[1]
+        return None
+
+    def get_wechat_work_corpid(self, obj):
+        for account in self._wechat_work_accounts(obj):
+            corpid = self._extra(account).get("corpid")
+            if corpid:
+                return corpid
+            if ":" in account.open_id:
+                return account.open_id.split(":", 1)[0]
+        return None
+
+    def get_social_accounts(self, obj):
+        from .wechat_work_service import serialize_social_account
+        return [serialize_social_account(account) for account in self._social_accounts(obj)]
 
 
 class UpdateUserInfoSerializer(serializers.Serializer):

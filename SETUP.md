@@ -1,22 +1,32 @@
 # 统一账户认证服务 - 宝塔面板站点初始化指南
 
 > 文档创建时间：2026-07-06 20:37:30
-> 最后修改时间：2026-12-19 10:00:00
-> 当前版本：V_2.3
+> 最后修改时间：2026-12-22 21:30:00
+> 当前版本：V_2.4
 > 适用对象：负责服务器部署的运维 / 实施人员
 > 核心目标：用一条命令完成部署后的全部初始化操作
-> 文档简略描述：说明 `install.sh` 一键安装用法，并保留手工初始化步骤作为备用方案
+> 文档简略描述：说明打包生成的跨平台部署脚本（`deploy.py` / `deploy.sh` / `deploy.bat`）与 `install.sh` 的一键部署用法，并保留手工初始化步骤作为备用方案
 
-## 快速开始（一键安装，推荐）
+## 快速开始（一键部署，推荐）
 
-代码拷贝到服务器后，进入项目目录执行一次即可：
+代码拷贝到服务器后，进入项目目录执行一次即可。部署包中已由打包脚本生成跨平台部署脚本（Windows / Linux 通用，幂等，可重复执行）：
 
 ```bash
+# Linux
 cd /www/wwwroot/你的站点目录/unified_auth
-bash install.sh
+bash deploy.sh
+
+# Windows
+cd D:\deploy\unified_auth
+deploy.bat
+
+# 通用（任一平台）
+python deploy.py
 ```
 
-脚本会依次完成：创建虚拟环境 → 安装依赖 → 生成 `.env`（随机密钥与管理员密码）→ 数据库迁移 → 初始化基础数据 → 收集静态文件 → 目录授权 → 启动服务。
+脚本会依次完成：检查 Python → 准备虚拟环境 → 安装/更新依赖 → 生成或检查 `.env`（随机密钥与管理员密码）→ 数据库迁移 → 初始化基础数据 → 收集静态文件 → 目录授权 → 启动服务（Linux 自动识别 Supervisor / systemd / 后台 gunicorn；Windows 会提示按实际托管方式重启）。每一步都会在命令行显示进度，结束时输出步骤结果、管理员信息与需要管理员手动操作的事项。
+
+> Linux 仍可使用原有 `bash install.sh`，功能与 `deploy.sh` 等价。部署日志保存在 `logs/deploy_<时间戳>.log`。
 
 常用参数：
 
@@ -33,12 +43,14 @@ bash install.sh
 MySQL 部署示例：
 
 ```bash
+bash deploy.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-password '你的数据库密码' --host auth.example.com
+# 或沿用原脚本
 bash install.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-password '你的数据库密码' --host auth.example.com
 ```
 
-> 脚本可重复执行：已存在的 `.env` 不会被覆盖；中途失败后重跑 `bash install.sh --skip-deps` 即可继续。
+> 脚本可重复执行（幂等）：已存在的 `.env` 不会被覆盖；依赖是否重装按 `requirements.txt` 哈希判断；中途失败后重跑 `bash deploy.sh --skip-deps` 即可继续。Windows 下用 `deploy.bat --skip-deps` 或 `python deploy.py --skip-deps`。
 > 执行完成后会输出后台地址、管理员账号与本次生成的管理员密码（同时写入 `.env` 的 `ADMIN_INIT_PASSWORD`）。
-> 安装过程日志保存在 `logs/install_<时间戳>.log`，便于排查。
+> 部署日志保存在 `logs/deploy_<时间戳>.log`（沿用 `install.sh` 时为 `logs/install_<时间戳>.log`），便于排查。
 
 安全提示（生产环境务必遵守）：
 
@@ -55,8 +67,11 @@ bash install.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-pa
 同一脚本可直接用于已上线站点的代码更新：覆盖拷贝新版本代码后执行：
 
 ```bash
-bash install.sh                # 依赖有变化时：重装依赖 -> 应用新迁移 -> 刷新静态文件 -> 重启服务
+bash deploy.sh                 # 推荐：跨平台脚本，按 requirements.txt 变化自动决定是否重装依赖
+bash deploy.sh --skip-deps     # 依赖未变化时更快
+bash install.sh                # Linux 原有脚本：重装依赖 -> 应用新迁移 -> 刷新静态文件 -> 重启服务
 bash install.sh --skip-deps    # 依赖未变化时更快
+# Windows：deploy.bat 或 python deploy.py
 ```
 
 幂等说明（重复执行不会破坏已有数据）：
@@ -415,6 +430,13 @@ pip install cryptography==42.0.5
 ***
 
 ## 版本变更记录
+
+### V_2.4（2026-12-22）
+
+- 打包时自动生成跨平台部署脚本 `deploy.py`（Windows / Linux 通用）及入口 `deploy.sh`、`deploy.bat`、`install.ps1`、`install.bat`
+- 部署脚本幂等：复用虚拟环境、按 `requirements.txt` 哈希判断依赖更新、不覆盖已有 `.env`、迁移与初始化可重复执行
+- 命令行分步展示进度，结束时汇总步骤结果、管理员信息与需要管理员手动操作的事项
+- 修复 `CORS_ALLOWED_ORIGINS` 为空字符串时 django-cors-headers 校验失败导致 `migrate` 无法执行的问题
 
 ### V_2.2（2026-12-14）
 

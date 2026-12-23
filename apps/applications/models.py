@@ -44,6 +44,7 @@ class Application(models.Model):
     wechat_work_corpid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信CorpID")
     wechat_work_agentid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信AgentId")
     wechat_work_secret = EncryptedCharField(max_length=512, null=True, blank=True, verbose_name="企业微信Secret")
+    wechat_work_login_enabled = models.BooleanField(default=True, verbose_name="企业微信登录启用")
 
     UNPERSISTED_USER_POLICY_CHOICES = (
         ("auto_create", "自动创建本地用户"),
@@ -65,8 +66,8 @@ class Application(models.Model):
         verbose_name = "接入应用"
         constraints = [
             models.UniqueConstraint(
-                fields=["wechat_work_corpid"],
-                name="uniq_application_wechat_work_corpid",
+                fields=["tenant", "wechat_work_corpid", "wechat_work_agentid"],
+                name="uniq_application_tenant_wechat_work_config",
             ),
         ]
 
@@ -74,6 +75,8 @@ class Application(models.Model):
         # 空字符串统一规范化为 NULL，避免唯一约束把多个未配置应用视为冲突
         if isinstance(self.wechat_work_corpid, str):
             self.wechat_work_corpid = self.wechat_work_corpid.strip() or None
+        if isinstance(self.wechat_work_agentid, str):
+            self.wechat_work_agentid = self.wechat_work_agentid.strip() or None
         super().save(*args, **kwargs)
 
     def __str__(self):

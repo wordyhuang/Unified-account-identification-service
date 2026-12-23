@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-19 10:00:00
-> **当前版本**: V\_1.4
+> **最后修改时间**: 2026-12-23 10:00:00
+> **当前版本**: V\_1.7
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.4 新增 §2.15 企业微信托管登录（authorize / callback），补充 -10803 / -10804 错误码说明；自托管二维码登录接口见 API\_06\_WEWORK.md
+> **文档简略描述**: V\_1.7 `GET /api/v1/auth/me` 新增绑定的微信 / 企业微信标识与 `social_accounts` 字段；社交绑定对象新增 `union_id`；V\_1.6 调整企业微信登录匹配与落库规则说明；V\_1.5 新增 §2.16 社交账号查看与自助解绑；V\_1.4 新增 §2.15 企业微信托管登录
 
 ***
 
@@ -224,9 +224,25 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
   "last_login_at": "2026-12-10T10:00:00+08:00",
   "created_at": "2026-12-10T09:00:00+08:00",
   "tags": ["VIP"],
-  "company": null
+  "company": null,
+  "wechat_open_id": "wx_open_1",
+  "wechat_union_id": "wx_union_1",
+  "wechat_work_userid": "zhangsan",
+  "wechat_work_openid": null,
+  "wechat_work_corpid": "wwxxxxxxxx",
+  "social_accounts": [
+    {
+      "id": 7, "provider": "wechat_work", "provider_display": "企业微信",
+      "open_id": "wwxxxxxxxx:zhangsan", "union_id": "",
+      "identity_type": "internal", "corpid": "wwxxxxxxxx",
+      "userid": "zhangsan", "openid": "", "scope": "snsapi_base",
+      "created_at": "2026-12-22T10:00:00"
+    }
+  ]
 }
 ```
+
+- 新增字段含义同 `API_02_OPEN.md` §3.3：`wechat_open_id`、`wechat_union_id`、`wechat_work_userid`、`wechat_work_openid`、`wechat_work_corpid` 未绑定时为 `null`；`social_accounts` 为当前用户全部社交绑定，无绑定为 `[]`
 
 **PUT 入参**（仅传需修改项）：
 
@@ -344,11 +360,64 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 
 企业微信授权完成后跳转至此，UAIS 消费 `state`（仅接受托管 `oauth`/`qr` 模式）后处理：
 
-- **成功**：302 到 `redirect_uri`，附带 `access_token`、`refresh_token`、`persisted=true|false`；发起时传了 `state` 则原样附带 `state`；
-- **失败**：302 到 `redirect_uri`，附带 `error_code`、`error_message`（URL 编码），回传 `state`；失败原因含企业微信 API 失败（`-10802`）、授权码失效（`-10803`）、手机号已存在 UAIS 账号或绑定冲突（`-10804`）、企业微信未配置（`-10801`）等；
+- **成功**：302 到 `redirect_uri`，附带 `access_token`、`refresh_token`、`persisted=true|false`、`created_new_user=true|false`；未新建用户且存在差异时附带一个或多个 `mismatched_fields=<字段名>` 查询参数（字段无差异或新建用户时不附带）；发起时传了 `state` 则原样附带 `state`；
+- **失败**：302 到 `redirect_uri`，附带 `error_code`、`error_message`（URL 编码），回传 `state`；失败原因含企业微信 API 失败（`-10802`）、授权码失效（`-10803`）、企业微信身份绑定冲突（`-10804`）、企业微信未配置（`-10801`）等；
+- **用户匹配与落库**：未命中已有社交绑定时，先按企业微信手机号匹配同租户正常用户，再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户正常用户，命中则自动建立社交绑定并登录已有用户；均未命中则创建新用户，字段映射为 `userid` / `openid` → `username`、`name` → `nickname`、`avatar` → `avatar`、`department_name` → `department`、`email` → `email`、`mobile` → `phone`、身份类型 → `user_type`，并按当前密码策略生成随机密码哈希落库；登录响应同时返回 `created_new_user`（本次是否新建用户）与 `mismatched_fields`（命中已有用户时，企业微信映射字段与已有用户字段不一致的字段名列表，空值与 `null` 视为一致，仅诊断不影响登录结果）；
 - **`state` 无效/已过期/已使用/模式不匹配**：不跳转，直接返回 400 JSON `{"code": -10602, "message": "state 无效或已过期"}`。
 
 回跳响应头包含 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`。`persisted=false`（应用配置为「登录放行不落库」）时返回的是临时身份 Token（`access_token` 与 `refresh_token`，无用户记录），仅可访问 `GET /api/v1/auth/me`、`GET/PUT /api/v1/auth/me/profile`、`POST /api/v1/auth/token/refresh`、`POST /api/v1/auth/logout`。
+
+***
+
+### 2.16 社交账号查看与解绑 `GET /api/v1/auth/me/social-accounts` / `DELETE /api/v1/auth/me/social-accounts/<social_id>`（✅ V\_1.5 新增）
+
+用于已登录用户查看并自助解绑绑定在当前 UAIS 账号下的社交账号（如企业微信）。仅操作当前用户在当前租户内的绑定，响应头包含 `Cache-Control: no-store`。
+
+**鉴权**：URL 参数 `?access_token=<应用级Token>` + Header `Authorization: Bearer <用户 access_token>`；未携带/用户 Token 无效返回 401 `-10002`。
+
+#### 查看我的社交绑定 `GET /api/v1/auth/me/social-accounts`
+
+**出参 `data`**：
+
+```json
+{
+  "count": 1,
+  "social_accounts": [
+    {
+      "id": 7,
+      "provider": "wechat_work",
+      "provider_display": "企业微信",
+      "open_id": "wwxxxxxxxx:zhangsan",
+      "union_id": "",
+      "identity_type": "internal",
+      "corpid": "wwxxxxxxxx",
+      "userid": "zhangsan",
+      "openid": "",
+      "scope": "snsapi_base",
+      "created_at": "2026-12-22T10:00:00"
+    }
+  ]
+}
+```
+
+- 仅返回当前用户、当前租户的 `SocialAccount` 记录；同一用户可绑定多个企业微信身份
+- `identity_type`：`internal`（企业成员 userid）/ `external`（外部联系人 openid）
+- `openid` 仅外部联系人身份存在，内部成员为空字符串
+
+#### 解绑社交账号 `DELETE /api/v1/auth/me/social-accounts/<social_id>`
+
+- 只能解绑属于当前用户且属于当前租户的绑定；不存在 / 非本人 / 跨租户统一返回 404 `-10602`「绑定关系不存在」
+- **最后登录方式保护**：若当前用户无可用密码，且该绑定是其唯一的第三方绑定，返回 400 `-10602`「至少保留一种登录方式，暂不能解绑最后一个第三方绑定」
+- 成功响应 `data`：
+
+```json
+{
+  "unbound": true,
+  "social_account_id": 7
+}
+```
+
+- 成功写入审计日志，`action=wechat_work.unbind`，`resource_type=social_account`，详情包含 `target_user_id`、`social_account_id`、`provider`、`open_id`、`identity_type`
 
 ***
 
@@ -375,7 +444,7 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 | -10801 | 400  | 微信 / 企业微信应用未配置               |
 | -10802 | 502  | 微信 / 企业微信 API 调用失败           |
 | -10803 | 400  | 企业微信授权码无效或已过期                |
-| -10804 | 409  | 手机号已存在 UAIS 账号 / 企业微信身份绑定冲突  |
+| -10804 | 409  | 企业微信身份绑定冲突                     |
 | -10901 | 500  | 服务内部错误（含 Secret 解密失败等）       |
 
 ***
@@ -407,3 +476,6 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 | V\_1.2 | 2026-12-10 | 按真实实现重写：登录响应改为 `token` 结构且支持手机号登录；短信接口移除 `scene` 参数（verify 返回 `verified`）；社交/微信登录入参修正；登出说明改为无状态且无黑名单；`me` / `me/password` / `me/profile` 补齐字段；错误码表改为真实 `-10xxx` 编码 |
 | V\_1.3 | 2026-12-17 | 新增 §2.14 改密入口 `POST /api/v1/auth/me/password/entry`，按应用配置路由到平台自带或应用自定义密码修改页；新增错误码 `-10706`；强制改密白名单加入该入口                                                            |
 | V\_1.4 | 2026-12-19 | 新增 §2.15 企业微信托管登录（`authorize` / `callback`）说明；错误码表补充 `-10803`、`-10804` 并明确 `-10801`/`-10802` 覆盖企业微信；自托管二维码登录接口指向 `API_06_WEWORK.md`                                |
+| V\_1.5 | 2026-12-22 | 新增 §2.16 社交账号查看与自助解绑（`GET /api/v1/auth/me/social-accounts`、`DELETE /api/v1/auth/me/social-accounts/<social_id>`），支持多企业微信应用 / 多企微号场景下的用户自助管理；补充最后登录方式保护与 `wechat_work.unbind` 审计说明 |
+| V\_1.6 | 2026-12-22 | 调整企业微信登录匹配与落库规则说明：手机号或企业微信账号（登录名大小写不敏感）命中同租户已有用户时自动建立社交绑定并登录；均未命中时按企业微信字段映射创建新用户并生成符合密码策略的随机密码；更新 `-10804` 错误说明；托管回调成功新增 `created_new_user=true\|false` 与 `mismatched_fields=<字段名>` 诊断返回字段（空值与 `null` 视为一致，仅诊断不影响登录结果） |
+| V\_1.7 | 2026-12-23 | `GET /api/v1/auth/me` 用户对象新增 `wechat_open_id`、`wechat_union_id`、`wechat_work_userid`、`wechat_work_openid`、`wechat_work_corpid`、`social_accounts` 字段；§2.16 社交绑定对象新增 `union_id` |

@@ -106,7 +106,14 @@ AdminUI.start('/admin-panel/system-settings/', {
       testSending: false,
       changelog: [
         {
-          version: 'V_1.9', date: '2026-11-27', title: '系统设置上线', latest: true,
+          version: 'V_1.10', date: '2026-12-22', title: '新增企业微信绑定码', latest: true,
+          items: [
+            '码管理页新增「企业微信绑定码」类型，支持单人绑定 / 多人通用、使用次数上限、有效期、启停与删除。',
+            '凭证码由注册邀请码、资料补全码、微信绑定码三类扩展为四类，统一在码管理页按类型切换与统计。'
+          ]
+        },
+        {
+          version: 'V_1.9', date: '2026-11-27', title: '系统设置上线',
           items: [
             '原「短信配置」独立页升级为「系统设置」页，采用左侧分类导航 + 右侧内容区布局。',
             '新增「升级日志」分类，集中展示各版本功能更新记录。'

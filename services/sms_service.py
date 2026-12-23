@@ -25,6 +25,26 @@ def is_platform_sms_configured() -> bool:
     )
 
 
+def is_sms_configured(tenant=None) -> bool:
+    """
+    短信通道是否具备真实发送能力：租户自定义配置优先，否则取平台配置。
+    用于需要短信二次验证的场景在未配置时执行降级。
+    """
+    if tenant is not None and tenant.sms_provider:
+        if str(tenant.sms_provider).strip().lower() != "aliyun":
+            return False
+        return all(
+            str(value or "").strip()
+            for value in (
+                tenant.sms_access_key_id,
+                tenant.sms_access_key_secret,
+                tenant.sms_sign_name,
+                tenant.sms_template_code,
+            )
+        )
+    return is_platform_sms_configured()
+
+
 def send_sms(phone, code, tenant=None):
     """
     发送短信验证码

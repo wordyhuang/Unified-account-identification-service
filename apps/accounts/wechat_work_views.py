@@ -50,6 +50,8 @@ def authorize(request):
     tenant = Tenant.objects.filter(id=app.tenant_id).first()
     if tenant is None or not tenant.status:
         return _error_response(ErrorCode.TENANT_DISABLED, status=403)
+    if not app.wechat_work_login_enabled:
+        return _error_response(ErrorCode.WECHAT_WORK_LOGIN_DISABLED, status=403)
 
     try:
         if not app_config_complete(app):
@@ -115,6 +117,8 @@ def _handle_callback(request, state_record):
     tenant = Tenant.objects.filter(id=app.tenant_id).first()
     if tenant is None or not tenant.status:
         raise _CallbackError(ErrorCode.TENANT_DISABLED)
+    if not app.wechat_work_login_enabled:
+        raise _CallbackError(ErrorCode.WECHAT_WORK_LOGIN_DISABLED)
     try:
         if not app_config_complete(app):
             raise _CallbackError(
@@ -163,7 +167,9 @@ def _handle_callback(request, state_record):
         raise _CallbackError(exc.code, exc.message)
 
     return redirect_with_tokens(
-        state_record, result["access_token"], result["refresh_token"], result["persisted"]
+        state_record, result["access_token"], result["refresh_token"], result["persisted"],
+        created_new_user=result.get("created_new_user", False),
+        mismatched_fields=result.get("mismatched_fields"),
     )
 
 

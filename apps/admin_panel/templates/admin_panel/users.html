@@ -188,7 +188,7 @@
 </div>
 
 <!-- 新增 / 编辑用户 -->
-<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增用户' : '编辑用户'" size="600px"
+<el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增用户' : '编辑用户'" size="760px"
   destroy-on-close @closed="onDrawerClosed">
   <el-tabs v-model="editTab">
     <el-tab-pane label="基础信息" name="basic">
@@ -325,6 +325,34 @@
       </div>
       <div class="tab-footer">
         <el-button type="warning" :loading="pwdSaving" @click="onPwdSave">重置并生成随机密码</el-button>
+      </div>
+    </el-tab-pane>
+
+    <el-tab-pane v-if="formMode === 'edit'" label="绑定账号" name="social">
+      <div v-loading="socialLoading">
+        <div class="muted" style="margin-bottom: 8px">
+          该用户已绑定的外部账号共 [[ socialAccounts.length ]] 个（含微信、企业微信、钉钉、飞书等）
+        </div>
+        <el-table :data="socialAccounts" border size="default" empty-text="暂未绑定任何外部账号">
+          <el-table-column prop="provider_display" label="平台" width="110"></el-table-column>
+          <el-table-column label="身份类型" width="120">
+            <template #default="{ row }">
+              <span v-if="row.identity_type">[[ identityTypeLabel(row.identity_type) ]]</span>
+              <span v-else class="muted">-</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="账号标识" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">[[ socialAccountIdent(row) ]]</template>
+          </el-table-column>
+          <el-table-column label="绑定时间" width="150">
+            <template #default="{ row }">[[ fmtTime(row.created_at) ]]</template>
+          </el-table-column>
+          <el-table-column label="操作" width="80" align="center">
+            <template #default="{ row }">
+              <el-button link type="danger" :loading="socialUnbindingId === row.id" @click="onUnbindSocial(row)">解绑</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
       </div>
     </el-tab-pane>
   </el-tabs>
@@ -498,6 +526,9 @@ AdminUI.start('/admin-panel/users/', {
       tagSaving: false,
       pwdResult: null,
       pwdSaving: false,
+      socialAccounts: [],
+      socialLoading: false,
+      socialUnbindingId: null,
       batchTypeVisible: false,
       batchType: 'internal',
       batchSaving: false,
@@ -594,12 +625,14 @@ AdminUI.start('/admin-panel/users/', {
       this.drawerVisible = true;
       this.loadRoles(row.id);
       this.loadTags(row.id);
+      this.loadSocialAccounts(row.id);
     },
     onDrawerClosed: function () {
       this.editTab = 'basic';
       this.pwdResult = null;
       this.roleIds = [];
       this.tagIds = [];
+      this.socialAccounts = [];
     },
     onFormSuccess: function (data) {
       this.loadQuota();
@@ -668,6 +701,51 @@ AdminUI.start('/admin-panel/users/', {
       }).finally(function () {
         self.tagSaving = false;
       });
+    },
+
+    /* ---------- 用户绑定账号 ---------- */
+    loadSocialAccounts: function (userId) {
+      this.socialAccounts = [];
+      this.socialLoading = true;
+      var self = this;
+      WorkDesktop.request.get('/api/v1/admin/users/' + userId + '/social-accounts').then(function (res) {
+        if (res && res.success) {
+          self.socialAccounts = (res.data && res.data.social_accounts) || [];
+        } else {
+          AdminUI.toastFail(res, '加载绑定账号失败');
+        }
+      }).finally(function () {
+        self.socialLoading = false;
+      });
+    },
+    identityTypeLabel: function (type) {
+      if (type === 'internal') return '企业内部成员';
+      if (type === 'external') return '企业外部联系人';
+      return type;
+    },
+    // 账号标识：企业微信优先展示成员账号 userid，其余取 openid / open_id
+    socialAccountIdent: function (row) {
+      return row.userid || row.openid || row.open_id || '-';
+    },
+    onUnbindSocial: function (row) {
+      var self = this;
+      var label = (row.provider_display || row.provider) + '（' + this.socialAccountIdent(row) + '）';
+      ElementPlus.ElMessageBox.confirm(
+        '确定解除该用户与 ' + label + ' 的绑定吗？解绑后该外部账号将无法再登录此账号。', '解绑账号', {
+          type: 'warning', confirmButtonText: '解绑', cancelButtonText: '取消'
+        }).then(function () {
+          self.socialUnbindingId = row.id;
+          return WorkDesktop.request.delete('/api/v1/admin/users/' + self.formUserId + '/social-accounts/' + row.id);
+        }).then(function (res) {
+          if (res && res.success) {
+            ElementPlus.ElMessage.success('已解绑');
+            self.loadSocialAccounts(self.formUserId);
+          } else {
+            AdminUI.toastFail(res, '解绑失败');
+          }
+        }).catch(function () {}).finally(function () {
+          self.socialUnbindingId = null;
+        });
     },
 
     /* ---------- 用户重置密码 / 删除 ---------- */

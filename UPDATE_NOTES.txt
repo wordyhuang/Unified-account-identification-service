@@ -1,5 +1,5 @@
 ============================================================
-更新说明 - 2026-12-22
+更新说明 - 2026-12-23
 ============================================================
 
 【数据库更新】
@@ -26,6 +26,8 @@
   - accounts: 0019_socialaccount_identity_type.py
   - accounts: 0020_auto_20261220_0112.py
   - accounts: 0021_alter_wechatworkauthstate_mode.py
+  - accounts: 0022_socialaccount_tenant_and_bind_state.py
+  - accounts: 0023_wechat_work_bind_ticket.py
   - applications: 0001_initial.py
   - applications: 0002_appapicallstat.py
   - applications: 0003_auto_20260526_1539.py
@@ -40,6 +42,8 @@
   - applications: 0012_auto_20261217_2356.py
   - applications: 0013_encrypt_application_secrets.py
   - applications: 0014_wechat_work_corpid_unique.py
+  - applications: 0015_tenant_wechat_work_config_unique.py
+  - applications: 0016_application_wechat_work_login_enabled.py
   - audit: 0001_initial.py
   - audit: 0002_alter_auditlog_tenant.py
   - invites: 0001_initial.py
@@ -48,6 +52,8 @@
   - invites: 0004_invitecode_auto_group_ids.py
   - invites: 0005_wechatbindcode.py
   - invites: 0006_auto_20261213_1152.py
+  - invites: 0007_wechat_work_bind_code.py
+  - invites: 0008_delete_wechatworkbindcode.py
   - oauth2: 0001_initial.py
   - rbac: 0001_initial.py
   - rbac: 0002_approlebinding_role.py
@@ -61,11 +67,23 @@
   cd dist
   python manage.py migrate
 
+【一键部署脚本】
+部署包已生成跨平台部署脚本（Windows / Linux 通用，幂等，可重复执行）：
+  Linux   : bash deploy.sh
+  Windows : deploy.bat
+  通用    : python deploy.py
+脚本依次完成：检查 Python -> 准备虚拟环境 -> 安装/更新依赖
+  -> 生成或检查 .env -> 数据库迁移 -> 初始化基础数据
+  -> 收集静态文件 -> 启动/重启服务，并在结束时输出结果与手动操作提示。
+常用参数：--host 域名 --db-mysql --db-name 库名 --db-user 用户 --db-password 密码
+  --port 8001 --skip-deps --no-service --force-env（详见 python deploy.py --help）
+
 【部署步骤】
-1. 备份现有数据库和配置文件
+1. 备份现有数据库和配置文件（.env）
 2. 停止服务
-3. 替换文件
-4. 执行数据库迁移: python manage.py migrate
-5. 启动服务
+3. 替换文件（.env 不在包内，不会被覆盖）
+4. 执行一键部署脚本（自动完成迁移、初始化、静态文件与服务重启）
+   或手动执行数据库迁移: python manage.py migrate
+5. 按脚本结束时的「需要管理员手动操作的事项」完成收尾并启动服务
 
 ============================================================
