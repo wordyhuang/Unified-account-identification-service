@@ -226,6 +226,7 @@ python scripts/package.py
 |---|---|---|
 | 工程代码 | `code/unified_auth/`（含 `*.py/*.md/*.html/*.js/*.sql/.env.example` 等） | `dist/` 按原目录结构 |
 | 一键安装脚本 | `code/unified_auth/install.sh`（按 `*.sh` 规则自动打包） | `dist/install.sh` |
+| 跨平台部署脚本 | `scripts/package.py` 根据模板 `scripts/deploy_template.py` 自动生成（Windows / Linux 通用，幂等） | `dist/deploy.py` + `dist/deploy.sh` / `dist/deploy.bat` / `dist/install.ps1` / `dist/install.bat` |
 | 路由文档 | `document/管理员后台操作手册_v1.1.md` + `document/企业微信登录编码指引_v1.0.md` + `document/apis/` 下 6 份 API 清单（无版本号、始终最新版） | `dist/document/` |
 | 部署说明 | 脚本自动生成 | `dist/UPDATE_NOTES.txt` |
 
@@ -246,10 +247,10 @@ python scripts/package.py
 1. 备份现有数据库与 `.env` 配置
 2. 停止服务
 3. 用 `dist/` 内容替换服务器代码目录（`.env` 不在包内，不会被覆盖）
-4. 如有迁移文件：`python manage.py migrate`
-5. 启动服务
+4. 执行一键部署：Linux 用 `bash deploy.sh`，Windows 用 `deploy.bat`（通用入口 `python deploy.py`，脚本幂等，自动完成依赖更新、迁移、初始化、静态文件收集与服务重启，结束时输出结果与需要管理员手动操作的事项）
+5. 按脚本结尾的「需要管理员手动操作的事项」完成收尾并启动/确认服务
 
-> 第 4~5 步可直接执行 `bash install.sh` 完成（迁移、静态文件、重启一步到位，脚本幂等，可重复执行，详见 [SETUP.md](code/unified_auth/SETUP.md)）。
+> 也可继续使用 Linux 专用的 `bash install.sh`；`deploy.py` 额外支持 Windows，并按 `requirements.txt` 是否变化决定是否更新依赖，详见 [SETUP.md](code/unified_auth/SETUP.md)。
 
 ### 3.5 部署后 AI 对接
 
@@ -295,7 +296,7 @@ docker-compose logs -f
 
 ### 4.2 手动部署（Linux）
 
-> 项目已提供一键安装脚本 `install.sh`，执行 `bash install.sh` 即可一次完成依赖安装、`.env` 生成、数据库迁移、初始化、静态文件收集与服务启动，详见 [SETUP.md](code/unified_auth/SETUP.md)。以下为分步手工流程，便于排查问题。
+> 项目已提供一键部署脚本：Linux 执行 `bash deploy.sh`（或 `bash install.sh`），Windows 执行 `deploy.bat`（或 `python deploy.py`），即可一次完成依赖安装、`.env` 生成、数据库迁移、初始化、静态文件收集与服务启动，脚本幂等可重复执行，详见 [SETUP.md](code/unified_auth/SETUP.md)。以下为分步手工流程，便于排查问题。
 
 ```bash
 # 1. 安装系统依赖

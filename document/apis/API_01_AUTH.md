@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-22 21:06:10
-> **当前版本**: V\_1.6
+> **最后修改时间**: 2026-12-23 10:00:00
+> **当前版本**: V\_1.7
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.6 调整企业微信登录匹配与落库规则说明：手机号或企业微信账号（登录名大小写不敏感）命中同租户已有用户时自动建立社交绑定并登录，均未命中时按企业微信字段映射创建新用户并生成符合密码策略的随机密码；托管回调新增 `created_new_user` 与 `mismatched_fields` 诊断返回字段（仅诊断不影响登录结果）；V\_1.5 新增 §2.16 社交账号查看与自助解绑（支持多企业微信应用 / 多企微号管理）；V\_1.4 新增 §2.15 企业微信托管登录（authorize / callback），补充 -10803 / -10804 错误码说明；自托管登录与绑定接口见 API\_06\_WEWORK.md
+> **文档简略描述**: V\_1.7 `GET /api/v1/auth/me` 新增绑定的微信 / 企业微信标识与 `social_accounts` 字段；社交绑定对象新增 `union_id`；V\_1.6 调整企业微信登录匹配与落库规则说明；V\_1.5 新增 §2.16 社交账号查看与自助解绑；V\_1.4 新增 §2.15 企业微信托管登录
 
 ***
 
@@ -224,9 +224,25 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
   "last_login_at": "2026-12-10T10:00:00+08:00",
   "created_at": "2026-12-10T09:00:00+08:00",
   "tags": ["VIP"],
-  "company": null
+  "company": null,
+  "wechat_open_id": "wx_open_1",
+  "wechat_union_id": "wx_union_1",
+  "wechat_work_userid": "zhangsan",
+  "wechat_work_openid": null,
+  "wechat_work_corpid": "wwxxxxxxxx",
+  "social_accounts": [
+    {
+      "id": 7, "provider": "wechat_work", "provider_display": "企业微信",
+      "open_id": "wwxxxxxxxx:zhangsan", "union_id": "",
+      "identity_type": "internal", "corpid": "wwxxxxxxxx",
+      "userid": "zhangsan", "openid": "", "scope": "snsapi_base",
+      "created_at": "2026-12-22T10:00:00"
+    }
+  ]
 }
 ```
+
+- 新增字段含义同 `API_02_OPEN.md` §3.3：`wechat_open_id`、`wechat_union_id`、`wechat_work_userid`、`wechat_work_openid`、`wechat_work_corpid` 未绑定时为 `null`；`social_accounts` 为当前用户全部社交绑定，无绑定为 `[]`
 
 **PUT 入参**（仅传需修改项）：
 
@@ -372,6 +388,7 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
       "provider": "wechat_work",
       "provider_display": "企业微信",
       "open_id": "wwxxxxxxxx:zhangsan",
+      "union_id": "",
       "identity_type": "internal",
       "corpid": "wwxxxxxxxx",
       "userid": "zhangsan",
@@ -461,3 +478,4 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 | V\_1.4 | 2026-12-19 | 新增 §2.15 企业微信托管登录（`authorize` / `callback`）说明；错误码表补充 `-10803`、`-10804` 并明确 `-10801`/`-10802` 覆盖企业微信；自托管二维码登录接口指向 `API_06_WEWORK.md`                                |
 | V\_1.5 | 2026-12-22 | 新增 §2.16 社交账号查看与自助解绑（`GET /api/v1/auth/me/social-accounts`、`DELETE /api/v1/auth/me/social-accounts/<social_id>`），支持多企业微信应用 / 多企微号场景下的用户自助管理；补充最后登录方式保护与 `wechat_work.unbind` 审计说明 |
 | V\_1.6 | 2026-12-22 | 调整企业微信登录匹配与落库规则说明：手机号或企业微信账号（登录名大小写不敏感）命中同租户已有用户时自动建立社交绑定并登录；均未命中时按企业微信字段映射创建新用户并生成符合密码策略的随机密码；更新 `-10804` 错误说明；托管回调成功新增 `created_new_user=true\|false` 与 `mismatched_fields=<字段名>` 诊断返回字段（空值与 `null` 视为一致，仅诊断不影响登录结果） |
+| V\_1.7 | 2026-12-23 | `GET /api/v1/auth/me` 用户对象新增 `wechat_open_id`、`wechat_union_id`、`wechat_work_userid`、`wechat_work_openid`、`wechat_work_corpid`、`social_accounts` 字段；§2.16 社交绑定对象新增 `union_id` |

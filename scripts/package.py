@@ -12,6 +12,7 @@ DOC_DIR = BASE_DIR / "document"
 DIST_DIR = BASE_DIR / "dist"
 OUT_DIR = BASE_DIR / "output"
 LOG_DIR = BASE_DIR / "log" / "package"
+DEPLOY_TEMPLATE = BASE_DIR / "scripts" / "deploy_template.py"
 
 # 打包时只拷贝 AI 对接路由文档：开发路由主文档 + document/apis/ 下 6 份无版本号 API 清单（始终最新版）
 # + 管理员后台操作手册（部署运维使用）+ 企业微信登录编码指引（租户接入使用）
@@ -172,6 +173,83 @@ def check_migrations(source_dir):
     return migrations
 
 
+def generate_deploy_scripts(dist_dir, today):
+    """生成跨平台部署脚本（Windows / Linux），部署包内可直接执行，幂等。"""
+    if not DEPLOY_TEMPLATE.exists():
+        raise FileNotFoundError(f"部署脚本模板不存在: {DEPLOY_TEMPLATE}")
+
+    deploy_py = dist_dir / "deploy.py"
+    content = DEPLOY_TEMPLATE.read_text(encoding="utf-8")
+    deploy_py.write_text(content, encoding="utf-8")
+    logging.info(f"Generated deploy script: {deploy_py.relative_to(dist_dir)}")
+
+    deploy_sh = dist_dir / "deploy.sh"
+    sh_content = (
+        "#!/usr/bin/env bash\n"
+        "# 统一账户认证服务 - Linux 一键部署入口（由 deploy.py 实现，幂等，可重复执行）\n"
+        "# 用法：bash deploy.sh [选项]，可用选项见 python3 deploy.py --help\n"
+        "set -e\n"
+        "cd \"$(dirname \"$0\")\"\n"
+        "if command -v python3 >/dev/null 2>&1 && python3 -c \"import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)\" >/dev/null 2>&1; then\n"
+        "    exec python3 deploy.py \"$@\"\n"
+        "elif command -v python >/dev/null 2>&1 && python -c \"import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)\" >/dev/null 2>&1; then\n"
+        "    exec python deploy.py \"$@\"\n"
+        "else\n"
+        "    echo \"未找到 Python 3.8+，请先安装 Python 后重试\" >&2\n"
+        "    exit 1\n"
+        "fi\n"
+    )
+    deploy_sh.write_text(sh_content, encoding="utf-8", newline="\n")
+    logging.info(f"Generated deploy script: {deploy_sh.relative_to(dist_dir)}")
+
+    deploy_bat = dist_dir / "deploy.bat"
+    bat_content = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal\r\n"
+        "cd /d \"%~dp0\"\r\n"
+        "where py >nul 2>nul\r\n"
+        "if not errorlevel 1 goto use_py\r\n"
+        "where python >nul 2>nul\r\n"
+        "if not errorlevel 1 goto use_python\r\n"
+        "echo 未找到 Python 3.8+，请先安装 Python 后重试。\r\n"
+        "exit /b 1\r\n"
+        ":use_py\r\n"
+        "py -3 deploy.py %*\r\n"
+        "exit /b %errorlevel%\r\n"
+        ":use_python\r\n"
+        "python deploy.py %*\r\n"
+        "exit /b %errorlevel%\r\n"
+    )
+    deploy_bat.write_text(bat_content, encoding="utf-8", newline="")
+    logging.info(f"Generated deploy script: {deploy_bat.relative_to(dist_dir)}")
+
+    # 兼容 Windows 自动部署脚本（优先查找 install.ps1 / install.bat）
+    install_ps1 = dist_dir / "install.ps1"
+    ps1_content = (
+        "# 统一账户认证服务 - Windows 部署入口（调用 deploy.py，幂等）\n"
+        "Set-Location -LiteralPath $PSScriptRoot\n"
+        "$py = Get-Command python -ErrorAction SilentlyContinue\n"
+        "if ($py) { & python (Join-Path $PSScriptRoot 'deploy.py') @args; exit $LASTEXITCODE }\n"
+        "$py = Get-Command py -ErrorAction SilentlyContinue\n"
+        "if ($py) { & py -3 (Join-Path $PSScriptRoot 'deploy.py') @args; exit $LASTEXITCODE }\n"
+        "Write-Host '未找到 Python 3.8+，请先安装 Python 后重试。'\n"
+        "exit 1\n"
+    )
+    install_ps1.write_text(ps1_content, encoding="utf-8")
+    logging.info(f"Generated deploy script: {install_ps1.relative_to(dist_dir)}")
+
+    install_bat = dist_dir / "install.bat"
+    install_bat.write_text(
+        "@echo off\r\ncall \"%~dp0deploy.bat\" %*\r\nexit /b %errorlevel%\r\n",
+        encoding="utf-8",
+        newline="",
+    )
+    logging.info(f"Generated deploy script: {install_bat.relative_to(dist_dir)}")
+
+    return [deploy_py, deploy_sh, deploy_bat, install_ps1, install_bat]
+
+
 def generate_update_notes(dist_dir, migrations, today):
     notes = []
     notes.append("=" * 60)
@@ -195,13 +273,25 @@ def generate_update_notes(dist_dir, migrations, today):
         notes.append("未检测到新的数据库迁移文件")
         notes.append("")
     
+    notes.append("【一键部署脚本】")
+    notes.append("部署包已生成跨平台部署脚本（Windows / Linux 通用，幂等，可重复执行）：")
+    notes.append("  Linux   : bash deploy.sh")
+    notes.append("  Windows : deploy.bat")
+    notes.append("  通用    : python deploy.py")
+    notes.append("脚本依次完成：检查 Python -> 准备虚拟环境 -> 安装/更新依赖")
+    notes.append("  -> 生成或检查 .env -> 数据库迁移 -> 初始化基础数据")
+    notes.append("  -> 收集静态文件 -> 启动/重启服务，并在结束时输出结果与手动操作提示。")
+    notes.append("常用参数：--host 域名 --db-mysql --db-name 库名 --db-user 用户 --db-password 密码")
+    notes.append("  --port 8001 --skip-deps --no-service --force-env（详见 python deploy.py --help）")
+    notes.append("")
     notes.append("【部署步骤】")
-    notes.append("1. 备份现有数据库和配置文件")
+    notes.append("1. 备份现有数据库和配置文件（.env）")
     notes.append("2. 停止服务")
-    notes.append("3. 替换文件")
+    notes.append("3. 替换文件（.env 不在包内，不会被覆盖）")
+    notes.append("4. 执行一键部署脚本（自动完成迁移、初始化、静态文件与服务重启）")
     if migrations:
-        notes.append("4. 执行数据库迁移: python manage.py migrate")
-    notes.append("5. 启动服务")
+        notes.append("   或手动执行数据库迁移: python manage.py migrate")
+    notes.append("5. 按脚本结束时的「需要管理员手动操作的事项」完成收尾并启动服务")
     notes.append("")
     notes.append("=" * 60)
     
@@ -255,6 +345,7 @@ def main():
         if migrations:
             logging.info(f"Detected {len(migrations)} migration files")
         
+        generate_deploy_scripts(DIST_DIR, today)
         generate_update_notes(DIST_DIR, migrations, today)
         
         OUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -474,6 +474,7 @@ def serialize_social_account(social):
         "provider": social.provider,
         "provider_display": social.get_provider_display(),
         "open_id": social.open_id,
+        "union_id": social.union_id or "",
         "identity_type": social.identity_type or "",
         "corpid": extra.get("corpid") or "",
         "userid": extra.get("userid") or "",

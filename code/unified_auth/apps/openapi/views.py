@@ -226,7 +226,7 @@ def _check_transient_access(payload, request):
 @api_view(["GET", "POST"])
 def users_view(request):
     if request.method == "GET":
-        users = User.objects.filter(tenant_id=request.tenant_id)
+        users = User.objects.filter(tenant_id=request.tenant_id).prefetch_related("social_accounts")
         ser = UserInfoSerializer(users, many=True)
         return Response(success({"users": ser.data, "total": users.count()}))
 

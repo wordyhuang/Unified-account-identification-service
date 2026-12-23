@@ -3,7 +3,7 @@ import time
 import hmac
 import hashlib
 import pytest
-from apps.accounts.models import User
+from apps.accounts.models import SocialAccount, User
 
 
 pytestmark = pytest.mark.django_db
@@ -187,6 +187,69 @@ class TestOpenUsers:
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert data["data"]["status"] == 1
+
+
+class TestOpenUsersSocialBindings:
+    """拉取用户 API 返回绑定的微信 / 企业微信标识"""
+
+    def test_list_and_detail_include_wechat_bindings(
+        self, api_client, staff_user, app_with_all_perms, app_headers
+    ):
+        corpid = "ww_verify_corp"
+        SocialAccount.objects.create(
+            user=staff_user, provider="wechat_mp",
+            open_id="wx_mp_open_1", union_id="wx_union_1",
+        )
+        SocialAccount.objects.create(
+            user=staff_user, provider="wechat_web",
+            open_id="wx_web_open_2", union_id="wx_union_1",
+        )
+        SocialAccount.objects.create(
+            user=staff_user, provider="wechat_work",
+            open_id=f"{corpid}:zhangsan", identity_type="internal",
+            extra_data={"corpid": corpid, "userid": "zhangsan"},
+        )
+        SocialAccount.objects.create(
+            user=staff_user, provider="wechat_work",
+            open_id=f"{corpid}:ext_openid_1", identity_type="external",
+            extra_data={"corpid": corpid, "openid": "ext_openid_1"},
+        )
+
+        resp = api_client.get("/api/v1/open/users", **app_headers)
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        user_data = next(u for u in data["data"]["users"] if u["id"] == staff_user.id)
+        assert user_data["wechat_open_id"] == "wx_mp_open_1"
+        assert user_data["wechat_union_id"] == "wx_union_1"
+        assert user_data["wechat_work_userid"] == "zhangsan"
+        assert user_data["wechat_work_openid"] == "ext_openid_1"
+        assert user_data["wechat_work_corpid"] == corpid
+        assert len(user_data["social_accounts"]) == 4
+        providers = {a["provider"] for a in user_data["social_accounts"]}
+        assert providers == {"wechat_mp", "wechat_web", "wechat_work"}
+        mp = next(a for a in user_data["social_accounts"] if a["provider"] == "wechat_mp")
+        assert mp["open_id"] == "wx_mp_open_1"
+        assert mp["union_id"] == "wx_union_1"
+
+        detail = api_client.get(f"/api/v1/open/users/{staff_user.id}", **app_headers)
+        detail_data = json.loads(detail.content)["data"]
+        assert detail_data["wechat_open_id"] == "wx_mp_open_1"
+        assert detail_data["wechat_union_id"] == "wx_union_1"
+        assert detail_data["wechat_work_userid"] == "zhangsan"
+        assert detail_data["wechat_work_openid"] == "ext_openid_1"
+        assert detail_data["wechat_work_corpid"] == corpid
+
+    def test_user_without_bindings_returns_null_fields(
+        self, api_client, staff_user, app_with_all_perms, app_headers
+    ):
+        resp = api_client.get(f"/api/v1/open/users/{staff_user.id}", **app_headers)
+        data = json.loads(resp.content)["data"]
+        assert data["wechat_open_id"] is None
+        assert data["wechat_union_id"] is None
+        assert data["wechat_work_userid"] is None
+        assert data["wechat_work_openid"] is None
+        assert data["wechat_work_corpid"] is None
+        assert data["social_accounts"] == []
 
 
 class TestCheckPermission:
