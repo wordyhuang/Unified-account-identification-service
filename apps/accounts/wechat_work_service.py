@@ -283,6 +283,7 @@ def _create_user_and_social(
                 tenant=tenant,
                 username=username,
                 password=_generate_policy_password(),
+                must_change_password=True,
                 nickname=profile["nickname"],
                 avatar=profile["avatar"],
                 department=profile["department"],
@@ -381,6 +382,7 @@ def _build_transient_result(
         "persisted": False,
         "created_new_user": False,
         "mismatched_fields": [],
+        "must_change_password": False,
         "user": None,
     }
 
@@ -473,6 +475,7 @@ def complete_wechat_work_login(
         "persisted": True,
         "created_new_user": created_new_user,
         "mismatched_fields": mismatched_fields,
+        "must_change_password": bool(user.must_change_password),
         "user": {
             "id": user.id,
             "tenant_id": user.tenant_id,

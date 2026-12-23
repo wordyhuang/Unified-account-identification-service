@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-23 10:00:00
-> **当前版本**: V\_1.7
+> **最后修改时间**: 2026-12-23 14:00:00
+> **当前版本**: V\_1.10
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.7 `GET /api/v1/auth/me` 新增绑定的微信 / 企业微信标识与 `social_accounts` 字段；社交绑定对象新增 `union_id`；V\_1.6 调整企业微信登录匹配与落库规则说明；V\_1.5 新增 §2.16 社交账号查看与自助解绑；V\_1.4 新增 §2.15 企业微信托管登录
+> **文档简略描述**: V\_1.10 强制改密（`must_change_password=true`）免原密码：`PATCH /me/password` 可省略 `old_password`、改密页按 exchange 的 `must_change_password` 隐藏原密码输入，改密后原 Token 直接恢复使用；V\_1.9 企业微信首次自动落库创建的新用户默认 `must_change_password=true`；V\_1.8 企业微信托管登录回调新增 `must_change_password` 返回参数；V\_1.7 `GET /api/v1/auth/me` 新增绑定的微信 / 企业微信标识与 `social_accounts` 字段；社交绑定对象新增 `union_id`；V\_1.6 调整企业微信登录匹配与落库规则说明；V\_1.5 新增 §2.16 社交账号查看与自助解绑；V\_1.4 新增 §2.15 企业微信托管登录
 
 ***
 
@@ -74,7 +74,7 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 >
 > 使用**超级管理员环境变量凭据**登录时（仅限环境变量配置的超管账号），返回 `token`、`refresh_token`、`username`、`is_superadmin: true`、`is_superuser: true`、`is_staff: true`，不返回 `user_id` 等字段。
 
-> `must_change_password` 为 `true` 时（管理员重置密码后首次登录），须立即引导用户改密，详见 §4。
+> `must_change_password` 为 `true` 时（管理员重置密码后首次登录，或企业微信首次自动落库创建的新用户），须立即引导用户改密，详见 §4；企业微信首次落库用户为随机密码，默认强制改密。
 
 **错误码**:
 
@@ -262,12 +262,13 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 **入参**:
 
 ```json
-{ "old_password": "...", "new_password": "至少8位" }
+{ "old_password": "普通改密必填；强制改密时可省略", "new_password": "至少8位" }
 ```
 
-- 原密码错误返回 400 `-10602`（message「原密码错误」）；`new_password` 少于 8 位返回 400 `-10602`
+- `old_password`：普通改密必填；`must_change_password=true` 时可省略（免原密码），若提供了仍会校验
+- 原密码错误（含非强制改密时未提供原密码）返回 400 `-10602`（message「原密码错误」）；`new_password` 少于 8 位返回 400 `-10602`
 
-> 改密成功后自动清除 `must_change_password` 标志（响应中体现为该用户后续请求恢复放行）。
+> 改密成功后自动清除 `must_change_password` 标志；已签发的用户 Token 无需更换，强制改密拦截立即解除（中间件实时读取用户标志）。
 
 ***
 
@@ -322,7 +323,7 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
   - `sign = HMAC_SHA256(app_secret, "{ticket}.{ts}")` 取前 32 位十六进制，接入方页面应校验 5 分钟时效
 - 用户与应用须同租户且用户通过应用准入校验，否则返回 403（`-10101` / `-10103`）
 - 票据一次性且 5 分钟有效，不携带用户 Token，避免 Token 出现在 URL/日志中
-- 强制改密（`must_change_password=True`）状态下该路径在白名单内，可正常调用
+- 强制改密（`must_change_password=True`）状态下该路径在白名单内，可正常调用；跳转后的改密页按 exchange 返回的 `must_change_password` 隐藏原密码输入（免原密码），详见 [API\_05\_PUBLIC.md](./API_05_PUBLIC.md) §3A
 
 ***
 
@@ -360,12 +361,12 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 
 企业微信授权完成后跳转至此，UAIS 消费 `state`（仅接受托管 `oauth`/`qr` 模式）后处理：
 
-- **成功**：302 到 `redirect_uri`，附带 `access_token`、`refresh_token`、`persisted=true|false`、`created_new_user=true|false`；未新建用户且存在差异时附带一个或多个 `mismatched_fields=<字段名>` 查询参数（字段无差异或新建用户时不附带）；发起时传了 `state` 则原样附带 `state`；
+- **成功**：302 到 `redirect_uri`，附带 `access_token`、`refresh_token`、`persisted=true|false`、`created_new_user=true|false`、`must_change_password=true|false`；未新建用户且存在差异时附带一个或多个 `mismatched_fields=<字段名>` 查询参数（字段无差异或新建用户时不附带）；发起时传了 `state` 则原样附带 `state`；
 - **失败**：302 到 `redirect_uri`，附带 `error_code`、`error_message`（URL 编码），回传 `state`；失败原因含企业微信 API 失败（`-10802`）、授权码失效（`-10803`）、企业微信身份绑定冲突（`-10804`）、企业微信未配置（`-10801`）等；
 - **用户匹配与落库**：未命中已有社交绑定时，先按企业微信手机号匹配同租户正常用户，再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户正常用户，命中则自动建立社交绑定并登录已有用户；均未命中则创建新用户，字段映射为 `userid` / `openid` → `username`、`name` → `nickname`、`avatar` → `avatar`、`department_name` → `department`、`email` → `email`、`mobile` → `phone`、身份类型 → `user_type`，并按当前密码策略生成随机密码哈希落库；登录响应同时返回 `created_new_user`（本次是否新建用户）与 `mismatched_fields`（命中已有用户时，企业微信映射字段与已有用户字段不一致的字段名列表，空值与 `null` 视为一致，仅诊断不影响登录结果）；
 - **`state` 无效/已过期/已使用/模式不匹配**：不跳转，直接返回 400 JSON `{"code": -10602, "message": "state 无效或已过期"}`。
 
-回跳响应头包含 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`。`persisted=false`（应用配置为「登录放行不落库」）时返回的是临时身份 Token（`access_token` 与 `refresh_token`，无用户记录），仅可访问 `GET /api/v1/auth/me`、`GET/PUT /api/v1/auth/me/profile`、`POST /api/v1/auth/token/refresh`、`POST /api/v1/auth/logout`。
+回跳响应头包含 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`。`persisted=false`（应用配置为「登录放行不落库」）时返回的是临时身份 Token（`access_token` 与 `refresh_token`，无用户记录），仅可访问 `GET /api/v1/auth/me`、`GET/PUT /api/v1/auth/me/profile`、`POST /api/v1/auth/token/refresh`、`POST /api/v1/auth/logout`，此时 `must_change_password` 恒为 `false`。`must_change_password=true`（该用户被管理员重置过密码）时客户端应引导其修改密码，否则后续业务接口会被强制改密拦截（403 `-10104`）。
 
 ***
 
@@ -460,7 +461,8 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
   - `POST /api/v1/auth/me/password/entry`
   - `POST /api/v1/auth/logout`
   - `POST /api/v1/auth/token/refresh`
-- 通过 `PATCH /me/password` 改密成功后，标志自动清除，访问恢复
+- 通过 `PATCH /me/password` 改密成功后，标志自动清除，访问恢复（无需重新登录或更换 Token）
+- **免原密码**：`must_change_password=True` 时，`PATCH /me/password` 可不传 `old_password`（若提供仍校验）；平台自带改密页与自定义改密页按 exchange 返回的 `must_change_password` 隐藏原密码输入；短信重置密码始终不要求原密码
 - `/api/v1/auth/me/profile`、`/api/v1/auth/me/password/reset` **不在白名单内**，强制改密状态下同样被拦截
 
 > 管理端 API（`/api/v1/admin/*`）不做此拦截，仅通过登录响应标志由前端提示。
@@ -479,3 +481,6 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 | V\_1.5 | 2026-12-22 | 新增 §2.16 社交账号查看与自助解绑（`GET /api/v1/auth/me/social-accounts`、`DELETE /api/v1/auth/me/social-accounts/<social_id>`），支持多企业微信应用 / 多企微号场景下的用户自助管理；补充最后登录方式保护与 `wechat_work.unbind` 审计说明 |
 | V\_1.6 | 2026-12-22 | 调整企业微信登录匹配与落库规则说明：手机号或企业微信账号（登录名大小写不敏感）命中同租户已有用户时自动建立社交绑定并登录；均未命中时按企业微信字段映射创建新用户并生成符合密码策略的随机密码；更新 `-10804` 错误说明；托管回调成功新增 `created_new_user=true\|false` 与 `mismatched_fields=<字段名>` 诊断返回字段（空值与 `null` 视为一致，仅诊断不影响登录结果） |
 | V\_1.7 | 2026-12-23 | `GET /api/v1/auth/me` 用户对象新增 `wechat_open_id`、`wechat_union_id`、`wechat_work_userid`、`wechat_work_openid`、`wechat_work_corpid`、`social_accounts` 字段；§2.16 社交绑定对象新增 `union_id` |
+| V\_1.8 | 2026-12-23 | 企业微信托管登录回调成功参数新增 `must_change_password=true\|false`（临时身份恒为 `false`），客户端据此引导强制改密，否则后续业务接口返回 403 `-10104`；同步自托管接口见 `API_06_WEWORK.md` V1.6 |
+| V\_1.9 | 2026-12-23 | 企业微信首次自动落库创建的新用户默认 `must_change_password=true`（随机密码首次落库须强制改密），托管回调与自托管换 Token 均返回 `true`；改密后清除标志恢复业务访问 |
+| V\_1.10 | 2026-12-23 | 强制改密（`must_change_password=true`）免原密码：`PATCH /api/v1/auth/me/password` 可省略 `old_password`（提供则仍校验），非强制改密仍必填；§2.14 改密页隐藏原密码输入；明确改密后原 Token 无需更换、拦截立即解除；公开改密页同步见 `API_05_PUBLIC.md` V1.4 |

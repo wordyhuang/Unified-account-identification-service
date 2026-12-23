@@ -1,11 +1,11 @@
 > **文档创建时间**: 2026-10-17 14:10:00
 > **最后修改时间**: 2026-12-23 10:30:00
-> **当前版本**: V_1.17
+> **当前版本**: V\_1.17
 > **适用对象**: 对接本服务的 AI Agent、Web 管理后台前端开发者、企业管理员
 > **核心目标**: 提供 `/api/v1/admin/*` 全部企业管理后台接口的完整清单与认证要求
-> **文档简略描述**: V_1.16 用户社交绑定对象新增 `union_id`（微信 union_id）字段；V_1.15 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）及 §2.7 相关说明；V_1.14 绑定码响应新增 `short_url`
+> **文档简略描述**: V\_1.16 用户社交绑定对象新增 `union_id`（微信 union\_id）字段；V\_1.15 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）及 §2.7 相关说明；V\_1.14 绑定码响应新增 `short_url`
 
----
+***
 
 # 企业管理后台 API 子文档 `/api/v1/admin/`
 
@@ -17,7 +17,7 @@
 - [2. 接口清单](#2-接口清单)
 - [3. 文档版本与变更记录](#3-文档版本与变更记录)
 
----
+***
 
 ## 1. 认证要求
 
@@ -27,108 +27,112 @@
 - 数据范围: 当前管理员所属租户内的数据
 - **超级管理员**：未模拟租户时无租户上下文，访问 `/api/v1/admin/*` 一律返回 403 `-10201`（提示先模拟租户），平台级操作请使用 `/api/v1/superadmin/*`；通过 `POST /api/v1/superadmin/impersonate/<tenant_id>` 取得模拟 Token 后方可访问租户接口
 
----
+***
 
 ## 2. 接口清单
 
 ### 2.1 仪表盘
 
-| 方法  | 路径                      | 功能        |
-| --- | ----------------------- | --------- |
-| GET | `/stats`                | 仪表盘统计     |
-| GET | `/recent-activities`    | 最近操作动态    |
-| GET | `/stats/login-trend`    | 登录趋势      |
-| GET | `/stats/login-distribution` | 登录方式分布    |
-| GET | `/stats/user-growth`    | 用户增长趋势    |
-| GET | `/stats/user-type-distribution` | 用户类型分布    |
-| GET | `/stats/active-users`   | 活跃用户统计    |
+| 方法  | 路径                              | 功能     |
+| --- | ------------------------------- | ------ |
+| GET | `/stats`                        | 仪表盘统计  |
+| GET | `/recent-activities`            | 最近操作动态 |
+| GET | `/stats/login-trend`            | 登录趋势   |
+| GET | `/stats/login-distribution`     | 登录方式分布 |
+| GET | `/stats/user-growth`            | 用户增长趋势 |
+| GET | `/stats/user-type-distribution` | 用户类型分布 |
+| GET | `/stats/active-users`           | 活跃用户统计 |
 
 ### 2.2 用户管理
 
-| 方法             | 路径                            | 功能             |
-| -------------- | ----------------------------- | -------------- |
-| GET/POST       | `/users`                      | 用户列表 / 创建       |
-| GET/PUT/DELETE | `/users/<id>`                 | 用户详情 / 编辑 / 删除  |
-| PATCH/POST     | `/users/<id>/status`           | 用户状态切换         |
-| POST           | `/users/<id>/reset-password`   | 重置密码（见下方说明）    |
-| GET/PUT        | `/users/<id>/roles`           | 用户角色管理         |
-| GET/PUT        | `/users/<id>/profile`          | 用户资料管理         |
-| GET/PUT        | `/users/<id>/tags`            | 用户标签查看（GET）/ 全量替换（PUT） |
-| POST           | `/users/<id>/tags/bind`        | 追加绑定标签         |
-| DELETE         | `/users/<id>/tags/unbind`      | 解绑标签           |
-| GET            | `/users/<id>/social-accounts`  | 查看用户社交绑定（V_1.12） |
-| DELETE         | `/users/<id>/social-accounts/<social_id>` | 解绑用户社交绑定（V_1.12） |
-| POST           | `/users/<id>/merge`            | 合并来源用户社交绑定并禁用来源用户（V_1.12） |
-| POST           | `/users/batch-status`          | 批量启用 / 禁用       |
-| POST           | `/users/batch-user-type`       | 批量修改用户类型       |
-| POST           | `/users/batch-delete`          | 批量删除用户         |
-| POST           | `/users/import`                | 用户导入（CSV）       |
-| GET            | `/users/export`               | 用户导出（CSV 附件）    |
+| 方法             | 路径                                        | 功能                         |
+| -------------- | ----------------------------------------- | -------------------------- |
+| GET/POST       | `/users`                                  | 用户列表 / 创建                  |
+| GET/PUT/DELETE | `/users/<id>`                             | 用户详情 / 编辑 / 删除             |
+| PATCH/POST     | `/users/<id>/status`                      | 用户状态切换                     |
+| POST           | `/users/<id>/reset-password`              | 重置密码（见下方说明）                |
+| GET/PUT        | `/users/<id>/roles`                       | 用户角色管理                     |
+| GET/PUT        | `/users/<id>/profile`                     | 用户资料管理                     |
+| GET/PUT        | `/users/<id>/tags`                        | 用户标签查看（GET）/ 全量替换（PUT）     |
+| POST           | `/users/<id>/tags/bind`                   | 追加绑定标签                     |
+| DELETE         | `/users/<id>/tags/unbind`                 | 解绑标签                       |
+| GET            | `/users/<id>/social-accounts`             | 查看用户社交绑定（V\_1.12）          |
+| DELETE         | `/users/<id>/social-accounts/<social_id>` | 解绑用户社交绑定（V\_1.12）          |
+| POST           | `/users/<id>/merge`                       | 合并来源用户社交绑定并禁用来源用户（V\_1.12） |
+| POST           | `/users/batch-status`                     | 批量启用 / 禁用                  |
+| POST           | `/users/batch-user-type`                  | 批量修改用户类型                   |
+| POST           | `/users/batch-delete`                     | 批量删除用户                     |
+| POST           | `/users/import`                           | 用户导入（CSV）                  |
+| GET            | `/users/export`                           | 用户导出（CSV 附件）               |
 
-> **批量操作 ✅ V_1.9 补充**：三个批量端点均为 POST，`user_ids` 为必填非空数组。
+> **批量操作 ✅ V\_1.9 补充**：三个批量端点均为 POST，`user_ids` 为必填非空数组。
+>
 > - `batch-status`：`{ "user_ids": [1,2], "status": 1 }`（1 启用 / 0 禁用），响应 `updated_count`
 > - `batch-user-type`：`{ "user_ids": [1,2], "user_type": "internal" }`（`internal` / `external`），响应 `updated_count`
 > - `batch-delete`：`{ "user_ids": [1,2] }`，响应 `deleted_count`
 
-> **用户标签 ✅ V_1.9 补充**：`GET/PUT /users/<id>/tags` 中 PUT 为**全量替换**（`{ "tag_ids": [1,2] }`）；`/tags/bind` 追加绑定（POST，`{ "tag_ids": [...] }`）；`/tags/unbind` 解绑（DELETE，body `{ "tag_ids": [...] }`）。非本租户标签自动忽略。
+> **用户标签 ✅ V\_1.9 补充**：`GET/PUT /users/<id>/tags` 中 PUT 为**全量替换**（`{ "tag_ids": [1,2] }`）；`/tags/bind` 追加绑定（POST，`{ "tag_ids": [...] }`）；`/tags/unbind` 解绑（DELETE，body `{ "tag_ids": [...] }`）。非本租户标签自动忽略。
 
-> **用户导入/导出 ✅ V_1.9 修正**：`/users/import` 仅支持 POST，body 为 `{ "csv_content": "<CSV 文本>" }`，表头为「用户名/用户类型/昵称/邮箱/手机号/部门」，可选「密码」列（默认 `12345678`）；逐行导入，返回 `{ "created": n, "errors": [{ "row": 行号, "message": "..." }] }`。`/users/export` 为 GET，直接返回 `text/csv` 附件（UTF-8 BOM），非 JSON。
+> **用户导入/导出 ✅ V\_1.9 修正**：`/users/import` 仅支持 POST，body 为 `{ "csv_content": "<CSV 文本>" }`，表头为「用户名/用户类型/昵称/邮箱/手机号/部门」，可选「密码」列（默认 `12345678`）；逐行导入，返回 `{ "created": n, "errors": [{ "row": 行号, "message": "..." }] }`。`/users/export` 为 GET，直接返回 `text/csv` 附件（UTF-8 BOM），非 JSON。
 
-> **重置密码 ✅ V_1.1 更新**：`POST /users/<id>/reset-password` 不再接收 `new_password` 参数。服务端生成 12 位随机密码（含大写/小写/数字/符号），响应 `data` 为 `{ "password": "...", "must_change_password": true }`，随机密码**仅本次响应返回一次**；同时该用户被置为强制改密（下次登录后仅可访问个人信息与改密接口，其余请求 403/-10104，见 API_01_AUTH §4）。用户序列化（GET /users）新增 `must_change_password` 字段。
+> **重置密码 ✅ V\_1.1 更新**：`POST /users/<id>/reset-password` 不再接收 `new_password` 参数。服务端生成 12 位随机密码（含大写/小写/数字/符号），响应 `data` 为 `{ "password": "...", "must_change_password": true }`，随机密码**仅本次响应返回一次**；同时该用户被置为强制改密（下次登录后仅可访问个人信息与改密接口，其余请求 403/-10104，见 API\_01\_AUTH §4）。用户序列化（GET /users）新增 `must_change_password` 字段。
 
 ### 2.3 应用管理
 
 | 方法       | 路径                                     | 功能                |
 | -------- | -------------------------------------- | ----------------- |
 | GET/POST | `/applications`                        | 应用列表 / 创建         |
-| GET/PUT  | `/applications/<id>`                    | 应用详情 / 编辑         |
-| PATCH    | `/applications/<id>/status`             | 应用状态切换            |
+| GET/PUT  | `/applications/<id>`                   | 应用详情 / 编辑         |
+| PATCH    | `/applications/<id>/status`            | 应用状态切换            |
 | POST     | `/applications/<id>/regenerate-secret` | 重新生成应用密钥（需用户主动点击） |
 | GET      | `/applications/<id>/secret`            | 只读查看当前密钥          |
-| GET      | `/applications/<id>/permissions`         | 查看当前应用拥有的权限       |
-| GET      | `/applications/<id>/api-stats`           | 应用 API 调用统计       |
-| GET/PUT  | `/applications/<id>/groups`              | 应用准入用户组绑定（见下方说明） |
-| GET      | `/applications/<id>/access-diagnosis`    | 准入诊断（`?user_id=`）  |
+| GET      | `/applications/<id>/permissions`       | 查看当前应用拥有的权限       |
+| GET      | `/applications/<id>/api-stats`         | 应用 API 调用统计       |
+| GET/PUT  | `/applications/<id>/groups`            | 应用准入用户组绑定（见下方说明）  |
+| GET      | `/applications/<id>/access-diagnosis`  | 准入诊断（`?user_id=`） |
 
-> **准入用户组 ✅ V_1.9 新增**：`GET/PUT /applications/<id>/groups` 管理应用的可见用户组绑定。
+> **准入用户组 ✅ V\_1.9 新增**：`GET/PUT /applications/<id>/groups` 管理应用的可见用户组绑定。
+>
 > - PUT 全量替换：`{ "group_ids": [1,2] }`，空数组即解绑全部；单个应用最多绑定 **20** 个组；存在非本租户组时整批拒绝 400
 > - 响应含 `group_ids`、`group_mode`、`open_app`：`open_app=true`（勾选了外部用户的应用）时用户组不生效；内部应用绑定组后 `group_mode=true`，用户需命中组才可准入
 > - `GET /applications/<id>/access-diagnosis?user_id=<id>` 返回指定用户能否访问该应用及原因、`group_mode`、`matched_group`、`user_group_ids`
 
 > 权限配置链路: `应用 → 角色（AppRoleBinding）→ 权限`。绑定入口在 `PUT /applications/<id>` 与 `PUT /applications/<id>/roles` 传入 `role_ids`。**角色必须属于当前租户**：存在跨租户或不存在角色时整批拒绝，返回 400 `-10602` 并列出非法 id。
 
-> **企业微信自动落库用户组 ✅ V_1.17 新增**：落库用户组按登录渠道分开配置，当前企业微信渠道字段为 `wechat_work_auto_group_ids`（整数数组），`PUT /applications/<id>` 支持保存，详情接口序列化返回该字段（默认 `[]`）。
+> **企业微信自动落库用户组 ✅ V\_1.17 新增**：落库用户组按登录渠道分开配置，当前企业微信渠道字段为 `wechat_work_auto_group_ids`（整数数组），`PUT /applications/<id>` 支持保存，详情接口序列化返回该字段（默认 `[]`）。
+>
 > - 仅当企业微信渠道登录自动创建新用户时生效：新用户自动加入所选本租户启用用户组；命中已有用户不调整用户组，`pass_without_persist` 不涉及，其他登录渠道不受影响
 > - 保存时校验所有 ID 必须存在、启用且属于当前租户，否则返回 400；传 `[]` 表示清空配置，传 `null` 表示不修改
 > - 若应用已启用「访问用户组」准入，需同时选择已绑定的准入组，否则新用户仍无法通过准入校验
 
-**两个地址白名单 ✅ V_1.2 更新（原共用 callback_urls，现已按用途分离）**：
+**两个地址白名单 ✅ V\_1.2 更新（原共用 callback\_urls，现已按用途分离）**：
 
-| 字段 | 类型 | 语义 | 消费方 |
-|---|---|---|---|
-| `callback_urls` | URL 列表 | **授权回调地址**（精确 URL 匹配） | 仅 OAuth2 授权码流程的 `redirect_uri` 白名单 |
-| `cors_origins` | URL/域 列表 | **跨域/页面对接域**（origin 级匹配） | 动态 CORS 放行；`registration_page_url` / `registration_success_url` / `webhook_url` 的同源信任基准 |
+| 字段              | 类型       | 语义                       | 消费方                                                                                     |
+| --------------- | -------- | ------------------------ | --------------------------------------------------------------------------------------- |
+| `callback_urls` | URL 列表   | **授权回调地址**（精确 URL 匹配）    | 仅 OAuth2 授权码流程的 `redirect_uri` 白名单                                                      |
+| `cors_origins`  | URL/域 列表 | **跨域/页面对接域**（origin 级匹配） | 动态 CORS 放行；`registration_page_url` / `registration_success_url` / `webhook_url` 的同源信任基准 |
 
 > 存量数据：迁移 0010 已自动把原 `callback_urls` 的 origin 复制到 `cors_origins`，存量应用行为不变。创建/编辑时两个字段均可独立传参，应用序列化同时返回两者。
 
-**邀请注册页接入（✅ V_1.2 新增）**：创建/编辑应用可直接传以下三个字段，序列化同样返回：
+**邀请注册页接入（✅ V\_1.2 新增）**：创建/编辑应用可直接传以下三个字段，序列化同样返回：
 
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `registration_page_url` | URL(512) | 接入方自建注册页；绑定本应用的邀请码短链会 302 到此地址 |
-| `registration_success_url` | URL(512) | 注册成功后浏览器跳转地址 |
-| `webhook_url` | URL(512) | 注册成功事件回调地址 |
+| 字段                         | 类型       | 说明                             |
+| -------------------------- | -------- | ------------------------------ |
+| `registration_page_url`    | URL(512) | 接入方自建注册页；绑定本应用的邀请码短链会 302 到此地址 |
+| `registration_success_url` | URL(512) | 注册成功后浏览器跳转地址                   |
+| `webhook_url`              | URL(512) | 注册成功事件回调地址                     |
 
 校验规则：三个地址非空时，其 origin 必须命中该应用 `cors_origins` 白名单（否则 400「…必须与跨域/页面对接域白名单同源，且不能指向内网地址」）；生产环境（DEBUG=False）拒绝内网/回环地址。
 
-**密码修改页接入（✅ V_1.10 新增）**：创建/编辑应用支持以下字段，序列化同样返回：
+**密码修改页接入（✅ V\_1.10 新增）**：创建/编辑应用支持以下字段，序列化同样返回：
 
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `password_change_mode` | string | `builtin`（平台自带，默认）/ `custom`（应用自定义） |
-| `password_change_page_url` | URL(512) | 应用自定义密码修改页地址；模式为 `custom` 时必填 |
+| 字段                         | 类型       | 说明                                  |
+| -------------------------- | -------- | ----------------------------------- |
+| `password_change_mode`     | string   | `builtin`（平台自带，默认）/ `custom`（应用自定义） |
+| `password_change_page_url` | URL(512) | 应用自定义密码修改页地址；模式为 `custom` 时必填       |
 
 校验规则：
+
 - `password_change_mode` 仅允许 `builtin` / `custom`；
 - 模式为 `custom` 时 `password_change_page_url` 必填，否则 400；
 - 地址非空时 origin 必须命中该应用 `cors_origins` 白名单、不得含内网/回环地址（同注册页校验）；
@@ -136,42 +140,42 @@
 
 ### 2.4 角色管理
 
-| 方法        | 路径              | 功能       |
-| --------- | --------------- | -------- |
-| GET/POST  | `/roles`        | 角色列表 / 创建（`name`、`code`、`permission_ids`） |
-| GET/PUT   | `/roles/<id>`   | 角色详情 / 编辑（`name`、`permission_ids`） |
-| POST      | `/roles/<id>/copy` | 复制角色：body `{ "name": "...", "code": "..." }`，权限集从源角色完整复制 |
+| 方法       | 路径                 | 功能                                                       |
+| -------- | ------------------ | -------------------------------------------------------- |
+| GET/POST | `/roles`           | 角色列表 / 创建（`name`、`code`、`permission_ids`）                |
+| GET/PUT  | `/roles/<id>`      | 角色详情 / 编辑（`name`、`permission_ids`）                       |
+| POST     | `/roles/<id>/copy` | 复制角色：body `{ "name": "...", "code": "..." }`，权限集从源角色完整复制 |
 
 ### 2.5 部门管理
 
-| 方法             | 路径                   | 功能        |
-| -------------- | -------------------- | --------- |
-| GET/POST       | `/departments`       | 部门列表（树形）/ 创建 |
-| GET/PUT/DELETE | `/departments/<id>`  | 部门管理      |
+| 方法             | 路径                  | 功能           |
+| -------------- | ------------------- | ------------ |
+| GET/POST       | `/departments`      | 部门列表（树形）/ 创建 |
+| GET/PUT/DELETE | `/departments/<id>` | 部门管理         |
 
 ### 2.6 审计 / 权限
 
-| 方法   | 路径                    | 功能       |
-| ---- | --------------------- | -------- |
-| GET  | `/audit-logs`         | 审计日志列表    |
-| GET  | `/audit-logs/export`   | 审计日志导出    |
-| GET  | `/permissions`        | 权限列表      |
+| 方法  | 路径                   | 功能     |
+| --- | -------------------- | ------ |
+| GET | `/audit-logs`        | 审计日志列表 |
+| GET | `/audit-logs/export` | 审计日志导出 |
+| GET | `/permissions`       | 权限列表   |
 
 ### 2.7 邀请码、资料补全码与绑定码
 
-邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API_05_PUBLIC。微信绑定码用于将微信账号绑定到指定用户，首版仅提供管理端生成、启停与删除，用户侧核销接口后续接入。
+邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API\_05\_PUBLIC。微信绑定码用于将微信账号绑定到指定用户，首版仅提供管理端生成、启停与删除，用户侧核销接口后续接入。
 
-| 方法               | 路径                              | 功能                          |
-| ---------------- | ------------------------------- | --------------------------- |
-| GET/POST         | `/invite-codes`                 | 邀请码列表（search/status/分页）/ 创建 |
-| GET/PATCH/DELETE | `/invite-codes/<id>`            | 邀请码详情 / 配置修改 / 删除 |
-| GET/POST         | `/profile-completion-codes`     | 补全码列表 / 创建                  |
-| GET/PATCH/DELETE | `/profile-completion-codes/<id>` | 补全码详情 / 配置修改 / 删除 |
-| GET              | `/profile-completion-fields`    | 补全字段白名单（{name,label,type} 列表，供创建时勾选） |
-| GET/POST         | `/wechat-bind-codes`            | 微信绑定码列表 / 创建                  |
-| GET/PATCH/DELETE | `/wechat-bind-codes/<id>`       | 微信绑定码详情 / 配置修改 / 删除       |
+| 方法               | 路径                               | 功能                                   |
+| ---------------- | -------------------------------- | ------------------------------------ |
+| GET/POST         | `/invite-codes`                  | 邀请码列表（search/status/分页）/ 创建          |
+| GET/PATCH/DELETE | `/invite-codes/<id>`             | 邀请码详情 / 配置修改 / 删除                    |
+| GET/POST         | `/profile-completion-codes`      | 补全码列表 / 创建                           |
+| GET/PATCH/DELETE | `/profile-completion-codes/<id>` | 补全码详情 / 配置修改 / 删除                    |
+| GET              | `/profile-completion-fields`     | 补全字段白名单（{name,label,type} 列表，供创建时勾选） |
+| GET/POST         | `/wechat-bind-codes`             | 微信绑定码列表 / 创建                         |
+| GET/PATCH/DELETE | `/wechat-bind-codes/<id>`        | 微信绑定码详情 / 配置修改 / 删除                  |
 
-**创建/修改邀请码（✅ V_1.2 扩展）**：
+**创建/修改邀请码（✅ V\_1.2 扩展）**：
 
 ```json
 {
@@ -185,12 +189,12 @@
 }
 ```
 
-| 字段 | 说明 |
-|---|---|
-| `allowed_phones` | 注册手机白名单，为 `null` 不限制；格式错误 400 |
-| `max_uses` | 防刷必填语义：不传默认 10；范围 1-1000 |
-| `fields` | **注册字段覆盖**：`null` 继承租户默认；数组则完全覆盖。元素 `{key, required}`，`key` 必须在字段白名单内；`username/password` 为固定项不可配置（传了返回 400） |
-| `app_id` | 绑定的接入应用 id（须属当前租户且启用）；`null` 使用 UAIS 内置注册页 |
+| 字段               | 说明                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `allowed_phones` | 注册手机白名单，为 `null` 不限制；格式错误 400                                                                                |
+| `max_uses`       | 防刷必填语义：不传默认 10；范围 1-1000                                                                                     |
+| `fields`         | **注册字段覆盖**：`null` 继承租户默认；数组则完全覆盖。元素 `{key, required}`，`key` 必须在字段白名单内；`username/password` 为固定项不可配置（传了返回 400） |
+| `app_id`         | 绑定的接入应用 id（须属当前租户且启用）；`null` 使用 UAIS 内置注册页                                                                   |
 
 列表/详情序列化新增：`fields`、`app_id`、`app_name`、`registration_mode`（`builtin` / `app`）。
 
@@ -232,13 +236,13 @@
 - 列表支持 `search`（短码 / 备注 / 用户名）、`status`（`0`/`1`）、`page` / `page_size`（1~100）；响应字段含 `id`、`code`、`short_code`、`short_url`（绑定短链 `/s/<short_code>`，管理端用于生成绑定二维码）、`mode`、`user_id`、`username`、`max_uses`、`used_count`、`expires_at`、`status`、`remark`、`created_by`、`created_at`。
 - 审计日志：`admin.wechat_bind_code.create/update/delete`，`resource_type` 为 `wechat_bind_code`。
 
-### 2.8 邀请注册页配置（✅ V_1.2 新增）
+### 2.8 邀请注册页配置（✅ V\_1.2 新增）
 
-| 方法 | 路径 | 功能 |
-|---|---|---|
-| GET/PUT | `/invite-brand` | 读取/保存当前租户的注册页品牌、默认字段与文案 |
+| 方法      | 路径                  | 功能                          |
+| ------- | ------------------- | --------------------------- |
+| GET/PUT | `/invite-brand`     | 读取/保存当前租户的注册页品牌、默认字段与文案     |
 | GET/PUT | `/completion-brand` | 读取/保存资料补全页租户级默认外观（7 项，逐项回退） |
-| GET | `/invite-fields` | 可配置字段注册表（含手机号），供前端渲染多选项 |
+| GET     | `/invite-fields`    | 可配置字段注册表（含手机号），供前端渲染多选项     |
 
 **GET/PUT `/invite-brand`**
 
@@ -255,16 +259,16 @@
 }
 ```
 
-| 字段 | 约束 |
-|---|---|
-| `brand_name` | ≤128 字；空则注册页回退租户名称 |
-| `welcome` | ≤255 字 |
-| `theme_color` | `#RRGGBB` 格式，违规返回 400 |
-| `logo` | 图片 URL 或 data URI，长度 ≤ 300000（约 220KB） |
-| `fields` | `null` 表示系统默认（昵称 + 手机号）；数组元素 `{key, required}`，`key` 必须在 `/invite-fields` 白名单内；`username/password` 不可配置 |
-| `submit_text` | ≤32 字，空回退「注册账号」 |
-| `success_text` | ≤255 字，支持 `{username}` 占位 |
-| `agreement` | ≤255 字，空则不显示协议勾选 |
+| 字段             | 约束                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------- |
+| `brand_name`   | ≤128 字；空则注册页回退租户名称                                                                                      |
+| `welcome`      | ≤255 字                                                                                                  |
+| `theme_color`  | `#RRGGBB` 格式，违规返回 400                                                                                   |
+| `logo`         | 图片 URL 或 data URI，长度 ≤ 300000（约 220KB）                                                                  |
+| `fields`       | `null` 表示系统默认（昵称 + 手机号）；数组元素 `{key, required}`，`key` 必须在 `/invite-fields` 白名单内；`username/password` 不可配置 |
+| `submit_text`  | ≤32 字，空回退「注册账号」                                                                                         |
+| `success_text` | ≤255 字，支持 `{username}` 占位                                                                               |
+| `agreement`    | ≤255 字，空则不显示协议勾选                                                                                        |
 
 保存会写审计日志 `admin.invite_brand.update`。
 
@@ -310,11 +314,11 @@
 
 返回 18 项：资料字段白名单 17 项 + 特殊字段 `phone`。
 
-### 2.9 管理端登录（✅ V_1.5 新增）
+### 2.9 管理端登录（✅ V\_1.5 新增）
 
-| 方法   | 路径                     | 功能                     |
-| ---- | ---------------------- | ---------------------- |
-| POST | `/api/v1/admin/login`  | 管理后台登录（超级管理员或租户管理员），**免 Token** |
+| 方法   | 路径                         | 功能                                                                   |
+| ---- | -------------------------- | -------------------------------------------------------------------- |
+| POST | `/api/v1/admin/login`      | 管理后台登录（超级管理员或租户管理员），**免 Token**                                      |
 | POST | `/api/v1/admin/login-test` | 登录测试：管理员用指定账号密码验证同租户用户能否正常登录，成功返回该用户的 access/refresh Token 与标签（仅排障用） |
 
 请求体：
@@ -351,13 +355,13 @@
 
 > OAuth2 授权登录页（`/oauth/login`）**按应用所属租户限定**：发起授权时 `app_id` 已写入会话，登录仅在 `app.tenant_id` 范围内匹配用户名，因此同名用户不会产生歧义（无需租户选择）。同时三重拦截跨租户授权：登录页限定租户、`authorize`/`authorize_confirm` 校验已登录用户与应用同租户、`token_exchange` 校验授权码用户与应用同租户（不通过返回 403 `-10201`）。
 
-### 2.10 用户组管理（✅ V_1.9 新增）
+### 2.10 用户组管理（✅ V\_1.9 新增）
 
-| 方法               | 路径                             | 功能                          |
-| ---------------- | ------------------------------ | --------------------------- |
-| GET/POST         | `/user-groups`                 | 组列表（`keyword`/`search`、`status`、`page`、`page_size`）/ 创建 |
-| GET/PATCH/DELETE | `/user-groups/<id>`            | 组详情 / 编辑 / 删除                |
-| GET/PUT          | `/user-groups/<id>/members`    | 成员列表（`keyword`、`page`、`page_size`）/ 全量替换成员 |
+| 方法               | 路径                          | 功能                                                      |
+| ---------------- | --------------------------- | ------------------------------------------------------- |
+| GET/POST         | `/user-groups`              | 组列表（`keyword`/`search`、`status`、`page`、`page_size`）/ 创建 |
+| GET/PATCH/DELETE | `/user-groups/<id>`         | 组详情 / 编辑 / 删除                                           |
+| GET/PUT          | `/user-groups/<id>/members` | 成员列表（`keyword`、`page`、`page_size`）/ 全量替换成员              |
 
 - 创建入参：`name` 必填（同租户内唯一，重复返回 400）、`code`、`description`、`status`（默认 `true`）
 - 列表响应：`items`（含 `id`、`uuid`、`name`、`code`、`description`、`status`、`member_count`、`app_count`）、`total`、`page`、`page_size`；`page_size` 上限 100
@@ -366,33 +370,33 @@
 - `PUT members` 全量替换：`{ "user_ids": [1,2] }`，空数组即清空；存在非本租户用户时整批拒绝 400；响应 `{ "group_id", "member_count", "added", "removed" }`
 - 成员清单另有公开 API `GET /api/v1/open/user-groups/<id|code>/members`（应用级权限 `user_group:read_members`，无需管理员身份，支持组 ID 或组编码），详见 `API_02_OPEN.md` §3.20
 
-### 2.11 标签管理（✅ V_1.9 新增）
+### 2.11 标签管理（✅ V\_1.9 新增）
 
-| 方法     | 路径                   | 功能                          |
-| ------ | -------------------- | --------------------------- |
-| GET    | `/tags`              | 标签列表（仅 `status=true`，按 `sort_order`） |
-| POST   | `/tags/create`       | 创建标签：`name` 必填唯一，`color` 默认 `#1890ff`，`description` 可选 |
-| PUT    | `/tags/<id>`         | 编辑标签（`name`、`color`、`description`） |
-| DELETE | `/tags/<id>/delete`  | 删除标签                        |
+| 方法     | 路径                  | 功能                                                     |
+| ------ | ------------------- | ------------------------------------------------------ |
+| GET    | `/tags`             | 标签列表（仅 `status=true`，按 `sort_order`）                   |
+| POST   | `/tags/create`      | 创建标签：`name` 必填唯一，`color` 默认 `#1890ff`，`description` 可选 |
+| PUT    | `/tags/<id>`        | 编辑标签（`name`、`color`、`description`）                     |
+| DELETE | `/tags/<id>/delete` | 删除标签                                                   |
 
 > 标签由租户维护（如「VIP」「测试」），通过 §2.2 的 `/users/<id>/tags` 系列接口绑定到用户。
 
-### 2.12 租户短信配置（✅ V_1.9 新增）
+### 2.12 租户短信配置（✅ V\_1.9 新增）
 
-| 方法      | 路径                        | 功能                     |
-| ------- | ------------------------- | ---------------------- |
-| GET/PUT | `/tenant-sms-config`      | 读取 / 保存当前租户短信通道配置      |
+| 方法      | 路径                        | 功能                                |
+| ------- | ------------------------- | --------------------------------- |
+| GET/PUT | `/tenant-sms-config`      | 读取 / 保存当前租户短信通道配置                 |
 | POST    | `/tenant-sms-config/test` | 发送测试短信（body `{ "phone": "..." }`） |
 
 - 字段：`sms_provider`（`""` 空 / `mock` / `aliyun`）、`sms_access_key_id`、`sms_access_key_secret`、`sms_sign_name`、`sms_template_code`
 - `GET` 返回的 `sms_access_key_secret` 脱敏为 `***`；`PUT` 传 `***` 表示不修改原密钥，传空值表示清空
 - 测试短信复用租户配置发送，失败返回 500 `-10303`，成功返回 `{ "phone", "message" }`
 
-### 2.13 SaaS 配额与新手引导（✅ V_1.11 新增）
+### 2.13 SaaS 配额与新手引导（✅ V\_1.11 新增）
 
-| 方法 | 路径            | 功能                         |
-| --- | ------------- | -------------------------- |
-| GET | `/tenant-quota` | 查询当前租户免费版配额与今日用量（应用数、用户数、API 调用量、短信量） |
+| 方法  | 路径              | 功能                                     |
+| --- | --------------- | -------------------------------------- |
+| GET | `/tenant-quota` | 查询当前租户免费版配额与今日用量（应用数、用户数、API 调用量、短信量）  |
 | GET | `/onboarding`   | 查询新手引导进度（4 项：创建应用、配置回调/CORS、创建角色、创建用户） |
 
 **`GET /api/v1/admin/tenant-quota`**（需管理员 Token，普通用户 403）
@@ -446,15 +450,15 @@
 - 自动建号超限时阻止新建并返回 `-11101`，**已有用户登录不受影响**
 - 租户被超管暂停后，管理端登录、业务登录、存量 Token 访问及开放 API 统一返回 403 `-10205`（`/api/v1/open/token/verify` 仍返回 200 且 `valid=false`）
 
-### 2.14 用户社交绑定管理与合并（✅ V_1.12 新增）
+### 2.14 用户社交绑定管理与合并（✅ V\_1.12 新增）
 
 用于多企业微信应用 / 多企微号场景下，由管理员查看、解绑用户的社交绑定，或在确认归属后将来源用户的社交绑定合并到目标用户。仅可操作当前管理员所属租户内的用户与绑定；跨租户或不存在统一返回 404 `-10602`。
 
-| 方法 | 路径 | 功能 |
-| --- | --- | --- |
-| GET | `/users/<user_id>/social-accounts` | 查看指定用户的社交绑定列表 |
-| DELETE | `/users/<user_id>/social-accounts/<social_id>` | 解绑指定社交绑定 |
-| POST | `/users/<user_id>/merge` | 将来源用户社交绑定合并到目标用户并禁用来源用户 |
+| 方法     | 路径                                             | 功能                      |
+| ------ | ---------------------------------------------- | ----------------------- |
+| GET    | `/users/<user_id>/social-accounts`             | 查看指定用户的社交绑定列表           |
+| DELETE | `/users/<user_id>/social-accounts/<social_id>` | 解绑指定社交绑定                |
+| POST   | `/users/<user_id>/merge`                       | 将来源用户社交绑定合并到目标用户并禁用来源用户 |
 
 **查看用户社交绑定** `GET /api/v1/admin/users/<user_id>/social-accounts`
 
@@ -533,26 +537,26 @@
 
 > 安全约束：用户数据合并必须由管理员显式调用，系统不会自动迁移用户资料或密码（企业微信登录时的手机号 / 登录名匹配仅自动建立社交绑定并登录已有用户）；社交绑定唯一键为 `(tenant, provider, open_id)`，同一企微身份不可绑定同租户多个用户；迁移过程中若发生唯一约束冲突，事务整体回滚。
 
----
+***
 
 ## 3. 文档版本与变更记录
 
-| 版本    | 日期         | 变更说明                          |
-| ----- | ---------- | ----------------------------- |
-| V_1.0 | 2026-10-17 | 从原 README 概览拆出独立子文档              |
-| V_1.1 | 2026-11-25 | reset-password 改为服务端随机密码（仅响应返回一次+强制改密）；用户序列化加 must_change_password；新增 §2.7 邀请码/资料补全码管理与字段白名单接口 |
-| V_1.2 | 2026-11-25 | 应用管理新增注册页三个地址；邀请码支持 `fields` 覆盖与 `app_id` 绑定，序列化加 registration_mode；新增 §2.8 `invite-brand` / `invite-fields` |
-| V_1.3 | 2026-11-26 | 新增 `completion-brand` 接口（资料补全页租户级默认外观）；明确外观回退链：码级 > 补全页租户默认 > 邀请品牌字段 > 系统默认 |
-| V_1.4 | 2026-11-26 | 回调地址按用途拆分：`callback_urls` 收窄为 OAuth2 redirect_uri 白名单；新增 `cors_origins` 管 CORS 与注册页/Webhook 同源信任基准（§2.3）；迁移 0010 自动复制存量 origin |
-| V_1.5 | 2026-11-26 | 新增 §2.9 管理端登录：跨租户同名用户按密码收窄候选，多租户命中返回 `-10204` 与候选租户列表，可选择后带 `tenant_id` 重试；OAuth2 登录页同步支持租户选择 |
-| V_1.6 | 2026-11-26 | OAuth2 登录改为按应用所属租户限定（同名不再歧义）；`authorize`、`authorize_confirm`、`token_exchange` 增加用户与应用同租户校验，拦截跨租户授权 |
-| V_1.7 | 2026-11-26 | 租户隔离加固：应用角色绑定的 `role_ids` 校验必须属于当前租户（跨租户返回 400）；管理端中间件对非用户 Token 返回 401 |
-| V_1.8 | 2026-11-27 | 超管未模拟租户时访问 `/api/v1/admin/*` 返回 403 `-10201`（原为空列表/写入 500）；前端超管访问租户页自动跳转平台概览 |
-| V_1.9 | 2026-12-10 | 与实现对齐：补齐用户组管理（§2.10）、标签管理（§2.11）、租户短信配置（§2.12）；补用户批量操作、用户标签绑定、导入/导出实际方法；补应用准入组绑定与准入诊断、角色复制、登录测试；明确管理端统一走 `is_staff`/`is_superuser` 校验、不走开放 API 权限项体系 |
-| V_1.11 | 2026-12-20 | 新增 §2.13 免费版配额查询（`/tenant-quota`）、新手引导（`/onboarding`）接口与各建号入口的配额拦截规则（403 `-11101`）；补充租户停用统一返回 `-10205` 说明 |
-| V_1.10 | 2026-12-17 | 应用管理新增密码修改页配置字段 `password_change_mode` / `password_change_page_url`，补充校验规则与运行期回退说明 |
-| V_1.12 | 2026-12-22 | 新增 §2.14 用户社交绑定查看、解绑与合并接口（`/users/<id>/social-accounts`、`/users/<id>/social-accounts/<social_id>`、`/users/<id>/merge`）及审计说明；§2.2 用户管理表格补充对应条目 |
-| V_1.16 | 2026-12-23 | 用户社交绑定对象（§2.14）新增 `union_id` 字段（微信 union_id，无则为空字符串） |
-| V_1.17 | 2026-12-23 | 应用编辑接口 `PUT /applications/<id>` 新增 `wechat_work_auto_group_ids`（企业微信自动落库用户组），落库用户组按渠道分离；仅企业微信登录自动创建新用户时自动加入所选本租户启用用户组；详情返回该字段，保存校验不存在/禁用/跨租户组 |
-| V_1.15 | 2026-12-22 | 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）、相关入参/审计说明与「企业微信绑定码」描述；§2.7 仅保留微信绑定码 |
-| V_1.13 | 2026-12-22 | §2.7 新增企业微信绑定码管理接口（`/wechat-work-bind-codes`）与微信绑定码管理接口说明，统一补充绑定码入参、校验、列表与审计日志规则 |
+| 版本      | 日期         | 变更说明                                                                                                                                                 |
+| ------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| V\_1.0  | 2026-10-17 | 从原 README 概览拆出独立子文档                                                                                                                                  |
+| V\_1.1  | 2026-11-25 | reset-password 改为服务端随机密码（仅响应返回一次+强制改密）；用户序列化加 must\_change\_password；新增 §2.7 邀请码/资料补全码管理与字段白名单接口                                                     |
+| V\_1.2  | 2026-11-25 | 应用管理新增注册页三个地址；邀请码支持 `fields` 覆盖与 `app_id` 绑定，序列化加 registration\_mode；新增 §2.8 `invite-brand` / `invite-fields`                                        |
+| V\_1.3  | 2026-11-26 | 新增 `completion-brand` 接口（资料补全页租户级默认外观）；明确外观回退链：码级 > 补全页租户默认 > 邀请品牌字段 > 系统默认                                                                          |
+| V\_1.4  | 2026-11-26 | 回调地址按用途拆分：`callback_urls` 收窄为 OAuth2 redirect\_uri 白名单；新增 `cors_origins` 管 CORS 与注册页/Webhook 同源信任基准（§2.3）；迁移 0010 自动复制存量 origin                      |
+| V\_1.5  | 2026-11-26 | 新增 §2.9 管理端登录：跨租户同名用户按密码收窄候选，多租户命中返回 `-10204` 与候选租户列表，可选择后带 `tenant_id` 重试；OAuth2 登录页同步支持租户选择                                                        |
+| V\_1.6  | 2026-11-26 | OAuth2 登录改为按应用所属租户限定（同名不再歧义）；`authorize`、`authorize_confirm`、`token_exchange` 增加用户与应用同租户校验，拦截跨租户授权                                                   |
+| V\_1.7  | 2026-11-26 | 租户隔离加固：应用角色绑定的 `role_ids` 校验必须属于当前租户（跨租户返回 400）；管理端中间件对非用户 Token 返回 401                                                                              |
+| V\_1.8  | 2026-11-27 | 超管未模拟租户时访问 `/api/v1/admin/*` 返回 403 `-10201`（原为空列表/写入 500）；前端超管访问租户页自动跳转平台概览                                                                         |
+| V\_1.9  | 2026-12-10 | 与实现对齐：补齐用户组管理（§2.10）、标签管理（§2.11）、租户短信配置（§2.12）；补用户批量操作、用户标签绑定、导入/导出实际方法；补应用准入组绑定与准入诊断、角色复制、登录测试；明确管理端统一走 `is_staff`/`is_superuser` 校验、不走开放 API 权限项体系 |
+| V\_1.11 | 2026-12-20 | 新增 §2.13 免费版配额查询（`/tenant-quota`）、新手引导（`/onboarding`）接口与各建号入口的配额拦截规则（403 `-11101`）；补充租户停用统一返回 `-10205` 说明                                            |
+| V\_1.10 | 2026-12-17 | 应用管理新增密码修改页配置字段 `password_change_mode` / `password_change_page_url`，补充校验规则与运行期回退说明                                                                   |
+| V\_1.12 | 2026-12-22 | 新增 §2.14 用户社交绑定查看、解绑与合并接口（`/users/<id>/social-accounts`、`/users/<id>/social-accounts/<social_id>`、`/users/<id>/merge`）及审计说明；§2.2 用户管理表格补充对应条目        |
+| V\_1.16 | 2026-12-23 | 用户社交绑定对象（§2.14）新增 `union_id` 字段（微信 union\_id，无则为空字符串）                                                                                                |
+| V\_1.17 | 2026-12-23 | 应用编辑接口 `PUT /applications/<id>` 新增 `wechat_work_auto_group_ids`（企业微信自动落库用户组），落库用户组按渠道分离；仅企业微信登录自动创建新用户时自动加入所选本租户启用用户组；详情返回该字段，保存校验不存在/禁用/跨租户组        |
+| V\_1.15 | 2026-12-22 | 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）、相关入参/审计说明与「企业微信绑定码」描述；§2.7 仅保留微信绑定码                                                                         |
+| V\_1.13 | 2026-12-22 | §2.7 新增企业微信绑定码管理接口（`/wechat-work-bind-codes`）与微信绑定码管理接口说明，统一补充绑定码入参、校验、列表与审计日志规则                                                                     |

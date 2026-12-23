@@ -170,6 +170,7 @@ def _handle_callback(request, state_record):
         state_record, result["access_token"], result["refresh_token"], result["persisted"],
         created_new_user=result.get("created_new_user", False),
         mismatched_fields=result.get("mismatched_fields"),
+        must_change_password=result.get("must_change_password", False),
     )
 
 

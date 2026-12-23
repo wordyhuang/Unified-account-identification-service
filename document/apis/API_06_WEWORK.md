@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-12-19 10:00:00
-> **最后修改时间**: 2026-12-22 21:06:10
-> **当前版本**: V\_1.5
+> **最后修改时间**: 2026-12-23 12:30:00
+> **当前版本**: V\_1.7
 > **适用对象**: 接入租户自托管企业微信登录（二维码 / 网页授权）及多企微账号绑定的租户后端开发者、AI Agent
 > **核心目标**: 提供 `/api/v1/wework/*` 自托管企业微信登录与自助绑定接口的完整签名规范、按场景下发物料、入参出参与错误码定义，并说明 UAIS 托管绑定页（整页跳转）接入方式
-> **文档简略描述**: V1.5：新增登录诊断返回字段 `created_new_user`（本次是否实际新建用户）与 `mismatched_fields`（未新建用户时企业微信映射字段与已有用户字段不一致的字段名列表，空值与 `null` 视为一致，仅诊断不影响登录结果）；V1.4：调整企业微信登录新用户落库规则（未命中社交绑定时先按手机号、再按企业微信账号与 UAIS 登录名大小写不敏感匹配同租户已有用户，命中则自动建立绑定并登录，未命中则按企业微信字段映射创建新用户并生成符合密码策略的随机密码）；V1.3：新增 `POST /api/v1/wework/self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`），支持绑定前强制二次验证（密码 / 短信，无可用方式时降级）与整页跳转授权，回调完成绑定后 302 回跳应用并携带 `wework_bind` 结果；多应用按租户内 `CorpID + AgentId` 唯一；托管登录接口见 API\_01\_AUTH §2.15
+> **文档简略描述**: V1.7：首次自动落库创建的企业微信新用户默认 `must_change_password=true`（随机密码首次落库须强制改密）；V1.6：登录成功响应新增 `must_change_password`（是否需要强制修改密码，新建落库用户默认 `true`、已有用户取 `user.must_change_password`、临时身份固定 `false`）；V1.5：新增登录诊断返回字段 `created_new_user`（本次是否实际新建用户）与 `mismatched_fields`（未新建用户时企业微信映射字段与已有用户字段不一致的字段名列表，空值与 `null` 视为一致，仅诊断不影响登录结果）；V1.4：调整企业微信登录新用户落库规则（未命中社交绑定时先按手机号、再按企业微信账号与 UAIS 登录名大小写不敏感匹配同租户已有用户，命中则自动建立绑定并登录，未命中则按企业微信字段映射创建新用户并生成符合密码策略的随机密码）；V1.3：新增 `POST /api/v1/wework/self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`），支持绑定前强制二次验证（密码 / 短信，无可用方式时降级）与整页跳转授权，回调完成绑定后 302 回跳应用并携带 `wework_bind` 结果；多应用按租户内 `CorpID + AgentId` 唯一；托管登录接口见 API\_01\_AUTH §2.15
 
 ***
 
@@ -211,6 +211,7 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | `persisted`     | bool           | 是否为落库用户；`false` 表示临时身份 |
 | `created_new_user` | bool        | 本次登录是否实际新建了用户                 |
 | `mismatched_fields` | string[]   | 未新建用户时，企业微信映射字段与已有用户字段不一致的字段名列表（`username` / `nickname` / `avatar` / `department` / `email` / `phone`），空值与 `null` 视为一致；新建用户或临时身份为空数组 |
+| `must_change_password` | bool       | 是否需要强制修改密码；首次自动落库创建的新用户恒为 `true`（随机密码须强制改密），已有用户取 `user.must_change_password`，临时身份固定 `false` |
 | `user`          | object \| null | 落库用户信息，临时身份为 `null`    |
 
 `user` 字段：
@@ -235,6 +236,7 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
     "persisted": true,
     "created_new_user": true,
     "mismatched_fields": [],
+    "must_change_password": true,
     "user": {
       "id": 12,
       "tenant_id": 1,
@@ -260,6 +262,7 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
     "persisted": false,
     "created_new_user": false,
     "mismatched_fields": [],
+    "must_change_password": false,
     "user": null
   }
 }
@@ -558,3 +561,5 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | V\_1.3 | 2026-12-22 | 新增 `self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`）：绑定前强制二次验证（密码 / 短信，无可用方式时降级）、整页跳转授权、回调完成绑定并 302 回跳应用携带 `wework_bind` 结果；补充回调地址环境变量与限流配置 |
 | V\_1.4 | 2026-12-22 | 调整企业微信登录新用户落库规则：未命中社交绑定时先按手机号、再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户已有用户并自动建立绑定；均未命中时按企业微信字段映射创建新用户（`username` 取 `userid` / `openid`） |
 | V\_1.5 | 2026-12-22 | 登录成功响应新增 `created_new_user`（本次是否实际新建用户）与 `mismatched_fields`（未新建用户时，映射字段 `username` / `nickname` / `avatar` / `department` / `email` / `phone` 与已有用户不一致的字段名列表；空值与 `null` 视为一致；新建用户与临时身份为 `[]`）；明确二者仅作诊断、不影响登录结果；同步成功响应示例与字段说明 |
+| V\_1.6 | 2026-12-23 | 登录成功响应新增 `must_change_password`（是否需要强制修改密码；落库用户取 `user.must_change_password`，临时身份固定 `false`），同步字段说明与成功响应示例 |
+| V\_1.7 | 2026-12-23 | 首次自动落库创建的企业微信新用户默认 `must_change_password=true`（随机密码须强制改密），登录成功响应与示例返回 `true`；已有用户按自身标志返回 |
