@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-24 15:00:00
-> **当前版本**: V\_1.11
+> **最后修改时间**: 2026-12-24 16:40:00
+> **当前版本**: V\_1.12
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.11 §4 强制改密策略补充开发方建议：UAIS 不做浏览器自动跳转，接入方应在登录流程中判断 `must_change_password=true` 后调用 `POST /api/v1/auth/me/password/entry` 拉取改密地址与参数并跳转（详见《密码修改页接入手册》§3.3）；V\_1.10 强制改密免原密码；V\_1.9 企业微信首次落库用户默认强制改密；V\_1.8 企业微信托管登录回调新增 `must_change_password` 返回参数；V\_1.7 `GET /api/v1/auth/me` 新增绑定的微信 / 企业微信标识与 `social_accounts` 字段；社交绑定对象新增 `union_id`；V\_1.6 调整企业微信登录匹配与落库规则说明；V\_1.5 新增 §2.16 社交账号查看与自助解绑；V\_1.4 新增 §2.15 企业微信托管登录
+> **文档简略描述**: V\_1.12 §4 强制改密策略更新：管理端（`/api/v1/admin/*`）同样执行强制改密拦截，登录后由管理后台前端自动经 `/api/v1/admin/me/password/entry` 跳转改密页，改密完成前除入口外接口返回 `403 / -10104`；V\_1.11 §4 强制改密策略补充开发方建议：UAIS 不做浏览器自动跳转，接入方应在登录流程中判断 `must_change_password=true` 后调用 `POST /api/v1/auth/me/password/entry` 拉取改密地址与参数并跳转（详见《密码修改页接入手册》§3.3）；V\_1.10 强制改密免原密码；V\_1.9 企业微信首次落库用户默认强制改密；V\_1.8 企业微信托管登录回调新增 `must_change_password` 返回参数
 
 ***
 
@@ -467,7 +467,7 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 
 > **开发方建议（登录流程处理）**：UAIS 登录接口仅返回 `must_change_password` 标志，不会自动执行浏览器跳转。建议接入方在自身登录流程中：登录成功后若 `must_change_password=true`，立即调用 `POST /api/v1/auth/me/password/entry?access_token={应用access_token}`（Header `Authorization: Bearer {用户access_token}`）获取 `{mode, url, expires_in}`，并将浏览器跳转到 `data.url`（`builtin` 为平台改密页，`custom` 为应用自定义改密页，URL 已带 `ticket`/`ts`/`sign`）；若未处理，后续调用白名单外业务接口会返回 `403 / -10104`，可据此兜底触发上述流程。详见《[密码修改页接入手册](../接入手册_密码修改页_v1.0.md)》§3.3。
 
-> 管理端 API（`/api/v1/admin/*`）不做此拦截，仅通过登录响应标志由前端提示。
+> 管理端（`/api/v1/admin/*`）同样执行强制改密拦截：登录响应携带 `must_change_password=true` 时，管理后台前端自动调用 `POST /api/v1/admin/me/password/entry`（`return_url` 为原管理页）跳转平台改密页；改密完成前除该入口外管理端接口返回 `403 / -10104`，改密成功后原 Token 立即恢复访问并返回原页面。
 
 ***
 
@@ -487,3 +487,4 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 | V\_1.9  | 2026-12-23 | 企业微信首次自动落库创建的新用户默认 `must_change_password=true`（随机密码首次落库须强制改密），托管回调与自托管换 Token 均返回 `true`；改密后清除标志恢复业务访问                                                                                                                 |
 | V\_1.10 | 2026-12-23 | 强制改密（`must_change_password=true`）免原密码：`PATCH /api/v1/auth/me/password` 可省略 `old_password`（提供则仍校验），非强制改密仍必填；§2.14 改密页隐藏原密码输入；明确改密后原 Token 无需更换、拦截立即解除；公开改密页同步见 `API_05_PUBLIC.md` V1.4                                  |
 | V\_1.11 | 2026-12-24 | §4 强制改密策略补充开发方建议：UAIS 不做浏览器自动跳转，接入方应在自身登录流程中判断 `must_change_password=true` 后调用 `POST /api/v1/auth/me/password/entry` 拉取改密地址与参数并跳转，未处理时以 `403 / -10104` 兜底；同步更新《密码修改页接入手册》至 V\_1.1                                      |
+| V\_1.12 | 2026-12-24 | §4 更新管理端强制改密策略：管理端 API（`/api/v1/admin/*`）改为同样执行拦截（除 `/api/v1/admin/me/password/entry` 外返回 `403 / -10104`），管理后台前端登录后自动发起改密入口跳转平台改密页，改密成功后原 Token 恢复访问；替代原「管理端不做拦截」说明 |

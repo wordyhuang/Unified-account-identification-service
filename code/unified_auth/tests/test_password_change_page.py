@@ -480,6 +480,65 @@ class TestAdminPasswordChangeEntry:
         assert resp.status_code == 403
 
 
+class TestAdminMustChangePassword:
+    """管理员被重置密码后：管理端登录返回标志，改密前接口被拦截，改密后恢复"""
+
+    def test_admin_login_flag_and_interception_until_changed(self, api_client, staff_user):
+        staff_user.must_change_password = True
+        staff_user.save(update_fields=["must_change_password"])
+
+        login = api_client.post(
+            "/api/v1/admin/login",
+            {"username": "staff_user", "password": "test1234"},
+            content_type="application/json",
+        )
+        assert login.status_code == 200, login.content
+        login_data = login.json()["data"]
+        assert login_data["must_change_password"] is True
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {login_data['access_token']}"}
+
+        # 强制改密状态下，白名单外的管理端接口返回 403 / -10104
+        blocked = api_client.get("/api/v1/admin/stats", **headers)
+        assert blocked.status_code == 403
+        assert blocked.json()["code"] == -10104
+
+        # 改密入口仍放行，且携带 return_url 返回原页面
+        entry = api_client.post(
+            "/api/v1/admin/me/password/entry",
+            {"return_url": "/admin-panel/dashboard/"},
+            content_type="application/json",
+            **headers,
+        )
+        assert entry.status_code == 200, entry.content
+        ticket = parse_qs(urlparse(entry.json()["data"]["url"]).query)["ticket"][0]
+
+        exchange = api_client.post(
+            "/api/v1/public/password-change/exchange",
+            {"ticket": ticket},
+            content_type="application/json",
+        )
+        assert exchange.status_code == 200, exchange.content
+        session = exchange.json()["data"]
+        assert session["must_change_password"] is True
+        assert session["return_url"] == "/admin-panel/dashboard/"
+
+        submit = api_client.post(
+            "/api/v1/public/password-change/submit",
+            {"session_token": session["session_token"], "new_password": "adminNew888"},
+            content_type="application/json",
+        )
+        assert submit.status_code == 200, submit.content
+
+        staff_user.refresh_from_db()
+        assert staff_user.must_change_password is False
+        assert staff_user.check_password("adminNew888")
+
+        # 改密后原 Token 直接恢复访问
+        allowed = api_client.get("/api/v1/admin/stats", **headers)
+        assert allowed.status_code == 200
+        assert allowed.json()["code"] == 0
+
+
 class TestPasswordChangeReturnUrl:
     def _exchange_return_url(self, api_client, entry_resp):
         ticket = parse_qs(urlparse(entry_resp.json()["data"]["url"]).query)["ticket"][0]

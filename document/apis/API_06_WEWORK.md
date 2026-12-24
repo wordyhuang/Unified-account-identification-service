@@ -202,17 +202,17 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 
 **成功响应 `data`：**
 
-| 字段              | 类型             | 说明                     |
-| --------------- | -------------- | ---------------------- |
-| `access_token`  | string         | 用户 Access Token        |
-| `refresh_token` | string         | 用户 Refresh Token（单次轮换） |
-| `token_type`    | string         | 固定 `Bearer`            |
-| `expires_in`    | int            | Access Token 有效期（秒）    |
-| `persisted`     | bool           | 是否为落库用户；`false` 表示临时身份 |
-| `created_new_user` | bool        | 本次登录是否实际新建了用户                 |
-| `mismatched_fields` | string[]   | 未新建用户时，企业微信映射字段与已有用户字段不一致的字段名列表（`username` / `nickname` / `avatar` / `department` / `email` / `phone`），空值与 `null` 视为一致；新建用户或临时身份为空数组 |
-| `must_change_password` | bool       | 是否需要强制修改密码；首次自动落库创建的新用户恒为 `true`（随机密码须强制改密），已有用户取 `user.must_change_password`，临时身份固定 `false` |
-| `user`          | object \| null | 落库用户信息，临时身份为 `null`    |
+| 字段                     | 类型             | 说明                                                                                                                                   |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `access_token`         | string         | 用户 Access Token                                                                                                                      |
+| `refresh_token`        | string         | 用户 Refresh Token（单次轮换）                                                                                                               |
+| `token_type`           | string         | 固定 `Bearer`                                                                                                                          |
+| `expires_in`           | int            | Access Token 有效期（秒）                                                                                                                  |
+| `persisted`            | bool           | 是否为落库用户；`false` 表示临时身份                                                                                                               |
+| `created_new_user`     | bool           | 本次登录是否实际新建了用户                                                                                                                        |
+| `mismatched_fields`    | string\[]      | 未新建用户时，企业微信映射字段与已有用户字段不一致的字段名列表（`username` / `nickname` / `avatar` / `department` / `email` / `phone`），空值与 `null` 视为一致；新建用户或临时身份为空数组 |
+| `must_change_password` | bool           | 是否需要强制修改密码；首次自动落库创建的新用户恒为 `true`（随机密码须强制改密），已有用户取 `user.must_change_password`，临时身份固定 `false`                                         |
+| `user`                 | object \| null | 落库用户信息，临时身份为 `null`                                                                                                                  |
 
 `user` 字段：
 
@@ -274,18 +274,18 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 
 **失败示例：**
 
-| HTTP | code   | message                         | 说明                          |
-| ---- | ------ | ------------------------------- | --------------------------- |
-| 400  | -10601 | 缺少必要参数: code                    | 缺少 code/state/redirect\_uri |
-| 400  | -10602 | 参数格式错误: state                   | 空串或非字符串                     |
-| 400  | -10602 | state 无效或已过期                    | state 未命中或已使用/过期/绑定不匹配      |
-| 400  | -10602 | 回调地址不在白名单内                      | redirect\_uri 与白名单不一致       |
-| 400  | -10801 | 企业微信应用未配置，请联系管理员                | 应用未配置 CorpID/AgentId/Secret |
-| 400  | -10803 | 企业微信授权码无效或已过期                   | 企业微信侧 errcode 40029/42007   |
-| 409  | -10804 | 企业微信身份绑定冲突，请联系管理员               | 同一 open\_id 已绑定其他内部/外部身份类型或唯一键冲突  |
-| 502  | -10802 | 企业微信API调用失败                     | 企业微信接口异常或身份为空               |
-| 500  | -10901 | 服务内部错误                          | Secret 解密失败/未预期异常           |
-| 503  | -10901 | 服务暂时不可用，请稍后再试                   | 安全缓存不可用                     |
+| HTTP | code   | message           | 说明                               |
+| ---- | ------ | ----------------- | -------------------------------- |
+| 400  | -10601 | 缺少必要参数: code      | 缺少 code/state/redirect\_uri      |
+| 400  | -10602 | 参数格式错误: state     | 空串或非字符串                          |
+| 400  | -10602 | state 无效或已过期      | state 未命中或已使用/过期/绑定不匹配           |
+| 400  | -10602 | 回调地址不在白名单内        | redirect\_uri 与白名单不一致            |
+| 400  | -10801 | 企业微信应用未配置，请联系管理员  | 应用未配置 CorpID/AgentId/Secret      |
+| 400  | -10803 | 企业微信授权码无效或已过期     | 企业微信侧 errcode 40029/42007        |
+| 409  | -10804 | 企业微信身份绑定冲突，请联系管理员 | 同一 open\_id 已绑定其他内部/外部身份类型或唯一键冲突 |
+| 502  | -10802 | 企业微信API调用失败       | 企业微信接口异常或身份为空                    |
+| 500  | -10901 | 服务内部错误            | Secret 解密失败/未预期异常                |
+| 503  | -10901 | 服务暂时不可用，请稍后再试     | 安全缓存不可用                          |
 
 ### 2.3 创建自助绑定会话 `POST /api/v1/wework/self_hosted/bind_sessions`
 
@@ -453,7 +453,7 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | -10801 | 400       | 企业微信应用未配置                                           |
 | -10802 | 502       | 企业微信 API 调用失败                                       |
 | -10803 | 400       | 企业微信授权码无效或已过期                                       |
-| -10804 | 409       | 企业微信身份绑定冲突                                   |
+| -10804 | 409       | 企业微信身份绑定冲突                                          |
 | -10901 | 500 / 503 | 服务内部错误 / 安全缓存不可用                                    |
 
 ***
@@ -553,13 +553,13 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 
 ## 6. 文档版本与变更记录
 
-| 版本     | 日期         | 变更说明                                                                                                                                                        |
-| ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| V\_1.0 | 2026-12-19 | 首版：新增 `/api/v1/wework/*` 自托管二维码登录接口文档（签名鉴权、login\_sessions、token\_exchanges、错误码、限流与审计）                                                                      |
-| V\_1.1 | 2026-12-22 | 统一 `self_hosted` 接口；`login_sessions` 新增 `scene`（`qr`/`oauth`）与 `scope` 按场景下发物料；新增网页授权 `self_hosted_oauth` 换取流程；旧 `self_hosted_qr/*` 路径兼容保留                  |
-| V\_1.2 | 2026-12-22 | 新增 `self_hosted/bind_sessions` 与 `self_hosted/bindings` 自助绑定接口（应用签名 + 用户 Bearer 双鉴权）；支持同租户多企微应用 / 多企微号绑定与 `wechat_work.bind` 审计；补充绑定 `state` 模式隔离与错误码       |
-| V\_1.3 | 2026-12-22 | 新增 `self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`）：绑定前强制二次验证（密码 / 短信，无可用方式时降级）、整页跳转授权、回调完成绑定并 302 回跳应用携带 `wework_bind` 结果；补充回调地址环境变量与限流配置 |
-| V\_1.4 | 2026-12-22 | 调整企业微信登录新用户落库规则：未命中社交绑定时先按手机号、再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户已有用户并自动建立绑定；均未命中时按企业微信字段映射创建新用户（`username` 取 `userid` / `openid`） |
+| 版本     | 日期         | 变更说明                                                                                                                                                                                                                          |
+| ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| V\_1.0 | 2026-12-19 | 首版：新增 `/api/v1/wework/*` 自托管二维码登录接口文档（签名鉴权、login\_sessions、token\_exchanges、错误码、限流与审计）                                                                                                                                        |
+| V\_1.1 | 2026-12-22 | 统一 `self_hosted` 接口；`login_sessions` 新增 `scene`（`qr`/`oauth`）与 `scope` 按场景下发物料；新增网页授权 `self_hosted_oauth` 换取流程；旧 `self_hosted_qr/*` 路径兼容保留                                                                                    |
+| V\_1.2 | 2026-12-22 | 新增 `self_hosted/bind_sessions` 与 `self_hosted/bindings` 自助绑定接口（应用签名 + 用户 Bearer 双鉴权）；支持同租户多企微应用 / 多企微号绑定与 `wechat_work.bind` 审计；补充绑定 `state` 模式隔离与错误码                                                                         |
+| V\_1.3 | 2026-12-22 | 新增 `self_hosted/bind_tickets` 一次性绑定票据接口与 UAIS 托管绑定页（`/wework/bind*`）：绑定前强制二次验证（密码 / 短信，无可用方式时降级）、整页跳转授权、回调完成绑定并 302 回跳应用携带 `wework_bind` 结果；补充回调地址环境变量与限流配置                                                                   |
+| V\_1.4 | 2026-12-22 | 调整企业微信登录新用户落库规则：未命中社交绑定时先按手机号、再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户已有用户并自动建立绑定；均未命中时按企业微信字段映射创建新用户（`username` 取 `userid` / `openid`）                                                                                                |
 | V\_1.5 | 2026-12-22 | 登录成功响应新增 `created_new_user`（本次是否实际新建用户）与 `mismatched_fields`（未新建用户时，映射字段 `username` / `nickname` / `avatar` / `department` / `email` / `phone` 与已有用户不一致的字段名列表；空值与 `null` 视为一致；新建用户与临时身份为 `[]`）；明确二者仅作诊断、不影响登录结果；同步成功响应示例与字段说明 |
-| V\_1.6 | 2026-12-23 | 登录成功响应新增 `must_change_password`（是否需要强制修改密码；落库用户取 `user.must_change_password`，临时身份固定 `false`），同步字段说明与成功响应示例 |
-| V\_1.7 | 2026-12-23 | 首次自动落库创建的企业微信新用户默认 `must_change_password=true`（随机密码须强制改密），登录成功响应与示例返回 `true`；已有用户按自身标志返回 |
+| V\_1.6 | 2026-12-23 | 登录成功响应新增 `must_change_password`（是否需要强制修改密码；落库用户取 `user.must_change_password`，临时身份固定 `false`），同步字段说明与成功响应示例                                                                                                                    |
+| V\_1.7 | 2026-12-23 | 首次自动落库创建的企业微信新用户默认 `must_change_password=true`（随机密码须强制改密），登录成功响应与示例返回 `true`；已有用户按自身标志返回                                                                                                                                      |

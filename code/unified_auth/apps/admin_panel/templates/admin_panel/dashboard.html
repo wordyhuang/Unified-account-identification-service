@@ -52,11 +52,31 @@
   .onboard-step.done .onboard-step-status { color: #67c23a; }
 
   /* ===== 配额概览 ===== */
-  .quota-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
-  .quota-item .quota-label { display: flex; justify-content: space-between; font-size: 13px; color: var(--el-text-color-regular); margin-bottom: 8px; }
-  .quota-item .quota-label b { color: var(--el-text-color-primary); }
-  .quota-item .bar > i.full { background: var(--el-color-danger); }
-  .quota-hint { margin-top: 6px; font-size: 12px; color: var(--el-color-danger); }
+  .quota-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .quota-item { border: 1px solid var(--el-border-color-lighter); border-radius: 10px; padding: 12px 14px;
+    background: var(--el-fill-color-blank); transition: border-color .2s, box-shadow .2s; }
+  .quota-item:hover { border-color: var(--el-color-primary-light-7); box-shadow: 0 2px 10px rgba(22, 119, 255, .06); }
+  .quota-item.warning { border-color: var(--el-color-warning-light-5); }
+  .quota-item.full { border-color: var(--el-color-danger-light-5); background: #fef6f6; }
+  .quota-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .quota-icon { width: 26px; height: 26px; border-radius: 7px; flex: none; display: inline-flex; align-items: center;
+    justify-content: center; font-size: 14px; background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
+  .quota-item.warning .quota-icon { background: var(--el-color-warning-light-9); color: var(--el-color-warning); }
+  .quota-item.full .quota-icon { background: var(--el-color-danger-light-9); color: var(--el-color-danger); }
+  .quota-name { font-size: 13px; color: var(--el-text-color-regular); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .quota-percent { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); flex: none; }
+  .quota-item.warning .quota-percent { color: var(--el-color-warning); }
+  .quota-item.full .quota-percent { color: var(--el-color-danger); }
+  .quota-value { margin-bottom: 8px; line-height: 1.2; }
+  .quota-value b { font-size: 20px; font-weight: 600; color: var(--el-text-color-primary); }
+  .quota-value .quota-limit { font-size: 12px; color: var(--el-text-color-secondary); }
+  .quota-item .bar { height: 6px; border-radius: 3px; }
+  .quota-item .bar > i { border-radius: 3px; }
+  .quota-item.warning .bar > i { background: var(--el-color-warning); }
+  .quota-item.full .bar > i { background: var(--el-color-danger); }
+  .quota-foot { margin-top: 8px; font-size: 12px; min-height: 18px; line-height: 18px; }
+  .quota-remain { color: var(--el-text-color-secondary); }
+  .quota-hint { color: var(--el-color-danger); }
 
   /* ===== 通用区块（wd-panel） ===== */
   div.wd-panel.dash-card { margin-bottom: 12px; }
@@ -124,6 +144,7 @@
     .kpi-item:nth-child(2n) { border-right: none; }
     .kpi-item:nth-child(n+4) { border-bottom: 1px solid var(--el-border-color-lighter); }
     .kpi-item:nth-child(n+5) { border-bottom: none; }
+    .quota-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
 {% endblock %}
@@ -186,23 +207,21 @@
     </div>
   </div>
 
-  <!-- 免费版配额使用概览 -->
-  <wd-panel v-if="quota" shadow="never" class="dash-card" title="免费版配额使用概览" icon="Odometer">
-    <template #extra>
-      <span class="dash-link" style="color: var(--el-text-color-secondary)">
-        今日 API 调用 [[ quota.daily_api_calls.used ]]/[[ quota.daily_api_calls.limit ]] · 今日短信 [[ quota.daily_sms.used ]]/[[ quota.daily_sms.limit ]]
-      </span>
-    </template>
+  <!-- 配额使用概览 -->
+  <wd-panel v-if="quota" shadow="never" class="dash-card" title="配额使用概览" icon="Odometer">
     <div class="quota-grid">
-      <div class="quota-item">
-        <div class="quota-label"><span>应用数</span><b>[[ quota.apps.used ]] / [[ quota.apps.limit ]]</b></div>
-        <div class="bar"><i :style="{ width: quotaPercent(quota.apps.used, quota.apps.limit) + '%' }" :class="{ full: quota.apps.used >= quota.apps.limit }"></i></div>
-        <div v-if="quota.apps.used >= quota.apps.limit" class="quota-hint">已达免费版应用上限</div>
-      </div>
-      <div class="quota-item">
-        <div class="quota-label"><span>用户数</span><b>[[ quota.users.used ]] / [[ quota.users.limit ]]</b></div>
-        <div class="bar"><i :style="{ width: quotaPercent(quota.users.used, quota.users.limit) + '%' }" :class="{ full: quota.users.used >= quota.users.limit }"></i></div>
-        <div v-if="quota.users.used >= quota.users.limit" class="quota-hint">已达免费版用户上限</div>
+      <div v-for="item in quotaItems" :key="item.key" class="quota-item" :class="{ warning: item.warning, full: item.full }">
+        <div class="quota-head">
+          <span class="quota-icon"><el-icon><component :is="item.icon"></component></el-icon></span>
+          <span class="quota-name">[[ item.label ]]</span>
+          <span class="quota-percent">[[ item.percent ]]%</span>
+        </div>
+        <div class="quota-value"><b>[[ item.used ]]</b><span class="quota-limit"> / [[ item.limit ]]</span></div>
+        <div class="bar"><i :style="{ width: item.percent + '%' }"></i></div>
+        <div class="quota-foot">
+          <span v-if="item.full" class="quota-hint">[[ item.hint ]]</span>
+          <span v-else class="quota-remain">剩余 [[ item.remain ]]</span>
+        </div>
       </div>
     </div>
   </wd-panel>
@@ -383,6 +402,28 @@ AdminUI.start('/admin-panel/dashboard/', {
         return { label: label, count: items[label].count, percentage: items[label].percentage };
       }).sort(function (a, b) { return b.count - a.count; });
     },
+    quotaItems: function () {
+      var q = this.quota || {};
+      function norm(o) {
+        o = o || {};
+        return { used: o.used || 0, limit: o.limit || 0 };
+      }
+      return [
+        { key: 'apps', label: '应用数', icon: 'Grid', hint: '已达免费版应用上限' },
+        { key: 'users', label: '用户数', icon: 'User', hint: '已达免费版用户上限' },
+        { key: 'daily_api_calls', label: '今日 API 调用', icon: 'DataLine', hint: '已达今日 API 调用上限' },
+        { key: 'daily_sms', label: '今日短信', icon: 'Message', hint: '已达今日短信上限' }
+      ].map(function (it) {
+        var d = norm(q[it.key]);
+        it.used = d.used;
+        it.limit = d.limit;
+        it.percent = d.limit ? Math.min(Math.round(d.used / d.limit * 100), 100) : 0;
+        it.full = d.limit > 0 && d.used >= d.limit;
+        it.warning = !it.full && d.limit > 0 && d.used / d.limit >= 0.8;
+        it.remain = Math.max(d.limit - d.used, 0);
+        return it;
+      });
+    },
     activePercent: function () {
       var total = this.stats.total_users || 0;
       if (!total) return 0;
@@ -539,10 +580,6 @@ AdminUI.start('/admin-panel/dashboard/', {
   methods: {
     fmtTime: AdminUI.fmtTime,
     go: function (path) { location.href = path; },
-    quotaPercent: function (used, limit) {
-      if (!limit) return 0;
-      return Math.min(Math.round((used || 0) / limit * 100), 100);
-    },
     closeOnboarding: function () {
       this.onboardingClosed = true;
       try {

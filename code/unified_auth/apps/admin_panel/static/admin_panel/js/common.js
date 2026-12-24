@@ -50,6 +50,32 @@
     /** 后端 token 失效错误码：-10001 过期 / -10002 无效 */
     isTokenError: function (code) {
       return code === -10001 || code === -10002;
+    },
+    /** 后端强制改密错误码：-10104 密码已被管理员重置，需先修改密码 */
+    isPasswordChangeRequired: function (code) {
+      return code === -10104;
+    },
+    /** 发起改密入口并跳转平台改密页（强制改密与主动改密共用） */
+    redirectToPasswordChange: function (returnUrl) {
+      if (this._pwdEntryLoading) return;
+      this._pwdEntryLoading = true;
+      var self = this;
+      // 登录页 / 页面守卫早于 WorkDesktop 插件挂载时配置未初始化，需先初始化才能注入 Token
+      if (window.WorkDesktop && WorkDesktop.initConfig) WorkDesktop.initConfig();
+      WorkDesktop.request.post('/api/v1/admin/me/password/entry', {
+        return_url: returnUrl || (location.pathname + location.search)
+      }).then(function (res) {
+        self._pwdEntryLoading = false;
+        if (res && res.success && res.data && res.data.url) {
+          location.href = res.data.url;
+          return;
+        }
+        if (res && !self.isTokenError(res.code)) {
+          ElementPlus.ElMessage.error(res.message || '发起修改密码失败');
+        }
+      }).catch(function () {
+        self._pwdEntryLoading = false;
+      });
     }
   };
 
@@ -198,6 +224,11 @@
         location.href = '/admin-panel/superadmin/dashboard/';
         return null;
       }
+      // 强制改密守卫：管理员重置密码后，须先完成改密才能进入管理页
+      if (user.must_change_password && !user.is_superadmin) {
+        AdminAuth.redirectToPasswordChange(location.pathname + location.search);
+        return null;
+      }
       pageOptions = pageOptions || {};
       var pageData = typeof pageOptions.data === 'function' ? pageOptions.data() : {};
       var pageMounted = pageOptions.mounted;
@@ -209,10 +240,19 @@
           promptRelogin();
           return;
         }
+        if (evt.type === 'apiFail' && AdminAuth.isPasswordChangeRequired(evt.code)) {
+          AdminAuth.redirectToPasswordChange(location.pathname + location.search);
+          return;
+        }
         if (evt.type === 'apiException') {
           var status = evt.error && evt.error.response && evt.error.response.status;
           if (status === 401) {
             promptRelogin();
+            return;
+          }
+          var errData = evt.error && evt.error.response && evt.error.response.data;
+          if (errData && AdminAuth.isPasswordChangeRequired(errData.code)) {
+            AdminAuth.redirectToPasswordChange(location.pathname + location.search);
             return;
           }
           ElementPlus.ElMessage.error(evt.message || '网络异常，请稍后重试');
@@ -270,21 +310,7 @@
             }
           },
           onChangePassword: function () {
-            var self = this;
-            if (self._pwdEntryLoading) return;
-            self._pwdEntryLoading = true;
-            WorkDesktop.request.post('/api/v1/admin/me/password/entry', {
-              return_url: location.pathname + location.search
-            }).then(function (res) {
-              self._pwdEntryLoading = false;
-              if (res && res.success && res.data && res.data.url) {
-                location.href = res.data.url;
-              } else if (res && !AdminAuth.isTokenError(res.code)) {
-                ElementPlus.ElMessage.error(res.message || '发起修改密码失败');
-              }
-            }).catch(function () {
-              self._pwdEntryLoading = false;
-            });
+            AdminAuth.redirectToPasswordChange(location.pathname + location.search);
           },
           onExitImpersonate: function () {
             ElementPlus.ElMessageBox.confirm('确定退出模拟模式，返回平台管理吗？', '退出模拟', {
