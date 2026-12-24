@@ -17,6 +17,11 @@ class AdminAuthenticationMiddleware(MiddlewareMixin):
         "/api/v1/admin/login",
     }
 
+    # 强制改密状态下仍可访问的管理端接口（仅放行发起改密入口）
+    PASSWORD_CHANGE_ALLOWED_PATHS = (
+        "/api/v1/admin/me/password/entry",
+    )
+
     def process_request(self, request):
         path = request.path
         is_admin_api = path.startswith(self.ADMIN_API_PREFIX)
@@ -134,6 +139,15 @@ class AdminAuthenticationMiddleware(MiddlewareMixin):
                 api_response(ErrorCode.PERMISSION_DENIED, message="仅管理员可访问"),
                 status=403,
             )
+
+        # 强制改密拦截：管理员重置密码后，除发起改密入口外管理端接口一律拒绝
+        # 页面请求不在此拦截，由前端守卫统一跳转改密页
+        if is_admin_api and getattr(user, "must_change_password", False):
+            if path.rstrip("/") not in self.PASSWORD_CHANGE_ALLOWED_PATHS:
+                return JsonResponse(
+                    api_response(ErrorCode.PASSWORD_CHANGE_REQUIRED),
+                    status=403,
+                )
 
         request.is_superadmin = False
         request.user = user

@@ -66,13 +66,17 @@
   <script src="{% static 'admin_panel/vendor/element-plus/index.full.min.js' %}"></script>
   <script src="{% static 'admin_panel/vendor/element-plus/zh-cn.min.js' %}"></script>
   <script src="{% static 'admin_panel/vendor/icons/index.iife.min.js' %}"></script>
-  <script src="{% static 'admin_panel/js/common.js' %}"></script>
+  <script src="{% static 'admin_panel/js/common.js' %}?v=20261224a"></script>
   <script src="{% static 'admin_panel/vendor/workdesktop-ai/index.umd.js' %}"></script>
   <script>
     (function () {
-      // 已登录访问登录页：按身份直接跳工作台
+      // 已登录访问登录页：按身份直接跳工作台；强制改密用户先完成改密
       var u = AdminAuth.getUser();
       if (AdminAuth.getToken() && u) {
+        if (u.must_change_password && !u.is_superadmin) {
+          AdminAuth.redirectToPasswordChange('/admin-panel/dashboard/');
+          return;
+        }
         location.href = (u.is_superadmin && !u.impersonated)
           ? '/admin-panel/superadmin/dashboard/'
           : '/admin-panel/dashboard/';
@@ -130,6 +134,12 @@
               if (res.success) {
                 self.tenantVisible = false;
                 AdminAuth.setAuth(res.data.access_token, res.data);
+                // 管理员重置密码后首次登录：必须先修改密码才能进入管理后台
+                if (res.data.must_change_password && !res.data.is_superadmin) {
+                  ElementPlus.ElMessage.warning('密码已被管理员重置，请先修改密码');
+                  AdminAuth.redirectToPasswordChange('/admin-panel/dashboard/');
+                  return;
+                }
                 ElementPlus.ElMessage.success('登录成功');
                 location.href = res.data.is_superadmin
                   ? '/admin-panel/superadmin/dashboard/'
