@@ -202,12 +202,16 @@ def submit_password_change(session_token, old_password, new_password):
         cache.delete(session_key)
         return None, (ErrorCode.RATE_LIMIT_EXCEEDED, "原密码错误次数过多，请重新发起修改密码", 429)
 
-    if not user.check_password(old_password):
-        session_data["attempts"] = attempts + 1
-        if session_data["attempts"] >= MAX_SUBMIT_ATTEMPTS:
-            cache.delete(session_key)
-            return None, (ErrorCode.RATE_LIMIT_EXCEEDED, "原密码错误次数过多，请重新发起修改密码", 429)
-        cache.set(session_key, session_data, timeout=SESSION_TTL)
+    old_password = str(old_password or "")
+    if old_password:
+        if not user.check_password(old_password):
+            session_data["attempts"] = attempts + 1
+            if session_data["attempts"] >= MAX_SUBMIT_ATTEMPTS:
+                cache.delete(session_key)
+                return None, (ErrorCode.RATE_LIMIT_EXCEEDED, "原密码错误次数过多，请重新发起修改密码", 429)
+            cache.set(session_key, session_data, timeout=SESSION_TTL)
+            return None, (ErrorCode.PARAM_INVALID, "原密码错误", 400)
+    elif not user.must_change_password:
         return None, (ErrorCode.PARAM_INVALID, "原密码错误", 400)
 
     user.set_password(new_password)

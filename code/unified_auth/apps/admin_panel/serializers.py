@@ -90,6 +90,9 @@ class AdminUpdateAppSerializer(serializers.Serializer):
         choices=("auto_create", "pass_without_persist"),
         required=False, allow_null=False, allow_blank=False,
     )
+    wechat_work_auto_group_ids = serializers.ListField(
+        child=serializers.IntegerField(), required=False, allow_null=True,
+    )
 
 
 class AdminTenantSmsConfigSerializer(serializers.Serializer):

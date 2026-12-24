@@ -10,6 +10,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.applications.models import Application
+from apps.users.models import UserGroup, UserGroupMember
 from common.errors import ErrorCode, ERROR_MESSAGES
 from common.utils import create_access_token, generate_refresh_token, new_session_id
 from common.token_security import register_tenant_session
@@ -256,9 +257,22 @@ def _compare_mapped_profile(user, mapped_profile):
     ]
 
 
+def _assign_auto_groups(tenant_id, user, auto_group_ids):
+    group_ids = list(dict.fromkeys(int(gid) for gid in (auto_group_ids or [])))
+    if not group_ids:
+        return
+    valid_ids = UserGroup.objects.filter(
+        tenant_id=tenant_id, id__in=group_ids, status=True,
+    ).values_list("id", flat=True)
+    UserGroupMember.objects.bulk_create(
+        [UserGroupMember(group_id=gid, user=user) for gid in valid_ids],
+        ignore_conflicts=True,
+    )
+
+
 def _create_user_and_social(
     tenant, corpid, identity, identity_type, identity_value,
-    detail, scope, mobile, social_open_id,
+    detail, scope, mobile, social_open_id, auto_group_ids=None,
 ):
     username = _unique_username_in_tenant(tenant.id, identity_value)
     profile = _mapped_user_profile(identity_value, identity_type, detail, mobile)
@@ -269,6 +283,7 @@ def _create_user_and_social(
                 tenant=tenant,
                 username=username,
                 password=_generate_policy_password(),
+                must_change_password=True,
                 nickname=profile["nickname"],
                 avatar=profile["avatar"],
                 department=profile["department"],
@@ -276,6 +291,7 @@ def _create_user_and_social(
                 phone=profile["phone"],
                 user_type=profile["user_type"],
             )
+            _assign_auto_groups(tenant.id, user, auto_group_ids)
             SocialAccount.objects.create(
                 tenant_id=tenant.id,
                 user=user,
@@ -366,6 +382,7 @@ def _build_transient_result(
         "persisted": False,
         "created_new_user": False,
         "mismatched_fields": [],
+        "must_change_password": False,
         "user": None,
     }
 
@@ -417,6 +434,7 @@ def complete_wechat_work_login(
             user = _create_user_and_social(
                 tenant, corpid, identity, identity_type, identity_value,
                 detail, scope, mobile, social_open_id,
+                auto_group_ids=app.wechat_work_auto_group_ids,
             )
             created_new_user = True
 
@@ -457,6 +475,7 @@ def complete_wechat_work_login(
         "persisted": True,
         "created_new_user": created_new_user,
         "mismatched_fields": mismatched_fields,
+        "must_change_password": bool(user.must_change_password),
         "user": {
             "id": user.id,
             "tenant_id": user.tenant_id,

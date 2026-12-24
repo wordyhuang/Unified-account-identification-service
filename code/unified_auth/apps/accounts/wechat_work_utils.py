@@ -273,13 +273,14 @@ def _redirect(url):
 
 def redirect_with_tokens(
     state_record, access_token, refresh_token, persisted,
-    created_new_user=False, mismatched_fields=None,
+    created_new_user=False, mismatched_fields=None, must_change_password=False,
 ):
     params = {
         "access_token": access_token,
         "refresh_token": refresh_token,
         "persisted": "true" if persisted else "false",
         "created_new_user": "true" if created_new_user else "false",
+        "must_change_password": "true" if must_change_password else "false",
     }
     if mismatched_fields:
         params["mismatched_fields"] = list(mismatched_fields)

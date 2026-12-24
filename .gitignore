@@ -32,6 +32,8 @@ Thumbs.db
 AGENTS.md
 memory.md
 .trae/
+.trae-html-share-packages/
+.screenshots/
 
 # ==================== 环境配置 ====================
 .env

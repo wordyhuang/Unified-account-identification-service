@@ -124,6 +124,56 @@ def test_admin_app_update_switch(staff_auth_headers, ww_app):
     assert log.detail["wechat_work_login_enabled"] is False
 
 
+def test_admin_app_update_auto_group_ids(staff_auth_headers, ww_app, tenant_default, tenant_b):
+    from apps.users.models import UserGroup
+    group1 = UserGroup.objects.create(tenant=tenant_default, name="自动组1")
+    group2 = UserGroup.objects.create(tenant=tenant_default, name="自动组2")
+    disabled_group = UserGroup.objects.create(
+        tenant=tenant_default, name="停用自动组", status=False,
+    )
+    other_group = UserGroup.objects.create(tenant=tenant_b, name="其他租户自动组")
+    client = Client()
+    detail_path = f"/api/v1/admin/applications/{ww_app.id}"
+
+    resp = client.put(
+        detail_path,
+        data=json.dumps({"wechat_work_auto_group_ids": [group2.id, group1.id, group2.id]}),
+        content_type="application/json",
+        **staff_auth_headers,
+    )
+    assert resp.status_code == 200
+    assert _json(resp)["data"]["wechat_work_auto_group_ids"] == [group2.id, group1.id]
+    ww_app.refresh_from_db()
+    assert ww_app.wechat_work_auto_group_ids == [group2.id, group1.id]
+
+    resp = client.put(
+        detail_path,
+        data=json.dumps({"wechat_work_auto_group_ids": [disabled_group.id]}),
+        content_type="application/json",
+        **staff_auth_headers,
+    )
+    assert resp.status_code == 400
+    resp = client.put(
+        detail_path,
+        data=json.dumps({"wechat_work_auto_group_ids": [other_group.id]}),
+        content_type="application/json",
+        **staff_auth_headers,
+    )
+    assert resp.status_code == 400
+    ww_app.refresh_from_db()
+    assert ww_app.wechat_work_auto_group_ids == [group2.id, group1.id]
+
+    resp = client.put(
+        detail_path,
+        data=json.dumps({"wechat_work_auto_group_ids": []}),
+        content_type="application/json",
+        **staff_auth_headers,
+    )
+    assert resp.status_code == 200
+    ww_app.refresh_from_db()
+    assert ww_app.wechat_work_auto_group_ids == []
+
+
 # ==================== 关闭后阻断 ====================
 
 

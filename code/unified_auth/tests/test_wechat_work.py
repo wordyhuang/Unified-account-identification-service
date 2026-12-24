@@ -608,6 +608,30 @@ class TestWechatWorkUserResolution:
         # 未携带 user_ticket → 调用 user/get 详情
         assert any("user/get" in c[1] for c in fake.calls if c[0] == "GET")
 
+    def test_internal_auto_create_assigns_auto_groups(self, api_client, ww_app, monkeypatch,
+                                                      tenant_default, tenant_b):
+        from apps.users.models import UserGroup, UserGroupMember
+        active_group = UserGroup.objects.create(tenant=tenant_default, name="企微自动落库组")
+        disabled_group = UserGroup.objects.create(
+            tenant=tenant_default, name="停用组", status=False,
+        )
+        other_tenant_group = UserGroup.objects.create(tenant=tenant_b, name="其他租户组")
+        ww_app.wechat_work_auto_group_ids = [
+            active_group.id, disabled_group.id, other_tenant_group.id, 999999,
+        ]
+        ww_app.save(update_fields=["wechat_work_auto_group_ids"])
+
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "wangwu"})
+        _, _, state = authorize_and_state(api_client, ww_app, state="G")
+        resp = callback(api_client, state, code="CODE")
+        assert resp.status_code == 302
+        _, params = location_params(resp)
+        assert params["created_new_user"] == ["true"]
+        user = User.objects.get(tenant_id=tenant_default.id, username="wangwu")
+        assert list(
+            UserGroupMember.objects.filter(user=user).values_list("group_id", flat=True)
+        ) == [active_group.id]
+
     def test_new_user_password_meets_policy(self, monkeypatch):
         monkeypatch.setenv("PASSWORD_MIN_LENGTH", "20")
         monkeypatch.setenv("PASSWORD_MUST_HAVE_DIGIT", "true")
@@ -1703,3 +1727,55 @@ class TestAdminWechatWorkConfig:
         item = [x for x in items if x["id"] == ww_app.id][0]
         assert item["wechat_work_secret"] == "***"
         assert item["unpersisted_user_policy"] == "auto_create"
+
+
+# ==================== must_change_password ====================
+
+
+class TestWechatWorkMustChangePassword:
+    def test_hosted_callback_new_user_requires_change(
+        self, api_client, ww_app, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        _, _, state = authorize_and_state(api_client, ww_app)
+        resp = callback(api_client, state, code="CODE")
+        assert resp.status_code == 302
+        _, params = location_params(resp)
+        assert params["created_new_user"] == ["true"]
+        assert params["must_change_password"] == ["true"]
+
+    def test_hosted_callback_false_after_password_changed(
+        self, api_client, ww_app, monkeypatch, tenant_default
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        _, _, state = authorize_and_state(api_client, ww_app)
+        assert callback(api_client, state, code="CODE").status_code == 302
+        User.objects.filter(
+            tenant=tenant_default, username="zhangsan"
+        ).update(must_change_password=False)
+
+        _, _, state2 = authorize_and_state(api_client, ww_app)
+        resp = callback(api_client, state2, code="CODE")
+        assert resp.status_code == 302
+        _, params = location_params(resp)
+        assert params["must_change_password"] == ["false"]
+
+    def test_hosted_callback_existing_user_false(
+        self, api_client, ww_app, monkeypatch, tenant_default
+    ):
+        User.objects.create_user(
+            tenant=tenant_default, username="zhangsan", password="test1234",
+            user_type="internal",
+        )
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        _, _, state = authorize_and_state(api_client, ww_app)
+        resp = callback(api_client, state, code="CODE")
+        assert resp.status_code == 302
+        _, params = location_params(resp)
+        assert params["created_new_user"] == ["false"]
+        assert params["must_change_password"] == ["false"]
+
+    def test_hosted_callback_transient_false(self, api_client, pass_app, monkeypatch):
+        params = transient_login_params(api_client, pass_app, monkeypatch)
+        assert params["persisted"] == ["false"]
+        assert params["must_change_password"] == ["false"]

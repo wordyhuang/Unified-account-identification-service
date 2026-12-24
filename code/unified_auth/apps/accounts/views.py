@@ -899,7 +899,11 @@ def change_password(request):
     if not ser.is_valid():
         return Response(error(ErrorCode.PARAM_INVALID, data=ser.errors), status=400)
 
-    if not request.user.check_password(ser.validated_data["old_password"]):
+    old_password = ser.validated_data.get("old_password") or ""
+    if old_password:
+        if not request.user.check_password(old_password):
+            return Response(error(ErrorCode.PARAM_INVALID, message="原密码错误"), status=400)
+    elif not request.user.must_change_password:
         return Response(error(ErrorCode.PARAM_INVALID, message="原密码错误"), status=400)
 
     request.user.set_password(ser.validated_data["new_password"])
@@ -960,7 +964,7 @@ def public_password_change_submit(request):
 
     data, err = submit_password_change(
         ser.validated_data["session_token"],
-        ser.validated_data["old_password"],
+        ser.validated_data.get("old_password") or "",
         ser.validated_data["new_password"],
     )
     if err:

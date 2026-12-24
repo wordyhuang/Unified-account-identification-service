@@ -126,8 +126,8 @@
     :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
     :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
     :submit-method="formMode === 'edit' ? 'put' : 'post'"
-    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,wechat_work_login_enabled,unpersisted_user_policy' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
-    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create', wechat_work_login_enabled: true }"
+    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,wechat_work_login_enabled,unpersisted_user_policy,wechat_work_auto_group_ids' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
+    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create', wechat_work_login_enabled: true, wechat_work_auto_group_ids: [] }"
     :active="true" :rules="formRules" head-refresh-datagrid
     @submit-success="onFormSuccess" @close="drawerVisible = false">
     <template #default="{ model }">
@@ -271,6 +271,17 @@
           <el-form-item label="启用企业微信登录" prop="wechat_work_login_enabled">
             <el-switch v-model="model.wechat_work_login_enabled"></el-switch>
             <div class="form-hint">关闭后保留本应用的企业微信配置、登录信息与绑定关系，阻断本应用全部企业微信登录相关接口调用（自托管令牌交换、网页授权与托管绑定），重新开启后恢复。</div>
+          </el-form-item>
+          <el-form-item label="企业微信自动落库用户组" prop="wechat_work_auto_group_ids">
+            <div style="width: 100%">
+              <el-select v-model="model.wechat_work_auto_group_ids" multiple filterable clearable
+                placeholder="留空表示不自动加入用户组" style="width: 100%">
+                <el-option v-for="g in groupOptions" :key="g.id" :label="g.name" :value="g.id"></el-option>
+              </el-select>
+              <div class="form-hint">
+                仅企业微信渠道登录未命中已有用户并自动创建新用户时有效：新用户自动加入所选本租户启用用户组（可多选）；命中已有用户不调整其用户组，其他登录渠道不受此配置影响。若应用已启用「访问用户组」准入，请同时选择已绑定的准入组，否则新用户仍无法通过准入校验。
+              </div>
+            </div>
           </el-form-item>
           <div class="form-hint warning" style="margin-top: 8px">
             以上三项须全部填写后才能发起企业微信登录与企业微信绑定，否则相关接口返回 -10801「企业微信应用未配置，请联系管理员」；关闭上方「启用企业微信登录」后相关接口返回 -10805「企业微信登录已关闭，请联系管理员」（已配置的应用信息、登录信息与绑定关系会保留，重新开启后恢复）。

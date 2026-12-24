@@ -215,6 +215,68 @@ class TestPasswordChangeEntry:
         assert resp.status_code == 200, resp.content
 
 
+class TestForcedPasswordChangeWithoutOldPassword:
+    """must_change_password=true 时改密免原密码"""
+
+    def _exchange_session(self, api_client, app_token, user_headers):
+        resp = _entry(api_client, app_token, user_headers)
+        assert resp.status_code == 200, resp.content
+        ticket = parse_qs(urlparse(resp.json()["data"]["url"]).query)["ticket"][0]
+        exchange = api_client.post(
+            "/api/v1/public/password-change/exchange",
+            {"ticket": ticket},
+            content_type="application/json",
+        )
+        assert exchange.status_code == 200, exchange.content
+        return exchange.json()["data"]
+
+    def test_forced_user_submits_without_old_password(
+        self, api_client, internal_app, app_access_token, normal_app_headers, normal_user
+    ):
+        normal_user.must_change_password = True
+        normal_user.save(update_fields=["must_change_password"])
+        data = self._exchange_session(api_client, app_access_token, normal_app_headers)
+        assert data["must_change_password"] is True
+
+        resp = api_client.post(
+            "/api/v1/public/password-change/submit",
+            {"session_token": data["session_token"], "new_password": "newpass8888"},
+            content_type="application/json",
+        )
+        assert resp.status_code == 200, resp.content
+        assert resp.json()["code"] == 0
+        normal_user.refresh_from_db()
+        assert normal_user.check_password("newpass8888")
+        assert normal_user.must_change_password is False
+
+    def test_normal_user_still_requires_old_password(
+        self, api_client, internal_app, app_access_token, normal_app_headers, normal_user
+    ):
+        data = self._exchange_session(api_client, app_access_token, normal_app_headers)
+        assert data["must_change_password"] is False
+        resp = api_client.post(
+            "/api/v1/public/password-change/submit",
+            {"session_token": data["session_token"], "new_password": "newpass8888"},
+            content_type="application/json",
+        )
+        assert resp.status_code == 400
+        assert resp.json()["message"] == "原密码错误"
+
+    def test_forced_user_wrong_old_password_rejected(
+        self, api_client, internal_app, app_access_token, normal_app_headers, normal_user
+    ):
+        normal_user.must_change_password = True
+        normal_user.save(update_fields=["must_change_password"])
+        data = self._exchange_session(api_client, app_access_token, normal_app_headers)
+        resp = api_client.post(
+            "/api/v1/public/password-change/submit",
+            {"session_token": data["session_token"], "old_password": "wrong", "new_password": "newpass8888"},
+            content_type="application/json",
+        )
+        assert resp.status_code == 400
+        assert resp.json()["message"] == "原密码错误"
+
+
 @pytest.fixture
 def app_b_access_token_fixture(app_b):
     return create_access_token({

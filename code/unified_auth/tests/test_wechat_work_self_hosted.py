@@ -1901,3 +1901,47 @@ class TestAdminSocialAccountManagement:
         )
         assert invalid.status_code == 400
         assert _json(invalid)["code"] == -10602
+
+
+# ==================== must_change_password ====================
+
+
+class TestSelfHostedMustChangePassword:
+    def test_token_exchanges_returns_flag(
+        self, api_client, ww_app, monkeypatch
+    ):
+        patch_wechat(monkeypatch)
+        state = create_self_hosted_state(api_client, ww_app)
+        resp = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_1",
+            "state": state,
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 200
+        data = _json(resp)["data"]
+        assert data["must_change_password"] is True
+
+        user = User.objects.get(id=data["user"]["id"])
+        user.must_change_password = False
+        user.save(update_fields=["must_change_password"])
+
+        state2 = create_self_hosted_state(api_client, ww_app)
+        resp2 = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_2",
+            "state": state2,
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp2.status_code == 200
+        assert _json(resp2)["data"]["must_change_password"] is False
+
+        user.must_change_password = True
+        user.save(update_fields=["must_change_password"])
+
+        state3 = create_self_hosted_state(api_client, ww_app)
+        resp3 = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_3",
+            "state": state3,
+            "redirect_uri": REDIRECT_URI,
+        })
+        assert resp3.status_code == 200
+        assert _json(resp3)["data"]["must_change_password"] is True

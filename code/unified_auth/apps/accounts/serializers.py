@@ -147,13 +147,13 @@ class UpdateUserInfoSerializer(serializers.Serializer):
 
 
 class ChangePasswordSerializer(serializers.Serializer):
-    old_password = serializers.CharField(max_length=256)
+    old_password = serializers.CharField(max_length=256, required=False, allow_blank=True)
     new_password = serializers.CharField(max_length=256, min_length=8)
 
 
 class PasswordChangeSubmitSerializer(serializers.Serializer):
     session_token = serializers.CharField(max_length=256)
-    old_password = serializers.CharField(max_length=256)
+    old_password = serializers.CharField(max_length=256, required=False, allow_blank=True)
     new_password = serializers.CharField(max_length=256, min_length=8)
 
 

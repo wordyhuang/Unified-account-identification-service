@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-11-25 17:50:00
-> **最后修改时间**: 2026-12-20 01:45:00
-> **当前版本**: V\_1.3
+> **最后修改时间**: 2026-12-23 14:00:00
+> **当前版本**: V\_1.4
 > **适用对象**: 对接本服务的 AI Agent、H5 注册页开发者、接入方前端开发
 > **核心目标**: 提供 `/api/v1/public/*` 公开接口（邀请码自助注册、资料补全码、密码修改页、平台开放注册）的完整定义
-> **文档简略描述**: V\_1.3 新增 §3B 平台开放注册（SaaS 自助注册）接口与 `/signup`、`/terms`、`/privacy` 页面说明，补充注册相关错误码 `-11001~-11007`
+> **文档简略描述**: V\_1.4 密码修改页在强制改密（`must_change_password=true`）时免原密码，`old_password` 可省略、平台自带页隐藏原密码输入框；V\_1.3 新增 §3B 平台开放注册（SaaS 自助注册）接口与 `/signup`、`/terms`、`/privacy` 页面说明，补充注册相关错误码 `-11001~-11007`
 
 ***
 
@@ -209,26 +209,28 @@
 - `ticket` 一次性消费（无论后续校验是否成功均作废），5 分钟有效；无效/过期返回 400 `-10602`
 - 不返回任何用户 Token、手机号、密码等敏感信息
 - 平台自带页在页面加载后自动调用；应用自定义页应在校验 `ts/sign` 后调用
+- `must_change_password=true` 表示强制改密（管理员重置密码后，或企业微信首次自动落库的新用户）：平台自带页会隐藏原密码输入框，用户只需设置新密码；自定义页应据此决定是否要求输入原密码
 
 ### 3A.2 提交新密码 `POST /api/v1/public/password-change/submit`
 
 **入参**:
 
 ```json
-{ "session_token": "...", "old_password": "...", "new_password": "至少8位" }
+{ "session_token": "...", "old_password": "可选，强制改密时可省略", "new_password": "至少8位" }
 ```
 
+- `old_password`：普通改密必填；该用户 `must_change_password=true` 时可省略（免原密码），一旦提供仍会校验
 - `session_token` 无效/过期/已使用返回 401 `-10706`（改密会话无效或已过期，请重新发起）
-- 原密码错误返回 400 `-10602`（message「原密码错误」）；同一会话原密码错误累计 5 次后会话作废并返回 429 `-10401`
+- 原密码错误（含非强制改密时未提供原密码）返回 400 `-10602`（message「原密码错误」）；同一会话原密码错误累计 5 次后会话作废并返回 429 `-10401`
 - 新密码少于 8 位返回 400 `-10602`
-- 成功返回 `{ "code": 0, "message": "success", "data": null }`，同时清除 `must_change_password` 并销毁会话
+- 成功返回 `{ "code": 0, "message": "success", "data": null }`，同时清除 `must_change_password` 并销毁会话；已签发的用户 Token 无需更换，强制改密拦截立即解除
 - 改密成功记录审计日志（`action=auth.password.change`，`detail` 含来源页与 `app_id`）
 
 **平台自带页流程**：
 
 1. 应用调用 `POST /api/v1/auth/me/password/entry` 获取 `url` 并让浏览器跳转；
-2. `/password-change?ticket=...` 页面加载后调用 exchange 换取 `session_token`（并 `history.replaceState` 清除地址栏中的 ticket）；
-3. 表单提交调用 submit，成功后提示用户使用新密码重新登录。
+2. `/password-change?ticket=...` 页面加载后调用 exchange 换取 `session_token`（并 `history.replaceState` 清除地址栏中的 ticket）；`must_change_password=true` 时隐藏原密码输入框；
+3. 表单提交调用 submit，成功后提示密码已修改；用户原 Token 保持有效，可直接返回原页面继续业务。
 
 **应用自定义页流程**：
 
@@ -410,6 +412,7 @@
 
 | 版本     | 日期         | 变更说明                                                                                                                                    |
 | ------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| V\_1.4 | 2026-12-23 | 密码修改页支持强制改密免原密码：`must_change_password=true` 时 `submit` 的 `old_password` 可省略（提供则仍校验）、平台自带页隐藏原密码输入；改密后原用户 Token 直接恢复使用；更正自带页流程说明 |
 | V\_1.3 | 2026-12-20 | 新增 §3B 平台开放注册接口（signup-config / check-slug / code / signup）与 `/signup`、`/terms`、`/privacy` 页面说明；补充错误码 `-11001~-11007`、`-10205`、`-11101` |
 | V\_1.2 | 2026-12-17 | 新增 §3A 密码修改页接口（exchange / submit）与 `/password-change` 页面说明；新增错误码 `-10706`                                                               |
 | V\_1.1 | 2026-11-25 | 邀请信息新增 `brand / fields / texts / app`；注册接口按配置校验字段并返回 `redirect_url`；短链支持 302 到接入方注册页（含 `code/ts/sign`）；补充跨域放行规则                         |

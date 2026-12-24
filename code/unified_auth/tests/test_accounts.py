@@ -649,6 +649,34 @@ class TestChangePassword:
         data = json.loads(resp.content)
         assert data["code"] < 0
 
+    def test_change_password_forced_without_old(self, api_client, staff_user, staff_app_headers, app_access_token):
+        """强制改密（must_change_password=true）免原密码"""
+        staff_user.must_change_password = True
+        staff_user.save(update_fields=["must_change_password"])
+        resp = api_client.patch(
+            _url("/api/v1/auth/me/password", app_access_token),
+            {"new_password": "newpass5678"},
+            content_type="application/json",
+            **staff_app_headers,
+        )
+        data = json.loads(resp.content)
+        assert data["code"] == 0
+        staff_user.refresh_from_db()
+        assert staff_user.check_password("newpass5678")
+        assert staff_user.must_change_password is False
+
+    def test_change_password_missing_old_when_not_forced(self, api_client, staff_app_headers, app_access_token):
+        """非强制改密不得省略原密码"""
+        resp = api_client.patch(
+            _url("/api/v1/auth/me/password", app_access_token),
+            {"new_password": "newpass5678"},
+            content_type="application/json",
+            **staff_app_headers,
+        )
+        assert resp.status_code == 400
+        data = json.loads(resp.content)
+        assert data["message"] == "原密码错误"
+
 
 class TestPasswordResetByCode:
     """验证码重置密码（手机号从 token 解析）"""
