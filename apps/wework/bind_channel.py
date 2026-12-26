@@ -23,7 +23,9 @@ def hash_token(token):
     return hashlib.sha256(str(token).encode("utf-8")).hexdigest()
 
 
-def issue_bind_ticket(app, tenant, user, redirect_uri, scene="qr", scope="", client_state=None):
+def issue_bind_ticket(
+    app, tenant, user, redirect_uri, scene="qr", scope="", client_state=None, bind_code_id=None
+):
     """签发一次性绑定票据，仅返回原始票据，库中只存哈希。"""
     raw_ticket = f"{BIND_TICKET_PREFIX}{secrets.token_urlsafe(32)}"
     now = timezone.now()
@@ -33,6 +35,7 @@ def issue_bind_ticket(app, tenant, user, redirect_uri, scene="qr", scope="", cli
         tenant=tenant,
         user=user,
         redirect_uri=redirect_uri,
+        bind_code_id=bind_code_id,
         scene=scene,
         scope=scope or "",
         client_state=client_state or None,

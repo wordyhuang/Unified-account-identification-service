@@ -16,7 +16,7 @@ from apps.invites.appearance import resolve_appearance
 from apps.invites.fields import FIELD_REGISTRY
 from apps.invites.models import (
     InviteCode, ProfileCompletionCode, RegistrationApplication,
-    generate_code, generate_short_code,
+    WeChatWorkBindCode, generate_code, generate_short_code,
 )
 from common.errors import ErrorCode
 from common.response import success, error
@@ -650,4 +650,222 @@ def short_link(request, short_code):
     completion = ProfileCompletionCode.objects.filter(short_code=short_code).only("code").first()
     if completion:
         return HttpResponseRedirect(f"/profile-completion/{completion.code}")
+    wecom_code = WeChatWorkBindCode.objects.filter(short_code=short_code).only("code").first()
+    if wecom_code:
+        return HttpResponseRedirect(f"/wecom-bind/{wecom_code.code}")
     return HttpResponseNotFound("链接无效或已失效")
+
+
+# ==================== 企业微信绑定码（公开流程） ====================
+
+WECOM_BIND_PAGE_TEMPLATE = "invites/wecom_bind_page.html"
+WECOM_BIND_RESULT_TEMPLATE = "invites/wecom_bind_result.html"
+WECOM_BIND_SMS_KEY_PREFIX = "sms:wb:"
+
+
+def _render_wecom_bind_result(request, state, title, message, status=200):
+    """渲染企业微信绑定结果页（统一 no-store、no-referrer 安全头）。"""
+    response = render(
+        request, WECOM_BIND_RESULT_TEMPLATE,
+        {"state": state, "title": title, "message": message},
+    )
+    response.status_code = status
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def _check_wecom_bind_code_valid(code_obj):
+    """校验企业微信绑定码可用性；返回 (ErrorCode, message) 或 None。"""
+    if code_obj is None or code_obj.status != 1:
+        return ErrorCode.INVITE_CODE_INVALID, "绑定码无效或已停用"
+    if code_obj.expires_at and timezone.now() > code_obj.expires_at:
+        return ErrorCode.INVITE_CODE_EXPIRED, "绑定码已过期"
+    if code_obj.max_uses is not None and code_obj.used_count >= code_obj.max_uses:
+        return ErrorCode.INVITE_CODE_EXHAUSTED, "绑定码使用次数已达上限"
+    if code_obj.mode == "single":
+        if code_obj.user_id is None:
+            return ErrorCode.INVITE_CODE_INVALID, "绑定码配置错误：未绑定用户"
+        if code_obj.user.status != 1:
+            return ErrorCode.USER_DISABLED, "绑定用户已被禁用，无法完成绑定"
+    return None
+
+
+def _resolve_wecom_bind_app(code_obj):
+    """校验绑定码关联的企业微信应用配置；返回 (app, error_message)。"""
+    from apps.accounts.wechat_work_service import WeChatWorkConfigError, app_config_complete
+    from common.field_crypto import SecretDecryptionError
+
+    app = code_obj.app
+    if app is None or not app.status:
+        return None, "绑定码未关联可用的企业微信应用，请联系管理员"
+    if not app.wechat_work_login_enabled:
+        return None, "企业微信登录已关闭，请联系管理员"
+    try:
+        if not app_config_complete(app):
+            return None, "企业微信应用未配置，请联系管理员"
+    except (SecretDecryptionError, WeChatWorkConfigError):
+        return None, "企业微信应用配置异常，请联系管理员"
+    return app, None
+
+
+def _issue_wecom_bind_ticket(request, code_obj, user, pre_verified=False):
+    """按绑定码关联应用签发绑定票据，返回 (ticket, bind_url, error_message)。"""
+    from apps.wework.bind_channel import build_bind_url, issue_bind_ticket
+
+    app, err_msg = _resolve_wecom_bind_app(code_obj)
+    if err_msg:
+        return None, None, err_msg
+
+    ua = (request.META.get("HTTP_USER_AGENT") or "").lower()
+    scene = "oauth" if "wxwork" in ua else "qr"
+    scope = "snsapi_base" if scene == "oauth" else ""
+    redirect_uri = request.build_absolute_uri("/wecom-bind/result")
+    ticket, raw_ticket = issue_bind_ticket(
+        app, code_obj.tenant, user, redirect_uri,
+        scene=scene, scope=scope, bind_code_id=code_obj.id,
+    )
+    if pre_verified:
+        from apps.accounts.models import WeChatWorkBindTicket
+
+        now = timezone.now()
+        WeChatWorkBindTicket.objects.filter(id=ticket.id).update(
+            verified_at=now, verification_method="sms"
+        )
+        ticket.verified_at = now
+        ticket.verification_method = "sms"
+    return ticket, build_bind_url(request, raw_ticket), None
+
+
+def wecom_bind_page(request, code):
+    """企业微信绑定码入口页：单人码直接签发票据跳托管绑定页；多人通用码渲染身份验证页。"""
+    code_obj = (
+        WeChatWorkBindCode.objects.select_related("tenant", "app", "user")
+        .filter(code=code).first()
+    )
+    err = _check_wecom_bind_code_valid(code_obj)
+    if err:
+        return _render_wecom_bind_result(request, "error", "无法完成绑定", err[1], status=400)
+
+    if code_obj.mode == "single":
+        _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(request, code_obj, code_obj.user)
+        if err_msg:
+            return _render_wecom_bind_result(
+                request, "error", "无法完成绑定", err_msg, status=400
+            )
+        response = HttpResponseRedirect(bind_url)
+        response["Cache-Control"] = "no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+
+    _app, err_msg = _resolve_wecom_bind_app(code_obj)
+    if err_msg:
+        return _render_wecom_bind_result(request, "error", "无法完成绑定", err_msg, status=400)
+
+    response = render(request, WECOM_BIND_PAGE_TEMPLATE, {
+        "code": code_obj.code,
+        "tenant_name": code_obj.tenant.name if code_obj.tenant else "",
+        "remark": code_obj.remark or "",
+    })
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def wecom_bind_result_page(request):
+    """企业微信绑定结果页：托管绑定回调完成绑定后 302 到本页。"""
+    state = (request.GET.get("wework_bind") or "").strip()
+    if state == "success":
+        already_bound = (request.GET.get("already_bound") or "").lower() == "true"
+        message = (
+            "该企业微信已绑定到当前账号，无需重复绑定。"
+            if already_bound
+            else "企业微信已成功绑定到您的账号。"
+        )
+        return _render_wecom_bind_result(request, "success", "绑定成功", message)
+    message = (request.GET.get("wework_bind_message") or "").strip()[:200]
+    if not message:
+        message = "绑定失败，请重新扫码或联系管理员。"
+    return _render_wecom_bind_result(request, "error", "绑定失败", message)
+
+
+@api_view(["POST"])
+def wecom_bind_code_sms(request, code):
+    """多人通用企业微信绑定码：向用户手机号发送身份验证码。"""
+    code_obj = (
+        WeChatWorkBindCode.objects.select_related("tenant", "app")
+        .filter(code=code).first()
+    )
+    err = _check_wecom_bind_code_valid(code_obj)
+    if err:
+        return Response(error(err[0], message=err[1]), status=400)
+    if code_obj.mode != "shared":
+        return Response(error(ErrorCode.PARAM_INVALID, message="单人绑定码无需身份验证"), status=400)
+    _app, err_msg = _resolve_wecom_bind_app(code_obj)
+    if err_msg:
+        return Response(error(ErrorCode.WECHAT_NOT_CONFIGURED, message=err_msg), status=400)
+
+    body = request.data if isinstance(request.data, dict) else {}
+    phone = str(body.get("phone") or "").strip()
+    if not phone:
+        return Response(error(ErrorCode.PARAM_MISSING, message="缺少手机号"), status=400)
+    if not phone.isdigit() or len(phone) > 20:
+        return Response(error(ErrorCode.PARAM_INVALID, message="手机号格式不正确"), status=400)
+
+    user = User.objects.filter(tenant=code_obj.tenant, phone=phone, status=1).first()
+    if user is None:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="该手机号未匹配到本企业用户"), status=404)
+
+    from apps.accounts.views import _dispatch_sms_code
+    ip = request.META.get("REMOTE_ADDR", "")
+    ok, err_response = _dispatch_sms_code(
+        phone, ip, f"{WECOM_BIND_SMS_KEY_PREFIX}{code}:{phone}", tenant=code_obj.tenant
+    )
+    if not ok:
+        return err_response
+    return Response(success({"phone": phone}))
+
+
+@api_view(["POST"])
+def wecom_bind_code_start(request, code):
+    """多人通用企业微信绑定码：校验短信验证码后签发预验证绑定票据并返回绑定入口。"""
+    code_obj = (
+        WeChatWorkBindCode.objects.select_related("tenant", "app")
+        .filter(code=code).first()
+    )
+    err = _check_wecom_bind_code_valid(code_obj)
+    if err:
+        return Response(error(err[0], message=err[1]), status=400)
+    if code_obj.mode != "shared":
+        return Response(error(ErrorCode.PARAM_INVALID, message="单人绑定码无需身份验证"), status=400)
+
+    body = request.data if isinstance(request.data, dict) else {}
+    phone = str(body.get("phone") or "").strip()
+    sms_code = str(body.get("sms_code") or "").strip()
+    if not phone or not sms_code:
+        return Response(error(ErrorCode.PARAM_MISSING, message="缺少手机号或验证码"), status=400)
+
+    cache_key = f"{WECOM_BIND_SMS_KEY_PREFIX}{code}:{phone}"
+    cached = cache.get(cache_key)
+    if cached is None:
+        return Response(error(ErrorCode.SMS_CODE_EXPIRED), status=400)
+    if cached != sms_code:
+        return Response(error(ErrorCode.SMS_CODE_INVALID), status=400)
+    cache.delete(cache_key)
+
+    user = User.objects.filter(tenant=code_obj.tenant, phone=phone, status=1).first()
+    if user is None:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="该手机号未匹配到本企业用户"), status=404)
+
+    from apps.wework.bind_channel import BIND_TICKET_TTL_SECONDS
+
+    _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(
+        request, code_obj, user, pre_verified=True
+    )
+    if err_msg:
+        return Response(error(ErrorCode.WECHAT_NOT_CONFIGURED, message=err_msg), status=400)
+    return Response(success({
+        "bind_url": bind_url,
+        "expires_in": BIND_TICKET_TTL_SECONDS,
+        "scene": "oauth" if "wxwork" in (request.META.get("HTTP_USER_AGENT") or "").lower() else "qr",
+    }))

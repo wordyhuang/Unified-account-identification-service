@@ -62,6 +62,8 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
             return None
         if request.path.startswith("/invite/") or request.path.startswith("/profile-completion/"):
             return None
+        if request.path.startswith("/wecom-bind/"):
+            return None
         if request.path.rstrip("/") == "/password-change":
             return None
         # 平台开放注册公开页面（无需登录）

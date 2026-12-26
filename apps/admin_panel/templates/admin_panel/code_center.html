@@ -20,6 +20,7 @@
   .type-badge.type-invite { background: var(--el-color-primary); }
   .type-badge.type-completion { background: var(--el-color-success); }
   .type-badge.type-wechat { background: var(--el-color-warning); }
+  .type-badge.type-wecom { background: #7c3aed; }
   .short-code { font-family: monospace; font-size: 14px; font-weight: 600; margin-left: auto; }
   .expired-tag { color: var(--el-color-danger); font-size: 12px; }
   .meta-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: 12.5px; line-height: 1.6; }
@@ -80,7 +81,7 @@
 {% block content %}
 <div class="page-flex">
 <div class="tips-row">
-  <wd-tips type="box" class="page-tips">统一管理三类凭证码：注册邀请码用于自助注册；资料补全码用于引导用户补全资料；微信绑定码用于将微信账号绑定到指定用户（绑定核销接口后续接入）。</wd-tips>
+  <wd-tips type="box" class="page-tips">统一管理四类凭证码：注册邀请码用于自助注册；资料补全码用于引导用户补全资料；微信绑定码用于将微信账号绑定到指定用户（绑定核销接口后续接入）；企业微信绑定码用于扫码或点击短链将企业微信绑定到账号。</wd-tips>
 </div>
 
 <el-tabs v-model="codeType" class="code-tabs" @tab-change="onTypeChange">
@@ -95,6 +96,9 @@
   </el-tab-pane>
   <el-tab-pane name="wechat">
     <template #label>微信绑定码<span class="tab-count">[[ typeCounts.wechat ]]</span></template>
+  </el-tab-pane>
+  <el-tab-pane name="wecom">
+    <template #label>企业微信绑定码<span class="tab-count">[[ typeCounts.wecom ]]</span></template>
   </el-tab-pane>
 </el-tabs>
 
@@ -114,6 +118,7 @@
         <el-dropdown-item command="invite">生成注册邀请码</el-dropdown-item>
         <el-dropdown-item command="completion">生成资料补全码</el-dropdown-item>
         <el-dropdown-item command="wechat">生成微信绑定码</el-dropdown-item>
+        <el-dropdown-item command="wecom">生成企业微信绑定码</el-dropdown-item>
       </el-dropdown-menu>
     </template>
   </el-dropdown>
@@ -168,11 +173,22 @@
             <span class="meta-value dim">-</span>
           </template>
           <!-- 微信绑定码 -->
+          <template v-else-if="itemType(item) === 'wechat'">
+            <span class="meta-label">模式</span>
+            <span class="meta-value">[[ item.mode === 'shared' ? '多人通用' : '单人绑定' ]]</span>
+            <span class="meta-label">绑定用户</span>
+            <span class="meta-value" :class="{ dim: !item.username }">[[ item.username || '-' ]]</span>
+            <span class="meta-label">备注</span>
+            <span class="meta-value" :class="{ dim: !item.remark }">[[ item.remark || '-' ]]</span>
+          </template>
+          <!-- 企业微信绑定码 -->
           <template v-else>
             <span class="meta-label">模式</span>
             <span class="meta-value">[[ item.mode === 'shared' ? '多人通用' : '单人绑定' ]]</span>
             <span class="meta-label">绑定用户</span>
             <span class="meta-value" :class="{ dim: !item.username }">[[ item.username || '-' ]]</span>
+            <span class="meta-label">企业微信应用</span>
+            <span class="meta-value" :class="{ dim: !item.app_name }">[[ item.app_name || '-' ]]</span>
             <span class="meta-label">备注</span>
             <span class="meta-value" :class="{ dim: !item.remark }">[[ item.remark || '-' ]]</span>
           </template>
@@ -329,7 +345,7 @@
         </el-form-item>
       </el-form>
       <!-- 微信绑定码 -->
-      <el-form v-else label-width="100px">
+      <el-form v-else-if="formType === 'wechat'" label-width="100px">
         <el-form-item label="模式">
           <el-radio-group v-model="form.mode" :disabled="!!editId">
             <el-radio value="single">单人绑定</el-radio>
@@ -358,8 +374,47 @@
           微信绑定码当前仅提供生成与启停管理，用户侧绑定核销接口后续接入
         </div>
       </el-form>
+      <!-- 企业微信绑定码 -->
+      <el-form v-else label-width="100px">
+        <el-form-item label="模式">
+          <el-radio-group v-model="form.mode" :disabled="!!editId">
+            <el-radio value="single">单人绑定</el-radio>
+            <el-radio value="shared">多人通用</el-radio>
+          </el-radio-group>
+          <div class="field-hint">单人绑定：打开后沿用账号密码/短信二次验证；多人通用：先手机号短信验证身份，再完成企业微信授权</div>
+        </el-form-item>
+        <el-form-item v-if="form.mode === 'single'" label="绑定用户">
+          <el-select v-model="form.user_id" filterable remote clearable :remote-method="searchUsers"
+            :loading="userSearching" placeholder="输入用户名 / 手机号搜索" style="width: 100%">
+            <el-option v-for="u in userOptions" :key="u.id" :label="u.username + (u.phone ? '（' + u.phone + '）' : '')" :value="u.id" ></el-option>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="企业微信应用">
+          <el-select v-model="form.app_id" placeholder="选择已配置企业微信的应用" style="width: 100%">
+            <el-option v-for="app in wecomAppOptions()" :key="app.id" :label="app.name" :value="app.id"></el-option>
+          </el-select>
+          <div class="field-hint" v-if="!wecomAppOptions().length" style="color: var(--el-color-danger)">
+            当前暂无已配置完整企业微信信息的应用，请先在「应用管理」中启用应用、开启企业微信登录并完成 CorpID / AgentId / Secret 配置
+          </div>
+          <div class="field-hint" v-else>仅可选择已启用、开启企业微信登录并配置 CorpID / AgentId / Secret 的应用</div>
+        </el-form-item>
+        <el-form-item label="使用次数上限">
+          <el-input-number v-model="form.max_uses" :min="1" :max="100000" style="width: 160px" ></el-input-number>
+          <el-button size="default" link @click="form.max_uses = null" style="margin-left: 8px">不限</el-button>
+        </el-form-item>
+        <el-form-item label="有效期至">
+          <el-date-picker v-model="form.expires_at" type="datetime" placeholder="留空为永久有效"
+            value-format="YYYY-MM-DDTHH:mm:ss" style="width: 200px" ></el-date-picker>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.remark" placeholder="选填，便于识别用途" clearable ></el-input>
+        </el-form-item>
+        <div class="field-hint" style="padding-left: 100px">
+          用户扫码或点击短链进入 UAIS 托管绑定流程，完成后企业微信绑定到账号；达到次数上限后自动停用
+        </div>
+      </el-form>
     </el-tab-pane>
-    <el-tab-pane v-if="formType !== 'wechat'" label="页面外观" name="appearance">
+    <el-tab-pane v-if="formType === 'invite' || formType === 'completion'" label="页面外观" name="appearance">
       <el-form label-width="100px">
         <el-form-item label="外观模式">
           <el-radio-group v-model="form.appearance_mode" @change="refreshAppearancePreview">
@@ -577,9 +632,10 @@ var TYPE_META = {
   all: { label: '全部邀请码' },
   invite: { label: '注册邀请码', api: '/api/v1/admin/invite-codes' },
   completion: { label: '资料补全码', api: '/api/v1/admin/profile-completion-codes' },
-  wechat: { label: '微信绑定码', api: '/api/v1/admin/wechat-bind-codes' }
+  wechat: { label: '微信绑定码', api: '/api/v1/admin/wechat-bind-codes' },
+  wecom: { label: '企业微信绑定码', api: '/api/v1/admin/wechat-work-bind-codes' }
 };
-var CODE_TYPES = ['invite', 'completion', 'wechat'];
+var CODE_TYPES = ['invite', 'completion', 'wechat', 'wecom'];
 
 AdminUI.start('/admin-panel/code-center/', {
   components: { RegistrationReviewsPanel: window.RegistrationReviewsPanel },
@@ -587,7 +643,7 @@ AdminUI.start('/admin-panel/code-center/', {
     return {
       codeType: 'all',
       formType: 'invite',
-      typeCounts: { invite: 0, completion: 0, wechat: 0, total: 0 },
+      typeCounts: { invite: 0, completion: 0, wechat: 0, wecom: 0, total: 0 },
       search: '',
       searchTimer: null,
       statusFilter: '',
@@ -645,7 +701,7 @@ AdminUI.start('/admin-panel/code-center/', {
     },
     loadTypeCounts: function () {
       var self = this;
-      var counts = { invite: 0, completion: 0, wechat: 0, total: 0 };
+      var counts = { invite: 0, completion: 0, wechat: 0, wecom: 0, total: 0 };
       Promise.all(CODE_TYPES.map(function (type) {
         return WorkDesktop.request.get(TYPE_META[type].api + '?page=1&page_size=1')
           .then(function (res) {
@@ -670,7 +726,8 @@ AdminUI.start('/admin-panel/code-center/', {
       var map = {
         invite: '扫码打开注册页',
         completion: '扫码打开补全页',
-        wechat: '微信扫码绑定'
+        wechat: '微信扫码绑定',
+        wecom: '企业微信扫码/点击绑定'
       };
       return map[this.itemType(item)] || '扫码打开';
     },
@@ -756,7 +813,7 @@ AdminUI.start('/admin-panel/code-center/', {
     },
     emptyForm: function (type) {
       var base = {
-        mode: 'single', user_id: null, max_uses: null, expires_at: null, remark: '',
+        mode: 'single', user_id: null, app_id: null, max_uses: null, expires_at: null, remark: '',
         appearance_mode: 'default',
         appearance: this.emptyAppearance()
       };
@@ -785,8 +842,18 @@ AdminUI.start('/admin-panel/code-center/', {
       this.activeTab = 'basic';
       this.previewUrl = '';
       this.form = this.emptyForm(this.formType);
+      if (this.formType === 'wecom') {
+        var wecomApps = this.wecomAppOptions();
+        if (wecomApps.length === 1) this.form.app_id = wecomApps[0].id;
+      }
       this.userOptions = [];
       this.createVisible = true;
+    },
+    wecomAppOptions: function () {
+      return (this.appOptions || []).filter(function (app) {
+        return app.status && app.wechat_work_login_enabled
+          && app.wechat_work_corpid && app.wechat_work_agentid && app.wechat_work_secret;
+      });
     },
     openEdit: function (row) {
       var type = this.itemType(row);
@@ -798,6 +865,7 @@ AdminUI.start('/admin-panel/code-center/', {
       var form = this.emptyForm(type);
       form.mode = row.mode;
       form.user_id = row.user_id;
+      form.app_id = row.app_id || null;
       form.max_uses = row.max_uses;
       form.expires_at = row.expires_at;
       form.remark = row.remark || '';
@@ -939,7 +1007,7 @@ AdminUI.start('/admin-panel/code-center/', {
       var type = this.formType;
       var meta = TYPE_META[type];
       var appearancePayload = null;
-      if (type !== 'wechat' && f.appearance_mode === 'custom') {
+      if ((type === 'invite' || type === 'completion') && f.appearance_mode === 'custom') {
         var appearance = this.collectAppearance();
         if (!this.validateAppearance(appearance)) return;
         appearancePayload = appearance;
@@ -996,7 +1064,7 @@ AdminUI.start('/admin-panel/code-center/', {
           };
           if (f.mode === 'single') payload.user_id = f.user_id;
         }
-      } else {
+      } else if (type === 'wechat') {
         if (this.editId) {
           payload = { expires_at: f.expires_at, remark: f.remark };
           if (f.max_uses) payload.max_uses = f.max_uses;
@@ -1009,6 +1077,37 @@ AdminUI.start('/admin-panel/code-center/', {
           payload = {
             mode: f.mode,
             user_id: f.mode === 'single' ? f.user_id : null,
+            max_uses: f.max_uses,
+            expires_at: f.expires_at,
+            remark: f.remark
+          };
+        }
+      } else {
+        if (!this.wecomAppOptions().length) {
+          ElementPlus.ElMessage.warning('当前暂无已配置完整企业微信信息的应用，请先在应用管理完成配置');
+          return;
+        }
+        if (!f.app_id) {
+          ElementPlus.ElMessage.warning('请选择企业微信应用');
+          return;
+        }
+        if (this.editId) {
+          payload = {
+            app_id: f.app_id,
+            max_uses: f.max_uses,
+            expires_at: f.expires_at,
+            remark: f.remark
+          };
+          if (f.mode === 'single' && f.user_id) payload.user_id = f.user_id;
+        } else {
+          if (f.mode === 'single' && !f.user_id) {
+            ElementPlus.ElMessage.warning('单人绑定必须选择用户');
+            return;
+          }
+          payload = {
+            mode: f.mode,
+            user_id: f.mode === 'single' ? f.user_id : null,
+            app_id: f.app_id,
             max_uses: f.max_uses,
             expires_at: f.expires_at,
             remark: f.remark
@@ -1148,7 +1247,7 @@ AdminUI.start('/admin-panel/code-center/', {
     },
     openBrand: function () {
       var self = this;
-      if (this.codeType === 'wechat') {
+      if (this.codeType === 'wechat' || this.codeType === 'wecom') {
         ElementPlus.ElMessage.info(this.typeLabel(this.codeType) + '不支持页面外观设置');
         return;
       }

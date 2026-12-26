@@ -319,6 +319,9 @@ class WeChatWorkBindTicket(models.Model):
         verbose_name="用户",
     )
     redirect_uri = models.CharField(max_length=512, verbose_name="应用结果回跳地址")
+    bind_code_id = models.IntegerField(
+        null=True, blank=True, db_index=True, verbose_name="企业微信绑定码ID"
+    )
     scene = models.CharField(max_length=16, default="qr", verbose_name="绑定场景")
     scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
     client_state = models.CharField(

@@ -530,6 +530,35 @@ def _finish_bind_error(ticket, code, message, result_status="error", detail=None
     return _finish_bind_redirect(ticket, params, result_status)
 
 
+def _record_bind_code_use(ticket, already_bound):
+    """绑定码票据绑定成功后累计使用次数（已绑定幂等不重复计数）。"""
+    if not ticket.bind_code_id or already_bound:
+        return
+    from django.db.models import F
+
+    from apps.audit.models import AuditLog
+    from apps.invites.models import WeChatWorkBindCode
+
+    now = timezone.now()
+    WeChatWorkBindCode.objects.filter(id=ticket.bind_code_id).update(
+        used_count=F("used_count") + 1, updated_at=now
+    )
+    code_obj = WeChatWorkBindCode.objects.filter(id=ticket.bind_code_id).first()
+    if code_obj is None:
+        return
+    if code_obj.max_uses is not None and code_obj.used_count >= code_obj.max_uses:
+        WeChatWorkBindCode.objects.filter(id=code_obj.id).update(status=0, updated_at=now)
+    AuditLog.objects.create(
+        tenant_id=ticket.tenant_id,
+        actor_id=ticket.user_id,
+        actor_name=ticket.user.username if ticket.user else "",
+        action="wecom_bind_code.bind",
+        resource_type="wechat_work_bind_code",
+        resource_id=code_obj.id,
+        detail={"short_code": code_obj.short_code, "provider": "wechat_work"},
+    )
+
+
 def bind_callback(request):
     """企业微信授权回调：完成绑定并携带结果回跳应用。"""
     if request.method != "GET":
@@ -611,6 +640,12 @@ def bind_callback(request):
         return _finish_bind_error(ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试")
 
     already_bound = bool(result.get("already_bound"))
+    try:
+        _record_bind_code_use(ticket, already_bound)
+    except Exception as exc:
+        logger.error(
+            "企业微信绑定码次数累计异常: ticket_id=%s, exception=%s", ticket.id, type(exc).__name__
+        )
     return _finish_bind_redirect(
         ticket,
         {

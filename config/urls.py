@@ -73,6 +73,8 @@ urlpatterns = [
 ] + [
     path('invite/<str:code>', invites_views.invite_page, name="invite-page"),
     path('profile-completion/<str:code>', invites_views.completion_page, name="completion-page"),
+    path('wecom-bind/result', invites_views.wecom_bind_result_page, name="wecom-bind-result"),
+    path('wecom-bind/<str:code>', invites_views.wecom_bind_page, name="wecom-bind-page"),
     path('s/<str:short_code>', invites_views.short_link, name="invite-short-link"),
     path('appearance-preview/<str:token>', invites_views.appearance_preview_page, name="appearance-preview"),
     path('password-change', accounts_views.password_change_page, name="password-change-page"),

@@ -18,7 +18,7 @@ from apps.invites.appearance import (
 from apps.invites.fields import FIELD_REGISTRY
 from apps.invites.models import (
     InviteCode, ProfileCompletionCode, RegistrationApplication,
-    WechatBindCode, generate_code, generate_short_code,
+    WeChatWorkBindCode, WechatBindCode, generate_code, generate_short_code,
 )
 from apps.invites.services import provision_invite_user, restore_extra_values
 from common.errors import ErrorCode
@@ -870,6 +870,301 @@ def wechat_bind_code_detail_view(request, code_id):
         actor_name=request.user.username if request.user else "",
         action="admin.wechat_bind_code.delete",
         resource_type="wechat_bind_code",
+        resource_id=obj.id,
+        detail={"short_code": obj.short_code, "mode": obj.mode},
+    )
+    obj.delete()
+    return Response(success())
+
+
+# ==================== 企业微信绑定码管理 ====================
+
+
+def _short_code_taken(short_code):
+    """短链短码需跨四类凭证码保持唯一。"""
+    return (
+        InviteCode.objects.filter(short_code=short_code).exists()
+        or ProfileCompletionCode.objects.filter(short_code=short_code).exists()
+        or WechatBindCode.objects.filter(short_code=short_code).exists()
+        or WeChatWorkBindCode.objects.filter(short_code=short_code).exists()
+    )
+
+
+def _wecom_app_configured(app):
+    from apps.accounts.wechat_work_service import WeChatWorkConfigError, app_config_complete
+    from common.field_crypto import SecretDecryptionError
+
+    try:
+        return bool(app_config_complete(app))
+    except (SecretDecryptionError, WeChatWorkConfigError):
+        return False
+
+
+def _resolve_wecom_bind_code_app(body, tenant_id):
+    """解析并校验企业微信绑定码关联的应用；返回 (app, error_message)。"""
+    from apps.applications.models import Application
+
+    qs = Application.objects.filter(tenant_id=tenant_id)
+    raw_app_id = body.get("app_id")
+    if raw_app_id not in (None, "", 0, "0"):
+        try:
+            app_id = int(raw_app_id)
+        except (TypeError, ValueError):
+            return None, "app_id 不合法"
+        app = qs.filter(id=app_id).first()
+        if app is None:
+            return None, "应用不存在或不属于当前租户"
+        if not app.status:
+            return None, "应用已停用"
+        if not app.wechat_work_login_enabled:
+            return None, "该应用未开启企业微信登录"
+        if not _wecom_app_configured(app):
+            return None, "该应用未配置企业微信 CorpID / AgentId / Secret"
+        return app, None
+
+    candidates = [
+        app for app in qs.filter(status=True, wechat_work_login_enabled=True)
+        if _wecom_app_configured(app)
+    ]
+    if not candidates:
+        return None, "当前租户没有已配置并开启企业微信登录的应用，请先在应用管理中完成企业微信配置"
+    if len(candidates) > 1:
+        return None, "存在多个可用的企业微信应用，请指定 app_id"
+    return candidates[0], None
+
+
+def _wecom_bind_code_serialize(obj, request):
+    data = {
+        "id": obj.id,
+        "code": obj.code,
+        "short_code": obj.short_code,
+        "mode": obj.mode,
+        "user_id": obj.user_id,
+        "username": obj.user.username if obj.user else None,
+        "app_id": obj.app_id,
+        "app_name": obj.app.name if obj.app else None,
+        "app_corpid": obj.app.wechat_work_corpid if obj.app else None,
+        "max_uses": obj.max_uses,
+        "used_count": obj.used_count,
+        "expires_at": obj.expires_at,
+        "status": obj.status,
+        "remark": obj.remark,
+        "created_by": obj.created_by,
+        "created_at": obj.created_at,
+    }
+    data.update(_bind_links(request, obj.short_code))
+    return data
+
+
+@api_view(["GET", "POST"])
+def wechat_work_bind_codes_view(request):
+    if request.method == "GET":
+        search = (request.GET.get("search") or "").strip()
+        status_filter = request.GET.get("status", "")
+        page = max(int(request.GET.get("page", 1) or 1), 1)
+        page_size = min(max(int(request.GET.get("page_size", 20) or 20), 1), 100)
+
+        qs = WeChatWorkBindCode.objects.filter(tenant_id=request.tenant_id).select_related(
+            "user", "app"
+        )
+        if search:
+            from django.db.models import Q
+            qs = qs.filter(
+                Q(short_code__icontains=search) | Q(remark__icontains=search)
+                | Q(user__username__icontains=search)
+            )
+        if status_filter in ("0", "1"):
+            qs = qs.filter(status=int(status_filter))
+        total = qs.count()
+        items = qs[(page - 1) * page_size: page * page_size]
+        return Response(success({
+            "items": [_wecom_bind_code_serialize(o, request) for o in items],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        }))
+
+    body = request.data if isinstance(request.data, dict) else {}
+    mode = body.get("mode") or "single"
+    if mode not in ("single", "shared"):
+        return Response(error(ErrorCode.PARAM_INVALID, message="mode 不合法"), status=400)
+
+    user = None
+    if mode == "single":
+        user_id = body.get("user_id")
+        if not user_id:
+            return Response(error(ErrorCode.PARAM_MISSING, message="单人模式必须指定用户"), status=400)
+        user = User.objects.filter(id=user_id, tenant_id=request.tenant_id).first()
+        if user is None:
+            return Response(error(ErrorCode.USER_NOT_FOUND), status=404)
+        if user.status != 1:
+            return Response(error(ErrorCode.USER_DISABLED, message="绑定用户已被禁用"), status=400)
+    else:
+        if body.get("user_id"):
+            return Response(
+                error(ErrorCode.PARAM_INVALID, message="多人通用模式不能绑定用户"), status=400
+            )
+
+    app, app_err = _resolve_wecom_bind_code_app(body, request.tenant_id)
+    if app_err:
+        return Response(error(ErrorCode.PARAM_INVALID, message=app_err), status=400)
+
+    max_uses = body.get("max_uses")
+    if max_uses is not None:
+        try:
+            max_uses = int(max_uses)
+            if max_uses < 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response(error(ErrorCode.PARAM_INVALID, message="使用次数上限不合法"), status=400)
+
+    expires_at = _parse_expires_at(body.get("expires_at"))
+    if body.get("expires_at") and expires_at is None:
+        return Response(error(ErrorCode.PARAM_INVALID, message="有效期格式错误"), status=400)
+
+    remark = str(body.get("remark") or "").strip() or None
+    if remark and len(remark) > 255:
+        return Response(error(ErrorCode.PARAM_INVALID, message="备注过长"), status=400)
+
+    while True:
+        code = generate_code(32)
+        if not WeChatWorkBindCode.objects.filter(code=code).exists():
+            break
+    while True:
+        short_code = generate_short_code(8)
+        if not _short_code_taken(short_code):
+            break
+
+    obj = WeChatWorkBindCode.objects.create(
+        tenant_id=request.tenant_id,
+        app=app,
+        user=user,
+        code=code,
+        short_code=short_code,
+        mode=mode,
+        max_uses=max_uses,
+        expires_at=expires_at,
+        remark=remark,
+        created_by=request.user.username if request.user else None,
+    )
+    AuditLog.objects.create(
+        tenant_id=request.tenant_id,
+        actor_id=request.user_id,
+        actor_name=request.user.username if request.user else "",
+        action="admin.wechat_work_bind_code.create",
+        resource_type="wechat_work_bind_code",
+        resource_id=obj.id,
+        detail={
+            "mode": mode,
+            "username": user.username if user else None,
+            "app_id": app.id,
+            "short_code": obj.short_code,
+        },
+    )
+    return Response(success(_wecom_bind_code_serialize(obj, request)))
+
+
+@api_view(["GET", "PATCH", "DELETE"])
+def wechat_work_bind_code_detail_view(request, code_id):
+    try:
+        obj = WeChatWorkBindCode.objects.select_related("user", "app").get(
+            id=code_id, tenant_id=request.tenant_id
+        )
+    except WeChatWorkBindCode.DoesNotExist:
+        return Response(error(ErrorCode.USER_NOT_FOUND, message="绑定码不存在"), status=404)
+
+    if request.method == "GET":
+        return Response(success(_wecom_bind_code_serialize(obj, request)))
+
+    if request.method == "PATCH":
+        body = request.data if isinstance(request.data, dict) else {}
+        changed = []
+
+        if "mode" in body and body.get("mode") != obj.mode:
+            return Response(error(ErrorCode.PARAM_INVALID, message="mode 创建后不可修改"), status=400)
+
+        if "status" in body:
+            status_value = body.get("status")
+            if status_value not in (0, 1, "0", "1"):
+                return Response(error(ErrorCode.PARAM_INVALID, message="status 取值不合法"), status=400)
+            obj.status = int(status_value)
+            changed.append("status")
+
+        if "user_id" in body:
+            if obj.mode != "single":
+                return Response(error(ErrorCode.PARAM_INVALID, message="多人通用模式不能绑定用户"), status=400)
+            user = User.objects.filter(id=body.get("user_id"), tenant_id=request.tenant_id).first()
+            if user is None:
+                return Response(error(ErrorCode.USER_NOT_FOUND), status=404)
+            if user.status != 1:
+                return Response(error(ErrorCode.USER_DISABLED, message="绑定用户已被禁用"), status=400)
+            obj.user = user
+            changed.append("user_id")
+
+        if "app_id" in body:
+            if body.get("app_id") in (None, "", 0, "0"):
+                return Response(error(ErrorCode.PARAM_INVALID, message="请指定企业微信应用"), status=400)
+            app, app_err = _resolve_wecom_bind_code_app(body, request.tenant_id)
+            if app_err:
+                return Response(error(ErrorCode.PARAM_INVALID, message=app_err), status=400)
+            obj.app = app
+            changed.append("app_id")
+
+        if "max_uses" in body:
+            raw_max = body.get("max_uses")
+            if raw_max is None or raw_max == "":
+                obj.max_uses = None
+                changed.append("max_uses")
+            else:
+                try:
+                    max_uses = int(raw_max)
+                    if max_uses < 1:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    return Response(error(ErrorCode.PARAM_INVALID, message="使用次数上限不合法"), status=400)
+                if max_uses < obj.used_count:
+                    return Response(
+                        error(ErrorCode.PARAM_INVALID, message="使用次数上限不能低于已使用次数"),
+                        status=400,
+                    )
+                obj.max_uses = max_uses
+                changed.append("max_uses")
+
+        if "expires_at" in body:
+            expires_at = _parse_expires_at(body.get("expires_at"))
+            if body.get("expires_at") and expires_at is None:
+                return Response(error(ErrorCode.PARAM_INVALID, message="有效期格式错误"), status=400)
+            obj.expires_at = expires_at
+            changed.append("expires_at")
+
+        if "remark" in body:
+            remark = str(body.get("remark") or "").strip() or None
+            if remark and len(remark) > 255:
+                return Response(error(ErrorCode.PARAM_INVALID, message="备注过长"), status=400)
+            obj.remark = remark
+            changed.append("remark")
+
+        if not changed:
+            return Response(error(ErrorCode.PARAM_MISSING, message="缺少需要修改的配置项"), status=400)
+
+        obj.save()
+        AuditLog.objects.create(
+            tenant_id=request.tenant_id,
+            actor_id=request.user_id,
+            actor_name=request.user.username if request.user else "",
+            action="admin.wechat_work_bind_code.update",
+            resource_type="wechat_work_bind_code",
+            resource_id=obj.id,
+            detail={"changed": changed},
+        )
+        return Response(success(_wecom_bind_code_serialize(obj, request)))
+
+    AuditLog.objects.create(
+        tenant_id=request.tenant_id,
+        actor_id=request.user_id,
+        actor_name=request.user.username if request.user else "",
+        action="admin.wechat_work_bind_code.delete",
+        resource_type="wechat_work_bind_code",
         resource_id=obj.id,
         detail={"short_code": obj.short_code, "mode": obj.mode},
     )

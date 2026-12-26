@@ -28,6 +28,7 @@
   - accounts: 0021_alter_wechatworkauthstate_mode.py
   - accounts: 0022_socialaccount_tenant_and_bind_state.py
   - accounts: 0023_wechat_work_bind_ticket.py
+  - accounts: 0024_wechatworkbindticket_bind_code_id.py
   - applications: 0001_initial.py
   - applications: 0002_appapicallstat.py
   - applications: 0003_auto_20260526_1539.py
@@ -57,6 +58,7 @@
   - invites: 0006_auto_20261213_1152.py
   - invites: 0007_wechat_work_bind_code.py
   - invites: 0008_delete_wechatworkbindcode.py
+  - invites: 0009_wechatworkbindcode.py
   - oauth2: 0001_initial.py
   - rbac: 0001_initial.py
   - rbac: 0002_approlebinding_role.py
