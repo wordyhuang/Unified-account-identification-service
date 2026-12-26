@@ -10,6 +10,8 @@
   .audit-expand { padding: 4px 16px; }
   .audit-expand pre { margin: 4px 0; padding: 8px; background: var(--el-fill-color-light); border-radius: 4px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
   .audit-expand .ua { color: var(--el-text-color-secondary); font-size: 12px; }
+  .actor-id { color: var(--el-text-color-secondary); font-size: 12px; }
+  .actor-sub { color: var(--el-text-color-secondary); font-size: 12px; line-height: 16px; }
 </style>
 {% endblock %}
 
@@ -52,11 +54,19 @@
         </div>
       </template>
     </el-table-column>
-    <el-table-column prop="actor_name" label="操作人" width="120" show-overflow-tooltip>
-      <template #default="{ row }">[[ row.actor_name || '-' ]]</template>
+    <el-table-column prop="actor_name" label="操作人" width="180" show-overflow-tooltip>
+      <template #default="{ row }">
+        <div>[[ row.actor_name || '-' ]]<span v-if="row.actor_id" class="actor-id"> #[[ row.actor_id ]]</span></div>
+        <div class="actor-sub" v-if="row.actor_username || row.actor_nickname">
+          账号：[[ row.actor_username || '-' ]] · 昵称：[[ row.actor_nickname || '-' ]]
+        </div>
+      </template>
     </el-table-column>
     <el-table-column prop="action" label="操作类型" min-width="200" show-overflow-tooltip>
       <template #default="{ row }"><span style="font-family: monospace">[[ row.action ]]</span></template>
+    </el-table-column>
+    <el-table-column label="关键信息" min-width="220" show-overflow-tooltip>
+      <template #default="{ row }">[[ formatKeyInfo(row.detail) ]]</template>
     </el-table-column>
     <el-table-column label="资源" min-width="150" show-overflow-tooltip>
       <template #default="{ row }">
@@ -80,11 +90,27 @@
 AdminUI.start('/admin-panel/audit/', {
   data: function () {
     return {
-      lastQuery: {}
+      lastQuery: {},
+      keyInfoKeys: [
+        'result', 'reason', 'login_mode', 'identity_type', 'provider', 'persisted',
+        'app_id', 'app_key', 'source', 'must_change_password', 'created_new_user'
+      ]
     };
   },
   methods: {
     fmtTime: AdminUI.fmtTime,
+
+    formatKeyInfo: function (detail) {
+      if (!detail || typeof detail !== 'object') return '-';
+      var parts = [];
+      this.keyInfoKeys.forEach(function (key) {
+        var value = detail[key];
+        if (value !== undefined && value !== null && value !== '') {
+          parts.push(key + '=' + value);
+        }
+      });
+      return parts.length ? parts.join(' · ') : '-';
+    },
 
     formatDetail: function (detail) {
       if (!detail) return '-';

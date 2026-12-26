@@ -167,6 +167,8 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
             )
         except KeyError:
             return JsonResponse(api_response(ErrorCode.TOKEN_INVALID), status=401)
+        except (ValueError, TypeError):
+            return JsonResponse(api_response(ErrorCode.TOKEN_INVALID), status=401)
 
         request.user = user
         request.user_id = user.id

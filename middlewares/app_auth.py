@@ -37,7 +37,7 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
             )
         try:
             app = Application.objects.get(id=payload["app_id"], status=True)
-        except Application.DoesNotExist:
+        except (Application.DoesNotExist, ValueError, TypeError):
             return None, JsonResponse(api_response(ErrorCode.APP_KEY_INVALID), status=401)
         if not Tenant.objects.filter(id=app.tenant_id, status=True).exists():
             return None, JsonResponse(
@@ -91,7 +91,14 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
 
         if all([app_key, timestamp, signature]):
             now = time.time()
-            if abs(now - int(timestamp)) > 300:
+            try:
+                timestamp_value = int(timestamp)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    api_response(ErrorCode.SIGNATURE_INVALID, message="时间戳格式错误"),
+                    status=401,
+                )
+            if abs(now - timestamp_value) > 300:
                 return JsonResponse(
                     api_response(ErrorCode.SIGNATURE_INVALID, message="请求已过期"),
                     status=401,
@@ -151,7 +158,7 @@ class AppAuthenticationMiddleware(MiddlewareMixin):
                 )
             try:
                 app = Application.objects.get(id=payload["app_id"], status=True)
-            except Application.DoesNotExist:
+            except (Application.DoesNotExist, ValueError, TypeError):
                 return JsonResponse(api_response(ErrorCode.APP_KEY_INVALID), status=401)
             if not self._is_verify_path(request) and not Tenant.objects.filter(
                 id=app.tenant_id, status=True

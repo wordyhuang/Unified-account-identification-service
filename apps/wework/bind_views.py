@@ -375,8 +375,13 @@ def bind_sms_send(request):
     if not ok:
         data = getattr(error_response, "data", None) or {}
         message = data.get("message") if isinstance(data, dict) else None
+        code = data.get("code") if isinstance(data, dict) else None
+        if not isinstance(code, int) or code >= 0:
+            code = ErrorCode.PARAM_INVALID
         status = getattr(error_response, "status_code", 500) or 500
-        return _json_error(message or "验证码发送失败，请稍后重试", status=status)
+        return _json_error(
+            message or "验证码发送失败，请稍后重试", status=status, code=code
+        )
     return _json_response(
         api_response(ErrorCode.SUCCESS, {"expires_in": SMS_CODE_TTL_SECONDS})
     )

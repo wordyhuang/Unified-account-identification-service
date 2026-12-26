@@ -118,7 +118,7 @@ class AdminAuthenticationMiddleware(MiddlewareMixin):
 
         try:
             user = User.objects.get(id=user_id, status=1)
-        except User.DoesNotExist:
+        except (User.DoesNotExist, ValueError, TypeError):
             if is_page:
                 return None
             return JsonResponse(api_response(ErrorCode.USER_NOT_FOUND), status=401)
