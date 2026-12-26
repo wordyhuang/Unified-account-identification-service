@@ -149,7 +149,15 @@ def run(cmd, cwd=None, capture=False, check=True, env=None):
             log.info(line)
     returncode = proc.wait()
     if check and returncode != 0:
-        raise DeployError("命令执行失败（退出码 {}）：{}".format(returncode, " ".join(cmd)))
+        last_line = ""
+        for line in reversed(lines):
+            if line.strip():
+                last_line = line.strip()
+                break
+        message = "命令执行失败（退出码 {}）：{}".format(returncode, " ".join(cmd))
+        if last_line:
+            message += "；最后输出：{}".format(last_line)
+        raise DeployError(message)
     return CompletedResult(returncode, "\n".join(lines))
 
 
@@ -465,15 +473,58 @@ def step_prepare_env(ctx):
     save_state(state)
 
 
+def cleanup_stale_migrations():
+    """清理旧版本残留、当前部署包已不存在的迁移文件，避免迁移图出现多个叶子节点冲突。"""
+    manifest_file = APP_DIR / "deploy_manifest.json"
+    if not manifest_file.exists():
+        return []
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        expected = {str(item).replace("\\", "/") for item in manifest.get("migrations", [])}
+    except (OSError, ValueError):
+        log.warn("部署清单解析失败，跳过残留迁移文件检查")
+        return []
+    if not expected:
+        return []
+    removed = []
+    apps_dir = APP_DIR / "apps"
+    if not apps_dir.exists():
+        return []
+    for app_dir in sorted(apps_dir.iterdir()):
+        migrations_dir = app_dir / "migrations"
+        if not migrations_dir.is_dir():
+            continue
+        for file in sorted(migrations_dir.glob("*.py")):
+            rel = file.relative_to(APP_DIR).as_posix()
+            if rel in expected:
+                continue
+            try:
+                file.unlink()
+                removed.append(rel)
+            except OSError as exc:
+                raise DeployError("无法清理旧版本残留的迁移文件 {}：{}".format(rel, exc))
+            pycache_dir = migrations_dir / "__pycache__"
+            if pycache_dir.is_dir():
+                for pyc in pycache_dir.glob(file.stem + ".*.pyc"):
+                    try:
+                        pyc.unlink()
+                    except OSError:
+                        pass
+    return removed
+
+
 def step_migrate(ctx):
     if not (APP_DIR / "manage.py").exists():
         raise DeployError("缺少 manage.py，请确认代码已完整拷贝到 {}".format(APP_DIR))
+    removed = cleanup_stale_migrations()
+    if removed:
+        log.warn("已清理旧版本残留的迁移文件：{}".format(", ".join(removed)))
     log.info("正在同步数据库结构（仅应用尚未执行的迁移）...")
     try:
         run([str(ctx["python"]), "manage.py", "migrate", "--noinput"])
-    except DeployError:
+    except DeployError as exc:
         raise DeployError(
-            "数据库迁移失败，请检查 .env 中的数据库配置（MySQL 需先创建数据库且字符集为 utf8mb4）"
+            "数据库迁移失败：{}。请检查上方日志及 .env 中的数据库配置（MySQL 需先创建数据库且字符集为 utf8mb4）".format(exc)
         )
     log.ok("数据库结构已同步")
 
