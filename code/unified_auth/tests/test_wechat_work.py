@@ -469,6 +469,8 @@ class TestWechatWorkCallbackErrors:
         _, params = location_params(resp)
         assert params["error_code"] == ["-10802"]
         assert params["error_message"] == ["企业微信API调用失败"]
+        assert params["wechat_errcode"] == ["50001"]
+        assert params["wechat_errmsg"] == ["server error"]
         assert "state" not in params
 
     def test_callback_user_denied(self, api_client, ww_app):

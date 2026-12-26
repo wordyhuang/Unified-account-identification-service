@@ -730,6 +730,36 @@ class TestTokenExchanges:
         assert resp.status_code == 502
         assert _json(resp)["code"] == -10802
 
+    def test_api_error_returns_wechat_errcode_detail(self, api_client, ww_app, monkeypatch):
+        patch_wechat(
+            monkeypatch,
+            userinfo={"errcode": 60020, "errmsg": "not allow to access from your ip"},
+        )
+        state = create_self_hosted_state(api_client, ww_app)
+        resp = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_1", "state": state, "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 502
+        body = _json(resp)
+        assert body["code"] == -10802
+        assert body["data"]["wechat_errcode"] == 60020
+        assert body["data"]["wechat_errmsg"] == "not allow to access from your ip"
+
+    def test_gettoken_error_returns_wechat_errcode_detail(self, api_client, ww_app, monkeypatch):
+        patch_wechat(
+            monkeypatch,
+            token={"errcode": 40013, "errmsg": "invalid corpid"},
+        )
+        state = create_self_hosted_state(api_client, ww_app)
+        resp = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_1", "state": state, "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 502
+        body = _json(resp)
+        assert body["code"] == -10802
+        assert body["data"]["wechat_errcode"] == 40013
+        assert body["data"]["wechat_errmsg"] == "invalid corpid"
+
     def test_identity_type_conflict(self, api_client, ww_app, tenant_default,
                                      monkeypatch):
         patch_wechat(monkeypatch)

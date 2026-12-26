@@ -362,7 +362,7 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 企业微信授权完成后跳转至此，UAIS 消费 `state`（仅接受托管 `oauth`/`qr` 模式）后处理：
 
 - **成功**：302 到 `redirect_uri`，附带 `access_token`、`refresh_token`、`persisted=true|false`、`created_new_user=true|false`、`must_change_password=true|false`；未新建用户且存在差异时附带一个或多个 `mismatched_fields=<字段名>` 查询参数（字段无差异或新建用户时不附带）；发起时传了 `state` 则原样附带 `state`；
-- **失败**：302 到 `redirect_uri`，附带 `error_code`、`error_message`（URL 编码），回传 `state`；失败原因含企业微信 API 失败（`-10802`）、授权码失效（`-10803`）、企业微信身份绑定冲突（`-10804`）、企业微信未配置（`-10801`）等；
+- **失败**：302 到 `redirect_uri`，附带 `error_code`、`error_message`（URL 编码），回传 `state`；失败原因含企业微信 API 失败（`-10802`）、授权码失效（`-10803`）、企业微信身份绑定冲突（`-10804`）、企业微信未配置（`-10801`）等；企业微信接口报错时额外附带 `wechat_errcode`（企业微信原始 `errcode`）与 `wechat_errmsg`（企业微信原始 `errmsg`，已脱敏）便于排查；
 - **用户匹配与落库**：未命中已有社交绑定时，先按企业微信手机号匹配同租户正常用户，再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户正常用户，命中则自动建立社交绑定并登录已有用户；均未命中则创建新用户，字段映射为 `userid` / `openid` → `username`、`name` → `nickname`、`avatar` → `avatar`、`department_name` → `department`、`email` → `email`、`mobile` → `phone`、身份类型 → `user_type`，并按当前密码策略生成随机密码哈希落库；登录响应同时返回 `created_new_user`（本次是否新建用户）与 `mismatched_fields`（命中已有用户时，企业微信映射字段与已有用户字段不一致的字段名列表，空值与 `null` 视为一致，仅诊断不影响登录结果）；
 - **`state` 无效/已过期/已使用/模式不匹配**：不跳转，直接返回 400 JSON `{"code": -10602, "message": "state 无效或已过期"}`。
 

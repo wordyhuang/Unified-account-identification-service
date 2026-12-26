@@ -564,6 +564,23 @@ class TestBindStartAndCallback:
         assert SocialAccount.objects.filter(user=user_b).count() == 1
         assert WeChatWorkBindTicket.objects.get().result_status == "error"
 
+    def test_callback_wechat_api_error_returns_errcode_detail(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        _patch_wechat(
+            monkeypatch,
+            userinfo={"errcode": 50001, "errmsg": "server error"},
+        )
+        self._ready_client(api_client, ww_app, normal_user)
+        _resp, state = _start_bind(api_client)
+        resp = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
+        assert resp.status_code == 302
+        query = parse_qs(urlparse(resp["Location"]).query)
+        assert query["wework_bind"] == ["error"]
+        assert query["wework_bind_code"] == ["-10802"]
+        assert query["wechat_errcode"] == ["50001"]
+        assert query["wechat_errmsg"] == ["server error"]
+
     def test_callback_user_cancelled_returns_error_with_state(
         self, api_client, ww_app, normal_user
     ):
