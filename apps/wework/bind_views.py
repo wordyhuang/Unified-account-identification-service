@@ -53,7 +53,9 @@ PAGE_CSP = (
     "connect-src 'self'; "
     "img-src 'self' data:; "
     "base-uri 'none'; "
-    "form-action 'self'; "
+    # 确认页通过表单 POST /wework/bind/start 后 302 跳转企业微信授权，
+    # 浏览器会按 form-action 校验重定向目标，需放行企业微信授权域名
+    "form-action 'self' https://*.weixin.qq.com; "
     "frame-ancestors 'none'"
 )
 
