@@ -145,7 +145,8 @@ def resolve_identity(identity):
     if openid:
         return "external", openid
     raise WeChatWorkAPIException(
-        ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502
+        ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502,
+        errmsg="企业微信未返回用户身份（userid/openid 均为空）",
     )
 
 

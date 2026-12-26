@@ -27,14 +27,24 @@ HOSTED_MODES = ("oauth", "qr")
 
 
 class WeChatWorkAPIException(Exception):
-    """企业微信接口异常（携带业务错误码与原始 errcode）"""
+    """企业微信接口异常（携带业务错误码与原始 errcode/errmsg）"""
 
-    def __init__(self, code, message=None, http_status=400, errcode=None):
+    def __init__(self, code, message=None, http_status=400, errcode=None, errmsg=None):
         self.code = code
         self.message = message or ERROR_MESSAGES.get(code, "企业微信API调用失败")
         self.http_status = http_status
         self.errcode = errcode
+        self.errmsg = redact_text(errmsg) if errmsg else ""
         super().__init__(self.message)
+
+    def detail_data(self):
+        """返回企业微信侧错误明细，便于接入方排查"""
+        data = {}
+        if self.errcode is not None:
+            data["wechat_errcode"] = self.errcode
+        if self.errmsg:
+            data["wechat_errmsg"] = self.errmsg
+        return data
 
 
 def _http_get_json(url, params):
@@ -76,7 +86,8 @@ def get_wechat_work_token(app_id, corpid, secret):
             type(exc).__name__,
         )
         raise WeChatWorkAPIException(
-            ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502
+            ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502,
+            errmsg=f"请求企业微信接口异常: {type(exc).__name__}",
         )
 
     errcode = data.get("errcode", 0)
@@ -88,7 +99,7 @@ def get_wechat_work_token(app_id, corpid, secret):
         )
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败",
-            http_status=502, errcode=errcode,
+            http_status=502, errcode=errcode, errmsg=data.get("errmsg") or "",
         )
 
     cache.set(cache_key, token, TOKEN_CACHE_TTL)
@@ -108,13 +119,15 @@ def get_user_identity(access_token, code):
             type(exc).__name__,
         )
         raise WeChatWorkAPIException(
-            ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502
+            ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败", http_status=502,
+            errmsg=f"请求企业微信接口异常: {type(exc).__name__}",
         )
 
     errcode = data.get("errcode", 0)
     if errcode in (40029, 42007):
         raise WeChatWorkAPIException(
-            ErrorCode.WECHAT_WORK_AUTH_EXPIRED, http_status=400, errcode=errcode
+            ErrorCode.WECHAT_WORK_AUTH_EXPIRED, http_status=400,
+            errcode=errcode, errmsg=data.get("errmsg") or "",
         )
     if errcode != 0:
         logger.error(
@@ -123,7 +136,7 @@ def get_user_identity(access_token, code):
         )
         raise WeChatWorkAPIException(
             ErrorCode.WECHAT_API_ERROR, "企业微信API调用失败",
-            http_status=502, errcode=errcode,
+            http_status=502, errcode=errcode, errmsg=data.get("errmsg") or "",
         )
 
     return {
@@ -289,11 +302,14 @@ def redirect_with_tokens(
     return _redirect(_append_query(state_record.redirect_uri, params))
 
 
-def redirect_with_error(state_record, error_code, error_message):
+def redirect_with_error(state_record, error_code, error_message, detail=None):
     params = {
         "error_code": error_code,
         "error_message": error_message,
     }
+    for key, value in (detail or {}).items():
+        if value not in (None, ""):
+            params[key] = value
     if state_record.client_state:
         params["state"] = state_record.client_state
     return _redirect(_append_query(state_record.redirect_uri, params))

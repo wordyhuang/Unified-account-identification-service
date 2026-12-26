@@ -513,16 +513,16 @@ def _finish_bind_redirect(ticket, params, result_status):
     return response
 
 
-def _finish_bind_error(ticket, code, message, result_status="error"):
-    return _finish_bind_redirect(
-        ticket,
-        {
-            "wework_bind": "error",
-            "wework_bind_code": str(code),
-            "wework_bind_message": message or "绑定失败",
-        },
-        result_status,
-    )
+def _finish_bind_error(ticket, code, message, result_status="error", detail=None):
+    params = {
+        "wework_bind": "error",
+        "wework_bind_code": str(code),
+        "wework_bind_message": message or "绑定失败",
+    }
+    for key, value in (detail or {}).items():
+        if value not in (None, ""):
+            params[key] = value
+    return _finish_bind_redirect(ticket, params, result_status)
 
 
 def bind_callback(request):
@@ -593,7 +593,9 @@ def bind_callback(request):
     except WeChatWorkLoginError as exc:
         return _finish_bind_error(ticket, exc.code, exc.message)
     except WeChatWorkAPIException as exc:
-        return _finish_bind_error(ticket, exc.code, exc.message)
+        return _finish_bind_error(
+            ticket, exc.code, exc.message, detail=exc.detail_data()
+        )
     except SecretDecryptionError:
         logger.error("托管绑定回调密钥解密失败: app_id=%s", app.id)
         return _finish_bind_error(ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试")

@@ -49,9 +49,9 @@ SELF_HOSTED_SCENES = ("qr", "oauth")
 SELF_HOSTED_GENERIC_MODE = "self_hosted"
 
 
-def _error_response(code, message=None, status=400):
+def _error_response(code, message=None, status=400, data=None):
     response = JsonResponse(
-        api_response(code, message=message),
+        api_response(code, message=message, data=data),
         status=status,
         json_dumps_params={"ensure_ascii": False},
     )
@@ -301,7 +301,9 @@ def _token_exchanges_impl(request):
         return _error_response(exc.code, exc.message, status=exc.http_status)
     except WeChatWorkAPIException as exc:
         write_login_failure_audit(tenant, app, _failure_reason(exc.code), login_mode)
-        return _error_response(exc.code, exc.message, status=exc.http_status)
+        return _error_response(
+            exc.code, exc.message, status=exc.http_status, data=exc.detail_data()
+        )
     except SecretDecryptionError:
         logger.error("自托管企业微信授权码核验密钥解密失败: app_id=%s", app.id)
         write_login_failure_audit(tenant, app, "internal_error", login_mode)
@@ -408,7 +410,9 @@ def _bindings_impl(request):
     except WeChatWorkLoginError as exc:
         return _error_response(exc.code, exc.message, status=exc.http_status)
     except WeChatWorkAPIException as exc:
-        return _error_response(exc.code, exc.message, status=exc.http_status)
+        return _error_response(
+            exc.code, exc.message, status=exc.http_status, data=exc.detail_data()
+        )
     except SecretDecryptionError:
         logger.error("自托管企业微信绑定密钥解密失败: app_id=%s", app.id)
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)

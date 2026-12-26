@@ -456,6 +456,8 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | -10804 | 409       | 企业微信身份绑定冲突                                          |
 | -10901 | 500 / 503 | 服务内部错误 / 安全缓存不可用                                    |
 
+> 企业微信 API 调用失败（`-10802`）时，响应 `data` 会附带企业微信侧诊断字段：`wechat_errcode`（企业微信原始 `errcode`，如 `40013` 无效 CorpID、`40001` 无效 Secret、`60020` IP 不在可信 IP 列表）与 `wechat_errmsg`（企业微信原始 `errmsg`，已脱敏）；网络异常等无 `errcode` 场景仅返回 `wechat_errmsg`（如 `请求企业微信接口异常: ConnectionError`）。登录/绑定回调回跳 URL 中同样会附带 `wechat_errcode`、`wechat_errmsg` 查询参数（仅企业微信接口报错时出现），便于排查；日志仍记录同样的错误码与说明。
+
 ***
 
 ## 4. 限流与审计
@@ -524,6 +526,8 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | `already_bound`       | 仅成功时出现：`true` 表示该企微身份此前已绑定到当前用户（幂等），`false` 表示本次新建绑定                                                                                                   |
 | `wework_bind_code`    | 仅失败时出现：错误码，如 `-10804`（已绑定其他账号）、`-10801`（应用未配置）、`-10802`（企业微信接口失败）、`-10803`（授权码无效）、`-10901`（内部错误）、`-10103`（主体状态异常）、`-10602`（用户取消授权 / `state` 无效 / 票据过期） |
 | `wework_bind_message` | 仅失败时出现：可直接展示给用户的中文提示（如「该企业微信身份已绑定其他账号，请联系管理员处理」「用户取消授权或授权失败」）                                                                                          |
+| `wechat_errcode`      | 仅企业微信接口报错（`-10802` 等）时出现：企业微信原始 `errcode`，便于排查                                                                                                            |
+| `wechat_errmsg`       | 仅企业微信接口报错时出现：企业微信原始 `errmsg`（已脱敏）；网络异常时为异常类型说明                                                                                                        |
 | `state`               | 仅签发票据时传入了应用自定义 `state` 才出现，原样回传                                                                                                                        |
 
 行为约束：
@@ -563,3 +567,4 @@ X-Signature = hex(HMAC_SHA256(key=app_secret, msg=source))
 | V\_1.5 | 2026-12-22 | 登录成功响应新增 `created_new_user`（本次是否实际新建用户）与 `mismatched_fields`（未新建用户时，映射字段 `username` / `nickname` / `avatar` / `department` / `email` / `phone` 与已有用户不一致的字段名列表；空值与 `null` 视为一致；新建用户与临时身份为 `[]`）；明确二者仅作诊断、不影响登录结果；同步成功响应示例与字段说明 |
 | V\_1.6 | 2026-12-23 | 登录成功响应新增 `must_change_password`（是否需要强制修改密码；落库用户取 `user.must_change_password`，临时身份固定 `false`），同步字段说明与成功响应示例                                                                                                                    |
 | V\_1.7 | 2026-12-23 | 首次自动落库创建的企业微信新用户默认 `must_change_password=true`（随机密码须强制改密），登录成功响应与示例返回 `true`；已有用户按自身标志返回                                                                                                                                      |
+| V\_1.8 | 2026-12-26 | 企业微信接口失败（`-10802`）时返回企业微信侧诊断信息：API 响应 `data` 增加 `wechat_errcode`、`wechat_errmsg`，托管登录 / 托管绑定回跳 URL 增加同名查询参数，便于接入方排查                                                                                                                                      |

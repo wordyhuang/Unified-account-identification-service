@@ -145,7 +145,7 @@ def _handle_callback(request, state_record):
         write_login_failure_audit(
             tenant, app, _failure_reason(exc.code), state_record.mode
         )
-        raise _CallbackError(exc.code, exc.message)
+        raise _CallbackError(exc.code, exc.message, detail=exc.detail_data())
     except SecretDecryptionError:
         write_login_failure_audit(tenant, app, "internal_error", state_record.mode)
         raise _CallbackError(ErrorCode.INTERNAL_ERROR)
@@ -164,7 +164,7 @@ def _handle_callback(request, state_record):
         write_login_failure_audit(
             tenant, app, _failure_reason(exc.code), state_record.mode
         )
-        raise _CallbackError(exc.code, exc.message)
+        raise _CallbackError(exc.code, exc.message, detail=exc.detail_data())
 
     return redirect_with_tokens(
         state_record, result["access_token"], result["refresh_token"], result["persisted"],
@@ -175,9 +175,10 @@ def _handle_callback(request, state_record):
 
 
 class _CallbackError(Exception):
-    def __init__(self, code, message=None):
+    def __init__(self, code, message=None, detail=None):
         self.code = code
         self.message = message or ERROR_MESSAGES.get(code, "unknown")
+        self.detail = detail or {}
         super().__init__(self.message)
 
 
@@ -202,9 +203,13 @@ def callback(request):
     try:
         return _handle_callback(request, state_record)
     except _CallbackError as exc:
-        return redirect_with_error(state_record, exc.code, exc.message)
+        return redirect_with_error(
+            state_record, exc.code, exc.message, detail=exc.detail
+        )
     except WeChatWorkAPIException as exc:
-        return redirect_with_error(state_record, exc.code, exc.message)
+        return redirect_with_error(
+            state_record, exc.code, exc.message, detail=exc.detail_data()
+        )
     except Exception as exc:
         logger.error("企业微信登录回调处理异常: %s", type(exc).__name__)
         return redirect_with_error(
