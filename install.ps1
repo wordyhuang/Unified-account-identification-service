@@ -1,4 +1,4 @@
-# 统一账户认证服务 - Windows 部署入口（调用 deploy.py，幂等）
+﻿# 统一账户认证服务 - Windows 部署入口（调用 deploy.py，幂等）
 Set-Location -LiteralPath $PSScriptRoot
 $py = Get-Command python -ErrorAction SilentlyContinue
 if ($py) { & python (Join-Path $PSScriptRoot 'deploy.py') @args; exit $LASTEXITCODE }
