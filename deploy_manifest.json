@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-27 01:49:02",
+  "generated_at": "2026-12-27 22:56:57",
   "migrations": [
     "apps/accounts/migrations/0001_initial.py",
     "apps/accounts/migrations/0002_auto_20260525_2221.py",
@@ -25,6 +25,9 @@
     "apps/accounts/migrations/0022_socialaccount_tenant_and_bind_state.py",
     "apps/accounts/migrations/0023_wechat_work_bind_ticket.py",
     "apps/accounts/migrations/0024_wechatworkbindticket_bind_code_id.py",
+    "apps/accounts/migrations/0025_auto_20261227_1324.py",
+    "apps/accounts/migrations/0026_wechatworkpendinglogin_browser_token_hash.py",
+    "apps/accounts/migrations/0027_auto_20261227_2054.py",
     "apps/accounts/migrations/__init__.py",
     "apps/applications/migrations/0001_initial.py",
     "apps/applications/migrations/0002_appapicallstat.py",
@@ -45,6 +48,7 @@
     "apps/applications/migrations/0017_application_auto_group_ids.py",
     "apps/applications/migrations/0018_rename_auto_group_ids_wechat_work_auto_group_ids.py",
     "apps/applications/migrations/0019_alter_application_wechat_work_auto_group_ids.py",
+    "apps/applications/migrations/0020_application_wechat_work_force_bind.py",
     "apps/applications/migrations/__init__.py",
     "apps/audit/migrations/0001_initial.py",
     "apps/audit/migrations/0002_alter_auditlog_tenant.py",
@@ -58,6 +62,7 @@
     "apps/invites/migrations/0007_wechat_work_bind_code.py",
     "apps/invites/migrations/0008_delete_wechatworkbindcode.py",
     "apps/invites/migrations/0009_wechatworkbindcode.py",
+    "apps/invites/migrations/0010_retire_legacy_single_bind_codes.py",
     "apps/invites/migrations/__init__.py",
     "apps/oauth2/migrations/0001_initial.py",
     "apps/oauth2/migrations/__init__.py",

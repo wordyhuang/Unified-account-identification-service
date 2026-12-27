@@ -164,17 +164,35 @@ def _verification_options(ticket):
     return password_available, sms_available
 
 
+def _mask_account_name(value):
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if len(value) <= 1:
+        return value + "*"
+    if len(value) == 2:
+        return value[0] + "*"
+    return value[0] + "*" * (len(value) - 2) + value[-1]
+
+
 def _base_context(ticket):
     now = timezone.now()
     remaining = max(0, int((ticket.expires_at - now).total_seconds()))
+    is_bind_code = bool(ticket.bind_code_id)
+    username = ticket.user.username
+    nickname = ticket.user.nickname or ""
+    if is_bind_code:
+        username = _mask_account_name(username)
+        nickname = _mask_account_name(nickname) if nickname else ""
     return {
         "page_state": "error",
         "error_message": "",
         "notice_message": "",
         "app_name": ticket.app.name,
         "tenant_name": ticket.tenant.name,
-        "username": ticket.user.username,
-        "nickname": ticket.user.nickname or "",
+        "username": username,
+        "nickname": nickname,
+        "account_label": "绑定账号" if is_bind_code else "当前账号",
         "phone_masked": _mask_phone(ticket.user.phone),
         "scene_label": "网页授权" if ticket.scene == "oauth" else "扫码授权",
         "password_available": False,

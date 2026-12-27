@@ -1,8 +1,28 @@
 from django.urls import path
 
-from . import views
+from . import public_views, views
 
 urlpatterns = [
+    path(
+        "public/login_sessions",
+        public_views.public_login_sessions,
+        name="wework_public_login_sessions",
+    ),
+    path(
+        "public/bind_sessions",
+        public_views.public_bind_sessions,
+        name="wework_public_bind_sessions",
+    ),
+    path(
+        "public/token_exchanges",
+        public_views.public_token_exchanges,
+        name="wework_public_token_exchanges",
+    ),
+    path(
+        "self_hosted/callback",
+        public_views.self_hosted_callback,
+        name="wework_self_hosted_callback",
+    ),
     path(
         "self_hosted/login_sessions",
         views.self_hosted_login_sessions,

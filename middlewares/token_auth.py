@@ -45,6 +45,28 @@ PASSWORD_CHANGE_ALLOWED_PATHS = (
 )
 
 
+# 应用强制绑定企业微信时仍可访问的路径（绑定闭环白名单）
+WECHAT_WORK_FORCE_BIND_ALLOWED_PATHS = (
+    "/api/v1/auth/me",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/token/refresh",
+)
+WECHAT_WORK_FORCE_BIND_ALLOWED_PREFIXES = (
+    "/api/v1/auth/me/social-accounts",
+    "/api/v1/auth/wechat_work/",
+)
+
+
+def _force_bind_path_allowed(path):
+    normalized = path.rstrip("/") or "/"
+    if normalized in WECHAT_WORK_FORCE_BIND_ALLOWED_PATHS:
+        return True
+    return any(
+        normalized.startswith(prefix)
+        for prefix in WECHAT_WORK_FORCE_BIND_ALLOWED_PREFIXES
+    )
+
+
 class TokenAuthenticationMiddleware(MiddlewareMixin):
     def process_request(self, request):
         if request.path.startswith("/admin/"):
@@ -63,6 +85,8 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
         if request.path.startswith("/invite/") or request.path.startswith("/profile-completion/"):
             return None
         if request.path.startswith("/wecom-bind/"):
+            return None
+        if request.path.startswith("/wecom-login/"):
             return None
         if request.path.rstrip("/") == "/password-change":
             return None
@@ -129,6 +153,7 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
         if app_error:
             return app_error
 
+        app = None
         try:
             user = User.objects.get(id=payload["user_id"], status=1)
             if payload.get("tenant_id") and user.tenant_id != payload.get("tenant_id"):
@@ -185,6 +210,23 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
                     api_response(ErrorCode.PASSWORD_CHANGE_REQUIRED),
                     status=403,
                 )
+
+        # 应用强制绑定企业微信：未绑定当前应用 CorpID 时仅放行绑定闭环白名单路径
+        if app is not None:
+            from apps.accounts.wechat_work_service import (
+                is_wechat_work_force_bind_required,
+            )
+
+            if is_wechat_work_force_bind_required(app, user.tenant_id, user.id):
+                if not _force_bind_path_allowed(request.path):
+                    return JsonResponse(
+                        api_response(
+                            ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+                            message="当前应用要求绑定企业微信后才能继续访问",
+                            data={"wechat_work_bind_required": True},
+                        ),
+                        status=403,
+                    )
         return None
 
     def _validate_token_type_and_claims(self, payload):

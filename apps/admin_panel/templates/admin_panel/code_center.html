@@ -377,11 +377,11 @@
       <!-- 企业微信绑定码 -->
       <el-form v-else label-width="100px">
         <el-form-item label="模式">
-          <el-radio-group v-model="form.mode" :disabled="!!editId">
+          <el-radio-group v-model="form.mode" :disabled="!!editId" @change="onWecomModeChange">
             <el-radio value="single">单人绑定</el-radio>
             <el-radio value="shared">多人通用</el-radio>
           </el-radio-group>
-          <div class="field-hint">单人绑定：打开后沿用账号密码/短信二次验证；多人通用：先手机号短信验证身份，再完成企业微信授权</div>
+          <div class="field-hint">单人绑定：指定用户的专属码，无需登录 UAIS 与二次验证，扫码即可绑定，页面脱敏展示目标账号；多人通用：用户须先登录 UAIS 账号，再扫码绑定</div>
         </el-form-item>
         <el-form-item v-if="form.mode === 'single'" label="绑定用户">
           <el-select v-model="form.user_id" filterable remote clearable :remote-method="searchUsers"
@@ -399,18 +399,21 @@
           <div class="field-hint" v-else>仅可选择已启用、开启企业微信登录并配置 CorpID / AgentId / Secret 的应用</div>
         </el-form-item>
         <el-form-item label="使用次数上限">
-          <el-input-number v-model="form.max_uses" :min="1" :max="100000" style="width: 160px" ></el-input-number>
-          <el-button size="default" link @click="form.max_uses = null" style="margin-left: 8px">不限</el-button>
+          <el-input-number v-model="form.max_uses" :min="1" :max="100000" :disabled="form.mode === 'single'" style="width: 160px" ></el-input-number>
+          <el-button v-if="form.mode !== 'single'" size="default" link @click="form.max_uses = null" style="margin-left: 8px">不限</el-button>
+          <div v-if="form.mode === 'single'" class="field-hint">单人绑定码固定为一次性（1 次），使用后自动失效</div>
         </el-form-item>
         <el-form-item label="有效期至">
-          <el-date-picker v-model="form.expires_at" type="datetime" placeholder="留空为永久有效"
+          <el-date-picker v-model="form.expires_at" type="datetime"
+            :placeholder="form.mode === 'single' ? '默认 24 小时后失效' : '留空为永久有效'"
             value-format="YYYY-MM-DDTHH:mm:ss" style="width: 200px" ></el-date-picker>
+          <div v-if="form.mode === 'single'" class="field-hint">单人绑定码默认有效期 24 小时，建议保持较短有效期以降低风险</div>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.remark" placeholder="选填，便于识别用途" clearable ></el-input>
         </el-form-item>
         <div class="field-hint" style="padding-left: 100px">
-          用户扫码或点击短链进入 UAIS 托管绑定流程，完成后企业微信绑定到账号；达到次数上限后自动停用
+          用户扫码或点击短链进入 UAIS 托管绑定流程，完成后企业微信绑定到账号；达到次数上限或过期后自动失效。若企业微信身份或账号已绑定其他对象，将拒绝绑定并提示先解绑
         </div>
       </el-form>
     </el-tab-pane>
@@ -834,7 +837,27 @@ AdminUI.start('/admin-panel/code-center/', {
         base.fields = [];
         base.allow_repeated = false;
       }
+      if (type === 'wecom') {
+        base.max_uses = 1;
+        base.expires_at = this.defaultWecomExpiresAt();
+      }
       return base;
+    },
+    defaultWecomExpiresAt: function () {
+      var d = new Date(Date.now() + 24 * 3600 * 1000);
+      function pad(n) { return n < 10 ? '0' + n : '' + n; }
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+        + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+    },
+    onWecomModeChange: function (mode) {
+      if (this.editId) return;
+      if (mode === 'single') {
+        this.form.max_uses = 1;
+        this.form.expires_at = this.defaultWecomExpiresAt();
+      } else {
+        this.form.max_uses = null;
+        this.form.expires_at = null;
+      }
     },
     openCreate: function (type) {
       this.formType = type || (this.codeType === 'all' ? 'invite' : this.codeType);

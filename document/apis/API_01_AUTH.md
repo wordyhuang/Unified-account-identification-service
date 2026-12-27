@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-24 16:40:00
-> **当前版本**: V\_1.12
+> **最后修改时间**: 2026-12-27 19:52:13
+> **当前版本**: V\_1.15
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.12 §4 强制改密策略更新：管理端（`/api/v1/admin/*`）同样执行强制改密拦截，登录后由管理后台前端自动经 `/api/v1/admin/me/password/entry` 跳转改密页，改密完成前除入口外接口返回 `403 / -10104`；V\_1.11 §4 强制改密策略补充开发方建议：UAIS 不做浏览器自动跳转，接入方应在登录流程中判断 `must_change_password=true` 后调用 `POST /api/v1/auth/me/password/entry` 拉取改密地址与参数并跳转（详见《密码修改页接入手册》§3.3）；V\_1.10 强制改密免原密码；V\_1.9 企业微信首次落库用户默认强制改密；V\_1.8 企业微信托管登录回调新增 `must_change_password` 返回参数
+> **文档简略描述**: V\_1.15 按备案限制清理过时/无效说明：删除企业微信托管登录接口与登录响应中的 `wechat_work_bind_url`（企业微信登录/绑定统一走公开物料接口 + 统一回调，见 API\_06\_WEWORK V1.14、接入端开发方案 V1.4）；原 §2.16 社交账号查看与解绑调整为 §2.15；登录响应保留企业微信绑定引导字段 `wechat_work_bound` / `wechat_work_bind_required` 与 §4.1 强制绑定企业微信拦截策略（`403 / -10804`）；企业微信登录已绑定用户被禁用（`status≠1`）返回 403 `-10102` 并写失败审计；未绑定账号进入账号选择流程；§4 强制改密策略：管理端（`/api/v1/admin/*`）同样执行强制改密拦截，登录后由管理后台前端自动经 `/api/v1/admin/me/password/entry` 跳转改密页，改密完成前除入口外接口返回 `403 / -10104`；V\_1.10 强制改密免原密码
 
 ***
 
@@ -52,6 +52,7 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 
 - `username` 字段实际同时匹配**用户名或手机号**（仅限当前应用所属租户内）
 - 未传应用 `access_token` 直接 401 `-10501`
+- 未绑定企业微信时的绑定引导：登录响应返回 `wechat_work_bound=false`、`wechat_work_bind_required`（强制绑定开启时为 `true`），前端据此引导用户调用公开绑定接口 `POST /api/v1/wework/public/bind_sessions` 发起绑定（见 [API\_06\_WEWORK.md](./API_06_WEWORK.md) §2.2）
 
 **出参** `data`:
 
@@ -66,7 +67,9 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
   "is_superuser": false,
   "is_staff": false,
   "must_change_password": false,
-  "tags": ["VIP"]
+  "tags": ["VIP"],
+  "wechat_work_bound": false,
+  "wechat_work_bind_required": false
 }
 ```
 
@@ -74,7 +77,16 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 >
 > 使用**超级管理员环境变量凭据**登录时（仅限环境变量配置的超管账号），返回 `token`、`refresh_token`、`username`、`is_superadmin: true`、`is_superuser: true`、`is_staff: true`，不返回 `user_id` 等字段。
 
-> `must_change_password` 为 `true` 时（管理员重置密码后首次登录，或企业微信首次自动落库创建的新用户），须立即引导用户改密，详见 §4；企业微信首次落库用户为随机密码，默认强制改密。
+> **企业微信绑定引导字段（✅ V\_1.13 新增）**：密码登录、短信验证码登录、社交登录、微信登录响应均携带以下字段，用于在用户未绑定当前应用企业微信时引导绑定（规则见《系统规则清单》§13.4）：
+>
+> | 字段 | 类型 | 说明 |
+> | --- | --- | --- |
+> | `wechat_work_bound` | bool | 当前账号是否已绑定当前应用企业微信（应用未配置/未开启企业微信登录时恒为 `false`） |
+> | `wechat_work_bind_required` | bool | 当前应用是否开启「强制绑定企业微信」且该账号尚未绑定；为 `true` 时后续业务请求会被拦截（见 §4.1），前端应引导用户调用公开绑定接口 `POST /api/v1/wework/public/bind_sessions` 发起绑定（见 [API\_06\_WEWORK.md](./API_06_WEWORK.md) §2.2） |
+>
+> 应用未配置/未开启企业微信登录时两个字段均为 `false`，前端不应展示绑定提示。
+
+> `must_change_password` 为 `true` 时（管理员重置密码后首次登录），须立即引导用户改密，详见 §4。企业微信登录未绑定账号时不再自动建号，由用户在账号选择页自设密码新建账号，新建账号 `must_change_password=false`（规则见《系统规则清单》§13.4）。
 
 **错误码**:
 
@@ -327,50 +339,7 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 
 ***
 
-### 2.15 企业微信托管登录 `GET /api/v1/auth/wechat_work/authorize` / `GET /api/v1/auth/wechat_work/callback`
-
-UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redirect_uri`。租户自托管二维码登录（`/api/v1/wework/*`，服务端签名）见 [API\_06\_WEWORK.md](./API_06_WEWORK.md)；完整编码步骤见 [企业微信登录编码指引\_v1.0.md](../企业微信登录编码指引_v1.0.md)。
-
-#### 发起授权 `GET /api/v1/auth/wechat_work/authorize`
-
-无需应用级 URL `access_token`（该路径在应用认证白名单内）。
-
-| 参数             | 必填 | 说明                                                        |
-| -------------- | -- | --------------------------------------------------------- |
-| `app_key`      | 是  | 应用 AppKey                                                 |
-| `redirect_uri` | 是  | 业务回跳地址，须在应用「回调地址」白名单中精确匹配                                 |
-| `mode`         | 否  | `oauth`（默认，企业微信内网页授权）或 `qr`（PC 扫码登录）                      |
-| `scope`        | 否  | 仅 `mode=oauth` 生效：`snsapi_base`（默认）或 `snsapi_privateinfo` |
-| `state`        | 否  | 业务自定义状态，≤256 字符，原样回传                                      |
-
-**出参 `data`**：
-
-```json
-{
-  "mode": "qr",
-  "authorize_url": "https://login.work.weixin.qq.com/wwlogin/sso/login?...",
-  "expires_in": 600
-}
-```
-
-`authorize_url` 供前端整页跳转（`oauth` 指向 `https://open.weixin.qq.com/connect/oauth2/authorize?...`，`qr` 指向 `https://login.work.weixin.qq.com/wwlogin/sso/login?...`）；`state` 在 UAIS 侧有效期 600 秒且一次性使用。
-
-**错误响应**：缺少参数 400 `-10601`；应用不存在 401 `-10501`；应用禁用 403 `-10502`；租户停用 403 `-10205`；企业微信未配置 400 `-10801`；`redirect_uri` 不在白名单或 `mode`/`scope` 非法、策略要求外部用户 400 `-10602`；Secret 解密失败 500 `-10901`。
-
-#### 授权回调 `GET /api/v1/auth/wechat_work/callback`
-
-企业微信授权完成后跳转至此，UAIS 消费 `state`（仅接受托管 `oauth`/`qr` 模式）后处理：
-
-- **成功**：302 到 `redirect_uri`，附带 `access_token`、`refresh_token`、`persisted=true|false`、`created_new_user=true|false`、`must_change_password=true|false`；未新建用户且存在差异时附带一个或多个 `mismatched_fields=<字段名>` 查询参数（字段无差异或新建用户时不附带）；发起时传了 `state` 则原样附带 `state`；
-- **失败**：302 到 `redirect_uri`，附带 `error_code`、`error_message`（URL 编码），回传 `state`；失败原因含企业微信 API 失败（`-10802`）、授权码失效（`-10803`）、企业微信身份绑定冲突（`-10804`）、企业微信未配置（`-10801`）等；企业微信接口报错时额外附带 `wechat_errcode`（企业微信原始 `errcode`）与 `wechat_errmsg`（企业微信原始 `errmsg`，已脱敏）便于排查；
-- **用户匹配与落库**：未命中已有社交绑定时，先按企业微信手机号匹配同租户正常用户，再按企业微信账号与 UAIS 登录名（大小写不敏感）匹配同租户正常用户，命中则自动建立社交绑定并登录已有用户；均未命中则创建新用户，字段映射为 `userid` / `openid` → `username`、`name` → `nickname`、`avatar` → `avatar`、`department_name` → `department`、`email` → `email`、`mobile` → `phone`、身份类型 → `user_type`，并按当前密码策略生成随机密码哈希落库；登录响应同时返回 `created_new_user`（本次是否新建用户）与 `mismatched_fields`（命中已有用户时，企业微信映射字段与已有用户字段不一致的字段名列表，空值与 `null` 视为一致，仅诊断不影响登录结果）；
-- **`state` 无效/已过期/已使用/模式不匹配**：不跳转，直接返回 400 JSON `{"code": -10602, "message": "state 无效或已过期"}`。
-
-回跳响应头包含 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`。`persisted=false`（应用配置为「登录放行不落库」）时返回的是临时身份 Token（`access_token` 与 `refresh_token`，无用户记录），仅可访问 `GET /api/v1/auth/me`、`GET/PUT /api/v1/auth/me/profile`、`POST /api/v1/auth/token/refresh`、`POST /api/v1/auth/logout`，此时 `must_change_password` 恒为 `false`。`must_change_password=true`（该用户被管理员重置过密码）时客户端应引导其修改密码，否则后续业务接口会被强制改密拦截（403 `-10104`）。
-
-***
-
-### 2.16 社交账号查看与解绑 `GET /api/v1/auth/me/social-accounts` / `DELETE /api/v1/auth/me/social-accounts/<social_id>`（✅ V\_1.5 新增）
+### 2.15 社交账号查看与解绑 `GET /api/v1/auth/me/social-accounts` / `DELETE /api/v1/auth/me/social-accounts/<social_id>`（✅ V\_1.5 新增）
 
 用于已登录用户查看并自助解绑绑定在当前 UAIS 账号下的社交账号（如企业微信）。仅操作当前用户在当前租户内的绑定，响应头包含 `Cache-Control: no-store`。
 
@@ -469,6 +438,20 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 
 > 管理端（`/api/v1/admin/*`）同样执行强制改密拦截：登录响应携带 `must_change_password=true` 时，管理后台前端自动调用 `POST /api/v1/admin/me/password/entry`（`return_url` 为原管理页）跳转平台改密页；改密完成前除该入口外管理端接口返回 `403 / -10104`，改密成功后原 Token 立即恢复访问并返回原页面。
 
+### 4.1 强制绑定企业微信策略 ✅ V\_1.13 新增
+
+应用在管理后台配置 `wechat_work_force_bind=true`（且该应用企业微信登录可用：应用启用、已开启企业微信登录、CorpID/AgentId/Secret 配置完整）时：
+
+- 账号密码登录仍正常签发 Token，响应携带 `wechat_work_bind_required=true`，前端据此引导用户调用公开绑定接口 `POST /api/v1/wework/public/bind_sessions` 发起绑定（见 [API\_06\_WEWORK.md](./API_06_WEWORK.md) §2.2）；
+- 未绑定当前应用企业微信（CorpID）的用户，除以下白名单路径外，全部请求被 `TokenAuthenticationMiddleware` 拦截返回 `403 / -10804`，响应 `data` 为 `{"wechat_work_bind_required": true}`：
+  - `GET/PUT /api/v1/auth/me`
+  - `GET/PUT/DELETE /api/v1/auth/me/social-accounts`（含 `/api/v1/auth/me/social-accounts/<id>`）
+  - `POST /api/v1/auth/logout`
+  - `POST /api/v1/auth/token/refresh`
+  - 公开绑定与统一回调接口（`/api/v1/wework/public/bind_sessions`、`/api/v1/wework/self_hosted/callback`）
+- 用户完成绑定（登录引导或企微登录）后实时恢复访问，无需重新登录；
+- 应用关闭企业微信登录或停用后，强制绑定拦截自动失效，避免用户被永久锁定。
+
 ***
 
 ## 5. 文档版本与变更记录
@@ -487,4 +470,7 @@ UAIS 托管模式：由 UAIS 域名完成企业微信授权并回调业务 `redi
 | V\_1.9  | 2026-12-23 | 企业微信首次自动落库创建的新用户默认 `must_change_password=true`（随机密码首次落库须强制改密），托管回调与自托管换 Token 均返回 `true`；改密后清除标志恢复业务访问                                                                                                                 |
 | V\_1.10 | 2026-12-23 | 强制改密（`must_change_password=true`）免原密码：`PATCH /api/v1/auth/me/password` 可省略 `old_password`（提供则仍校验），非强制改密仍必填；§2.14 改密页隐藏原密码输入；明确改密后原 Token 无需更换、拦截立即解除；公开改密页同步见 `API_05_PUBLIC.md` V1.4                                  |
 | V\_1.11 | 2026-12-24 | §4 强制改密策略补充开发方建议：UAIS 不做浏览器自动跳转，接入方应在自身登录流程中判断 `must_change_password=true` 后调用 `POST /api/v1/auth/me/password/entry` 拉取改密地址与参数并跳转，未处理时以 `403 / -10104` 兜底；同步更新《密码修改页接入手册》至 V\_1.1                                      |
-| V\_1.12 | 2026-12-24 | §4 更新管理端强制改密策略：管理端 API（`/api/v1/admin/*`）改为同样执行拦截（除 `/api/v1/admin/me/password/entry` 外返回 `403 / -10104`），管理后台前端登录后自动发起改密入口跳转平台改密页，改密成功后原 Token 恢复访问；替代原「管理端不做拦截」说明 |
+| V\_1.12 | 2026-12-24 | §4 更新管理端强制改密策略：管理端 API（`/api/v1/admin/*`）改为同样执行拦截（除 `/api/v1/admin/me/password/entry` 外返回 `403 / -10104`），管理后台前端登录后自动发起改密入口跳转平台改密页，改密成功后原 Token 恢复访问；替代原「管理端不做拦截」说明                                                    |
+| V\_1.15 | 2026-12-27 | 按备案限制清理过时/无效说明：删除 §2.15 企业微信托管登录（`GET /api/v1/auth/wechat_work/authorize`、`GET /api/v1/auth/wechat_work/callback`）整节；登录响应删除 `wechat_work_bind_url` 字段（托管绑定页 `/wework/bind` 不可用），保留 `wechat_work_bound`、`wechat_work_bind_required`；删除登录接口中依赖托管绑定票据的 `return_url` 入参说明；§4.1 强制绑定白名单移除 `/api/v1/auth/wechat_work/*`，改为公开绑定与统一回调接口；原 §2.16 社交账号查看与解绑调整为 §2.15 |
+| V\_1.14 | 2026-12-27 | 登录接口（密码 §2.1 / 短信 §2.4 / 社交 §2.6 / 微信 §2.7）新增可选入参 `return_url`（≤512、`http(s)` 且 origin 命中应用 `cors_origins`，否则 400 `-10602`），引导绑定完成/失败后 302 回跳并附加 `wework_bind` 等结果参数；§2.15 托管回调补充已绑定用户被禁用返回 `-10102`（失败审计 `reason=user_disabled`） |
+| V\_1.13 | 2026-12-27 | §2.1 登录响应新增企业微信绑定引导字段 `wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url`；新增 §4.1 强制绑定企业微信拦截策略（`403 / -10804` 与白名单）；同步企业微信登录未绑定账号改为账号选择流程、新建账号不再默认强制改密                                                                                       |

@@ -57,6 +57,90 @@ def _issue_token_pair(base_claims, provider, login_mode, request=None, app_bound
     return create_access_token(claims), generate_refresh_token(claims)
 
 
+def _resolve_login_return_url(request, raw_return_url):
+    """校验登录后回跳地址：须命中当前应用 cors_origins 信任域，返回 (url, error_response)。"""
+    from urllib.parse import urlparse
+
+    value = raw_return_url.strip() if isinstance(raw_return_url, str) else ""
+    if not value:
+        return None, None
+    if len(value) > 512:
+        return None, Response(
+            error(ErrorCode.PARAM_INVALID, message="return_url 长度不能超过 512 个字符"),
+            status=400,
+        )
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None, Response(
+            error(ErrorCode.PARAM_INVALID, message="return_url 必须是合法的 HTTP(S) 地址"),
+            status=400,
+        )
+    app = getattr(request, "app", None)
+    allowed = set()
+    for item in ((app.cors_origins if app else None) or []):
+        if not isinstance(item, str) or not item.strip():
+            continue
+        item_parsed = urlparse(item.strip())
+        if item_parsed.scheme in ("http", "https") and item_parsed.netloc:
+            allowed.add(f"{item_parsed.scheme}://{item_parsed.netloc}".lower())
+    origin = f"{parsed.scheme}://{parsed.netloc}".lower()
+    if origin not in allowed:
+        return None, Response(
+            error(ErrorCode.PARAM_INVALID, message="return_url 不在应用信任域列表内"),
+            status=400,
+        )
+    return value, None
+
+
+def _issue_login_bind_url(
+    request, app, user, verification_method="password", return_url=None,
+):
+    """为刚完成非企微登录的用户签发已二验的托管绑定票据，返回绑定页地址。"""
+    from apps.accounts.models import WeChatWorkBindTicket
+    from apps.wework.bind_channel import build_bind_url, issue_bind_ticket
+
+    ua = (request.META.get("HTTP_USER_AGENT") or "").lower()
+    scene = "oauth" if "wxwork" in ua else "qr"
+    scope = "snsapi_base" if scene == "oauth" else ""
+    redirect_uri = return_url or request.build_absolute_uri("/wecom-bind/result")
+    ticket, raw_ticket = issue_bind_ticket(
+        app, user.tenant, user, redirect_uri, scene=scene, scope=scope,
+    )
+    WeChatWorkBindTicket.objects.filter(id=ticket.id).update(
+        verified_at=timezone.now(), verification_method=verification_method
+    )
+    return build_bind_url(request, raw_ticket)
+
+
+def _wechat_work_bind_guide(
+    request, user, verification_method="password", return_url=None,
+):
+    """返回当前应用企业微信绑定状态与引导绑定入口（未配置/未开启时均为不提示）。"""
+    data = {
+        "wechat_work_bound": False,
+        "wechat_work_bind_required": False,
+        "wechat_work_bind_url": None,
+    }
+    app = getattr(request, "app", None)
+    if app is None or user is None or not user.tenant_id:
+        return data
+    from .wechat_work_service import (
+        get_wechat_work_binding,
+        is_wechat_work_login_ready,
+    )
+    if not is_wechat_work_login_ready(app):
+        return data
+    corpid = (app.wechat_work_corpid or "").strip()
+    if get_wechat_work_binding(user.tenant_id, user.id, corpid) is not None:
+        data["wechat_work_bound"] = True
+        return data
+    data["wechat_work_bind_required"] = bool(app.wechat_work_force_bind)
+    data["wechat_work_bind_url"] = _issue_login_bind_url(
+        request, app, user, verification_method, return_url=return_url
+    )
+    return data
+
+
 @api_view(["POST"])
 def login(request):
     ser = LoginSerializer(data=request.data)
@@ -65,6 +149,11 @@ def login(request):
 
     username = ser.validated_data["username"]
     password = ser.validated_data["password"]
+    return_url, return_url_error = _resolve_login_return_url(
+        request, ser.validated_data.get("return_url")
+    )
+    if return_url_error is not None:
+        return return_url_error
 
     ip_address = request.META.get('REMOTE_ADDR', '')
     user_agent = request.META.get('HTTP_USER_AGENT', '')
@@ -132,15 +221,20 @@ def login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
+        **_wechat_work_bind_guide(request, user, "password", return_url=return_url),
     })))
 
 
-def _dispatch_sms_code(phone, ip, code_cache_key, app_key=None, tenant=None):
+def _dispatch_sms_code(
+    phone, ip, code_cache_key, app_key=None, tenant=None, deliver=True
+):
     """
     发送短信验证码的公共流程：限频检查 + 生成验证码 + 发送 + 缓存。
 
     code_cache_key: 验证码缓存 key（如 sms:{phone} / sms:pwd:{phone}，用于区分用途防重放）
     tenant: 可直接指定租户（使用租户自定义短信渠道），未指定时从 app_key 推导
+    deliver: 是否实际投递短信；未注册手机号场景传 False，仍生成并缓存验证码，
+             保持限频与响应行为一致，避免通过短信接口枚举手机号注册状态
     返回 (success: bool, response_or_none)
     """
     from django.core.cache import cache
@@ -184,12 +278,13 @@ def _dispatch_sms_code(phone, ip, code_cache_key, app_key=None, tenant=None):
         if app:
             tenant = Tenant.objects.filter(id=app.tenant_id).first()
 
-    ok, msg = send_sms(phone, code, tenant=tenant)
-    if not ok:
-        return False, Response(
-            error(ErrorCode.SMS_SEND_FAILED, message=msg),
-            status=500,
-        )
+    if deliver:
+        ok, msg = send_sms(phone, code, tenant=tenant)
+        if not ok:
+            return False, Response(
+                error(ErrorCode.SMS_SEND_FAILED, message=msg),
+                status=500,
+            )
 
     # 发送成功后才更新限频计数器
     cooldown_sec = getattr(settings, 'SMS_PHONE_COOLDOWN_SECONDS', 60)
@@ -200,7 +295,7 @@ def _dispatch_sms_code(phone, ip, code_cache_key, app_key=None, tenant=None):
 
     cache.set(code_cache_key, code, timeout=300)
 
-    if tenant is not None:
+    if deliver and tenant is not None:
         try:
             AuditLog.objects.create(
                 tenant=tenant,
@@ -373,6 +468,11 @@ def sms_login(request):
 
     phone = ser.validated_data["phone"]
     code = ser.validated_data["code"]
+    return_url, return_url_error = _resolve_login_return_url(
+        request, ser.validated_data.get("return_url")
+    )
+    if return_url_error is not None:
+        return return_url_error
 
     from django.core.cache import cache
     cached = cache.get(f"sms:{phone}")
@@ -423,6 +523,7 @@ def sms_login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
+        **_wechat_work_bind_guide(request, user, "sms", return_url=return_url),
     })))
 
 
@@ -435,6 +536,11 @@ def social_login(request):
     provider = ser.validated_data["provider"]
     code = ser.validated_data["code"]
     app_key = ser.validated_data.get("app_key")
+    return_url, return_url_error = _resolve_login_return_url(
+        request, ser.validated_data.get("return_url")
+    )
+    if return_url_error is not None:
+        return return_url_error
 
     app_wechat_config = {}
     mock_mode = False
@@ -568,6 +674,7 @@ def social_login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
+        **_wechat_work_bind_guide(request, user, "password", return_url=return_url),
     })))
 
 
@@ -585,6 +692,11 @@ def wechat_login(request):
     code = ser.validated_data["code"]
     app_key = ser.validated_data.get("app_key") or getattr(request, "app_key", None)
     tenant_id = getattr(request, "tenant_id", None)
+    return_url, return_url_error = _resolve_login_return_url(
+        request, ser.validated_data.get("return_url")
+    )
+    if return_url_error is not None:
+        return return_url_error
 
     from apps.openapi.views import (
         _get_app_wechat_config, _get_cached_access_token,
@@ -676,6 +788,7 @@ def wechat_login(request):
         "is_staff": user.is_staff,
         "must_change_password": bool(user.must_change_password),
         "tags": tag_names,
+        **_wechat_work_bind_guide(request, user, "password", return_url=return_url),
     })))
 
 

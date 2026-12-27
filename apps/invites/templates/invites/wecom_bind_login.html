@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>企业微信绑定</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            background: linear-gradient(160deg, #eff6ff 0%, #dbeafe 100%);
+            min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px;
+        }
+        .card { background: #fff; border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.08); width: 100%; max-width: 420px; padding: 30px 26px; }
+        h1 { font-size: 20px; color: #1f2937; text-align: center; margin-bottom: 8px; }
+        .meta { text-align: center; color: #6b7280; font-size: 13px; margin-bottom: 18px; }
+        .msg { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; display: none; background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+        .msg.show { display: block; }
+        .msg.ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+        .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+        .tab { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; font-size: 13px; }
+        .tab.active { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
+        .field { margin-bottom: 12px; }
+        .field label { display: block; font-size: 13px; color: #374151; margin-bottom: 5px; }
+        .field input { width: 100%; border: 1px solid #d1d5db; border-radius: 8px; padding: 10px 12px; font-size: 15px; outline: none; }
+        .field input:focus { border-color: #2563eb; }
+        .btn { width: 100%; padding: 11px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 15px; cursor: pointer; }
+        .btn:disabled { background: #93c5fd; cursor: not-allowed; }
+        .btn-light { background: #fff; color: #374151; border: 1px solid #d1d5db; margin-top: 10px; }
+        .hint { font-size: 12px; color: #6b7280; margin-top: 10px; line-height: 1.5; }
+    </style>
+</head>
+<body>
+<div class="card">
+    <h1>企业微信绑定</h1>
+    <div class="meta">{{ tenant_name }} · {{ app_name }}</div>
+    <div class="msg" id="msg"></div>
+    <div class="tabs">
+        <button class="tab active" id="tabPassword" onclick="switchTab('password')">账号密码登录</button>
+        <button class="tab" id="tabSms" onclick="switchTab('sms')">短信验证码登录</button>
+    </div>
+    <div id="passwordForm">
+        <div class="field"><label>账号</label><input id="account" autocomplete="username" placeholder="用户名或手机号"></div>
+        <div class="field"><label>密码</label><input id="password" type="password" autocomplete="current-password" placeholder="请输入密码"></div>
+        <button class="btn" id="passwordBtn" onclick="loginByPassword()">登录并继续绑定</button>
+    </div>
+    <div id="smsForm" style="display:none">
+        <div class="field"><label>手机号</label><input id="smsPhone" maxlength="20" placeholder="请输入账号绑定手机号"></div>
+        <div class="field"><label>验证码</label><input id="smsCode" maxlength="6" placeholder="请输入短信验证码"></div>
+        <button class="btn" id="smsSendBtn" onclick="sendSms()">发送验证码</button>
+        <button class="btn btn-light" id="smsLoginBtn" onclick="loginBySms()">登录并继续绑定</button>
+    </div>
+    <div class="hint">请先登录需要绑定企业微信的 UAIS 账号，登录成功后将进入企业微信扫码授权。</div>
+</div>
+<script>
+const CODE = "{{ code|escapejs }}";
+const BASE = "/api/v1/public/wecom-bind/" + encodeURIComponent(CODE);
+
+function showMsg(text, ok) {
+    const el = document.getElementById("msg");
+    el.textContent = text || "";
+    el.className = "msg" + (text ? " show" : "") + (ok ? " ok" : "");
+}
+function switchTab(tab) {
+    const isPassword = tab === "password";
+    document.getElementById("passwordForm").style.display = isPassword ? "block" : "none";
+    document.getElementById("smsForm").style.display = isPassword ? "none" : "block";
+    document.getElementById("tabPassword").classList.toggle("active", isPassword);
+    document.getElementById("tabSms").classList.toggle("active", !isPassword);
+}
+function post(path, body) {
+    return fetch(BASE + path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body || {})
+    }).then(function (r) { return r.json(); });
+}
+function startBind(btn) {
+    post("/start", {}).then(function (res) {
+        if (res.code !== 0) {
+            showMsg(res.message || "发起绑定失败");
+            btn.disabled = false;
+            return;
+        }
+        window.location.href = res.data.bind_url;
+    }).catch(function () {
+        btn.disabled = false;
+        showMsg("网络异常，请稍后重试");
+    });
+}
+function loginByPassword() {
+    const account = document.getElementById("account").value.trim();
+    const password = document.getElementById("password").value;
+    if (!account || !password) return showMsg("请输入账号和密码");
+    const btn = document.getElementById("passwordBtn");
+    btn.disabled = true;
+    post("/login", {account: account, password: password}).then(function (res) {
+        if (res.code !== 0) {
+            showMsg(res.message || "登录失败");
+            btn.disabled = false;
+            return;
+        }
+        showMsg("登录成功，正在前往企业微信授权…", true);
+        startBind(btn);
+    }).catch(function () { btn.disabled = false; showMsg("网络异常，请稍后重试"); });
+}
+function sendSms() {
+    const phone = document.getElementById("smsPhone").value.trim();
+    if (!phone) return showMsg("请输入手机号");
+    const btn = document.getElementById("smsSendBtn");
+    btn.disabled = true;
+    post("/sms/send", {phone: phone}).then(function (res) {
+        if (res.code !== 0) {
+            showMsg(res.message || "发送失败");
+            btn.disabled = false;
+            return;
+        }
+        showMsg("验证码已发送", true);
+        btn.textContent = "已发送";
+    }).catch(function () { btn.disabled = false; showMsg("网络异常，请稍后重试"); });
+}
+function loginBySms() {
+    const phone = document.getElementById("smsPhone").value.trim();
+    const code = document.getElementById("smsCode").value.trim();
+    if (!phone || !code) return showMsg("请输入手机号和验证码");
+    const btn = document.getElementById("smsLoginBtn");
+    btn.disabled = true;
+    post("/sms/login", {phone: phone, code: code}).then(function (res) {
+        if (res.code !== 0) {
+            showMsg(res.message || "登录失败");
+            btn.disabled = false;
+            return;
+        }
+        showMsg("登录成功，正在前往企业微信授权…", true);
+        startBind(btn);
+    }).catch(function () { btn.disabled = false; showMsg("网络异常，请稍后重试"); });
+}
+</script>
+</body>
+</html>

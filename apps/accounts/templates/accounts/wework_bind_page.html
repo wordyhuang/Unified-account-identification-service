@@ -131,11 +131,11 @@
       <p class="hint">请返回发起绑定的应用，重新发起绑定流程。</p>
     {% else %}
       <h1>绑定企业微信</h1>
-      <p class="subtitle">请确认以下信息，完成二次验证后前往企业微信完成身份绑定。</p>
+      <p class="subtitle">{% if verification_method == "single_code" or verification_method == "login" %}请确认以下信息，点击按钮前往企业微信完成身份绑定。{% else %}请确认以下信息，完成二次验证后前往企业微信完成身份绑定。{% endif %}</p>
       <div class="info">
         <div class="row"><span>应用</span><strong>{{ app_name }}</strong></div>
         <div class="row"><span>企业</span><strong>{{ tenant_name }}</strong></div>
-        <div class="row"><span>当前账号</span><strong>{{ username }}{% if nickname %}（{{ nickname }}）{% endif %}</strong></div>
+        <div class="row"><span>{{ account_label|default:"当前账号" }}</span><strong>{{ username }}{% if nickname %}（{{ nickname }}）{% endif %}</strong></div>
         {% if phone_masked %}
         <div class="row"><span>手机号</span><strong>{{ phone_masked }}</strong></div>
         {% endif %}

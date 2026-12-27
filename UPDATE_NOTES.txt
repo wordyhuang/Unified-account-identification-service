@@ -29,6 +29,9 @@
   - accounts: 0022_socialaccount_tenant_and_bind_state.py
   - accounts: 0023_wechat_work_bind_ticket.py
   - accounts: 0024_wechatworkbindticket_bind_code_id.py
+  - accounts: 0025_auto_20261227_1324.py
+  - accounts: 0026_wechatworkpendinglogin_browser_token_hash.py
+  - accounts: 0027_auto_20261227_2054.py
   - applications: 0001_initial.py
   - applications: 0002_appapicallstat.py
   - applications: 0003_auto_20260526_1539.py
@@ -48,6 +51,7 @@
   - applications: 0017_application_auto_group_ids.py
   - applications: 0018_rename_auto_group_ids_wechat_work_auto_group_ids.py
   - applications: 0019_alter_application_wechat_work_auto_group_ids.py
+  - applications: 0020_application_wechat_work_force_bind.py
   - audit: 0001_initial.py
   - audit: 0002_alter_auditlog_tenant.py
   - invites: 0001_initial.py
@@ -59,6 +63,7 @@
   - invites: 0007_wechat_work_bind_code.py
   - invites: 0008_delete_wechatworkbindcode.py
   - invites: 0009_wechatworkbindcode.py
+  - invites: 0010_retire_legacy_single_bind_codes.py
   - oauth2: 0001_initial.py
   - rbac: 0001_initial.py
   - rbac: 0002_approlebinding_role.py

@@ -1,9 +1,11 @@
 import secrets
+import secrets
 import time
 from datetime import datetime
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db.models import Q
 from django.http import HttpResponseNotFound, HttpResponseRedirect
 from django.shortcuts import render
 from django.utils import timezone
@@ -658,9 +660,11 @@ def short_link(request, short_code):
 
 # ==================== 企业微信绑定码（公开流程） ====================
 
-WECOM_BIND_PAGE_TEMPLATE = "invites/wecom_bind_page.html"
+WECOM_BIND_LOGIN_TEMPLATE = "invites/wecom_bind_login.html"
 WECOM_BIND_RESULT_TEMPLATE = "invites/wecom_bind_result.html"
-WECOM_BIND_SMS_KEY_PREFIX = "sms:wb:"
+WECOM_BIND_LOGIN_COOKIE = "uais_wecom_bind_login"
+WECOM_BIND_LOGIN_TTL = 900
+WECOM_BIND_LOGIN_SMS_KEY_PREFIX = "sms:wbl:"
 
 
 def _render_wecom_bind_result(request, state, title, message, status=200):
@@ -684,6 +688,8 @@ def _check_wecom_bind_code_valid(code_obj):
     if code_obj.max_uses is not None and code_obj.used_count >= code_obj.max_uses:
         return ErrorCode.INVITE_CODE_EXHAUSTED, "绑定码使用次数已达上限"
     if code_obj.mode == "single":
+        if code_obj.max_uses != 1 or code_obj.expires_at is None:
+            return ErrorCode.INVITE_CODE_INVALID, "单人绑定码已失效，请联系管理员重新生成"
         if code_obj.user_id is None:
             return ErrorCode.INVITE_CODE_INVALID, "绑定码配置错误：未绑定用户"
         if code_obj.user.status != 1:
@@ -709,7 +715,9 @@ def _resolve_wecom_bind_app(code_obj):
     return app, None
 
 
-def _issue_wecom_bind_ticket(request, code_obj, user, pre_verified=False):
+def _issue_wecom_bind_ticket(
+    request, code_obj, user, pre_verified=False, verification_method="sms",
+):
     """按绑定码关联应用签发绑定票据，返回 (ticket, bind_url, error_message)。"""
     from apps.wework.bind_channel import build_bind_url, issue_bind_ticket
 
@@ -730,15 +738,74 @@ def _issue_wecom_bind_ticket(request, code_obj, user, pre_verified=False):
 
         now = timezone.now()
         WeChatWorkBindTicket.objects.filter(id=ticket.id).update(
-            verified_at=now, verification_method="sms"
+            verified_at=now, verification_method=verification_method
         )
         ticket.verified_at = now
-        ticket.verification_method = "sms"
+        ticket.verification_method = verification_method
     return ticket, build_bind_url(request, raw_ticket), None
 
 
+def _wecom_bind_login_cache_key(token):
+    return f"wecom_bind_login:{token}"
+
+
+def _get_wecom_bind_login_user(request, code_obj):
+    """读取多人通用码的登录态 Cookie，校验归属绑定码与用户状态。"""
+    token = request.COOKIES.get(WECOM_BIND_LOGIN_COOKIE) or ""
+    if not token:
+        return None
+    session = cache.get(_wecom_bind_login_cache_key(token)) or {}
+    if session.get("code_id") != code_obj.id:
+        return None
+    user = User.objects.filter(
+        id=session.get("user_id"),
+        tenant_id=code_obj.tenant_id,
+        status=1,
+    ).first()
+    return user
+
+
+def _set_wecom_bind_login_cookie(response, request, code_obj, user):
+    token = secrets.token_urlsafe(24)
+    cache.set(
+        _wecom_bind_login_cache_key(token),
+        {"code_id": code_obj.id, "user_id": user.id, "tenant_id": code_obj.tenant_id},
+        timeout=WECOM_BIND_LOGIN_TTL,
+    )
+    response.set_cookie(
+        WECOM_BIND_LOGIN_COOKIE,
+        token,
+        max_age=WECOM_BIND_LOGIN_TTL,
+        httponly=True,
+        samesite="Lax",
+        secure=request.is_secure(),
+        path="/",
+    )
+    return response
+
+
+def _get_shared_wecom_bind_code(code):
+    code_obj = (
+        WeChatWorkBindCode.objects.select_related("tenant", "app", "user")
+        .filter(code=code).first()
+    )
+    err = _check_wecom_bind_code_valid(code_obj)
+    if err:
+        return None, Response(error(err[0], message=err[1]), status=400)
+    if code_obj.mode != "shared":
+        return None, Response(
+            error(ErrorCode.PARAM_INVALID, message="单人绑定码无需登录"), status=400
+        )
+    _app, err_msg = _resolve_wecom_bind_app(code_obj)
+    if err_msg:
+        return None, Response(
+            error(ErrorCode.WECHAT_NOT_CONFIGURED, message=err_msg), status=400
+        )
+    return code_obj, None
+
+
 def wecom_bind_page(request, code):
-    """企业微信绑定码入口页：单人码直接签发票据跳托管绑定页；多人通用码渲染身份验证页。"""
+    """企业微信绑定码入口：单人码免登录直接扫码绑定；多人通用码先登录 UAIS 再扫码绑定。"""
     code_obj = (
         WeChatWorkBindCode.objects.select_related("tenant", "app", "user")
         .filter(code=code).first()
@@ -747,8 +814,15 @@ def wecom_bind_page(request, code):
     if err:
         return _render_wecom_bind_result(request, "error", "无法完成绑定", err[1], status=400)
 
+    _app, err_msg = _resolve_wecom_bind_app(code_obj)
+    if err_msg:
+        return _render_wecom_bind_result(request, "error", "无法完成绑定", err_msg, status=400)
+
     if code_obj.mode == "single":
-        _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(request, code_obj, code_obj.user)
+        _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(
+            request, code_obj, code_obj.user,
+            pre_verified=True, verification_method="single_code",
+        )
         if err_msg:
             return _render_wecom_bind_result(
                 request, "error", "无法完成绑定", err_msg, status=400
@@ -758,13 +832,25 @@ def wecom_bind_page(request, code):
         response["Referrer-Policy"] = "no-referrer"
         return response
 
-    _app, err_msg = _resolve_wecom_bind_app(code_obj)
-    if err_msg:
-        return _render_wecom_bind_result(request, "error", "无法完成绑定", err_msg, status=400)
+    user = _get_wecom_bind_login_user(request, code_obj)
+    if user is not None:
+        _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(
+            request, code_obj, user,
+            pre_verified=True, verification_method="login",
+        )
+        if err_msg:
+            return _render_wecom_bind_result(
+                request, "error", "无法完成绑定", err_msg, status=400
+            )
+        response = HttpResponseRedirect(bind_url)
+        response["Cache-Control"] = "no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
 
-    response = render(request, WECOM_BIND_PAGE_TEMPLATE, {
+    response = render(request, WECOM_BIND_LOGIN_TEMPLATE, {
         "code": code_obj.code,
         "tenant_name": code_obj.tenant.name if code_obj.tenant else "",
+        "app_name": code_obj.app.name if code_obj.app else "",
         "remark": code_obj.remark or "",
     })
     response["Cache-Control"] = "no-store"
@@ -790,77 +876,101 @@ def wecom_bind_result_page(request):
 
 
 @api_view(["POST"])
-def wecom_bind_code_sms(request, code):
-    """多人通用企业微信绑定码：向用户手机号发送身份验证码。"""
-    code_obj = (
-        WeChatWorkBindCode.objects.select_related("tenant", "app")
-        .filter(code=code).first()
-    )
-    err = _check_wecom_bind_code_valid(code_obj)
-    if err:
-        return Response(error(err[0], message=err[1]), status=400)
-    if code_obj.mode != "shared":
-        return Response(error(ErrorCode.PARAM_INVALID, message="单人绑定码无需身份验证"), status=400)
-    _app, err_msg = _resolve_wecom_bind_app(code_obj)
-    if err_msg:
-        return Response(error(ErrorCode.WECHAT_NOT_CONFIGURED, message=err_msg), status=400)
+def wecom_bind_code_login(request, code):
+    """多人通用绑定码：账号密码登录 UAIS，登录成功后再扫码绑定。"""
+    code_obj, err_response = _get_shared_wecom_bind_code(code)
+    if err_response:
+        return err_response
+    body = request.data if isinstance(request.data, dict) else {}
+    account = str(body.get("account") or "").strip()
+    password = body.get("password") or ""
+    if not account or not password:
+        return Response(error(ErrorCode.PARAM_INVALID, message="请输入账号和密码"), status=400)
+    user = User.objects.filter(
+        Q(username__iexact=account) | Q(phone=account),
+        tenant=code_obj.tenant, status=1,
+    ).first()
+    if user is None or not user.has_usable_password() or not user.check_password(password):
+        return Response(error(ErrorCode.PARAM_INVALID, message="账号或密码错误"), status=400)
+    response = Response(success({
+        "user_id": user.id,
+        "username": user.username,
+        "nickname": user.nickname or user.username,
+    }))
+    _set_wecom_bind_login_cookie(response, request, code_obj, user)
+    return response
 
+
+@api_view(["POST"])
+def wecom_bind_code_sms_send(request, code):
+    """多人通用绑定码：向账号绑定手机号发送登录验证码。"""
+    code_obj, err_response = _get_shared_wecom_bind_code(code)
+    if err_response:
+        return err_response
     body = request.data if isinstance(request.data, dict) else {}
     phone = str(body.get("phone") or "").strip()
     if not phone:
         return Response(error(ErrorCode.PARAM_MISSING, message="缺少手机号"), status=400)
     if not phone.isdigit() or len(phone) > 20:
         return Response(error(ErrorCode.PARAM_INVALID, message="手机号格式不正确"), status=400)
-
     user = User.objects.filter(tenant=code_obj.tenant, phone=phone, status=1).first()
-    if user is None:
-        return Response(error(ErrorCode.USER_NOT_FOUND, message="该手机号未匹配到本企业用户"), status=404)
-
     from apps.accounts.views import _dispatch_sms_code
     ip = request.META.get("REMOTE_ADDR", "")
     ok, err_response = _dispatch_sms_code(
-        phone, ip, f"{WECOM_BIND_SMS_KEY_PREFIX}{code}:{phone}", tenant=code_obj.tenant
+        phone, ip, f"{WECOM_BIND_LOGIN_SMS_KEY_PREFIX}{code}:{phone}",
+        tenant=code_obj.tenant, deliver=user is not None,
     )
     if not ok:
         return err_response
-    return Response(success({"phone": phone}))
+    return Response(success({"sent": True}))
 
 
 @api_view(["POST"])
-def wecom_bind_code_start(request, code):
-    """多人通用企业微信绑定码：校验短信验证码后签发预验证绑定票据并返回绑定入口。"""
-    code_obj = (
-        WeChatWorkBindCode.objects.select_related("tenant", "app")
-        .filter(code=code).first()
-    )
-    err = _check_wecom_bind_code_valid(code_obj)
-    if err:
-        return Response(error(err[0], message=err[1]), status=400)
-    if code_obj.mode != "shared":
-        return Response(error(ErrorCode.PARAM_INVALID, message="单人绑定码无需身份验证"), status=400)
-
+def wecom_bind_code_sms_login(request, code):
+    """多人通用绑定码：短信验证码登录 UAIS。"""
+    code_obj, err_response = _get_shared_wecom_bind_code(code)
+    if err_response:
+        return err_response
     body = request.data if isinstance(request.data, dict) else {}
     phone = str(body.get("phone") or "").strip()
-    sms_code = str(body.get("sms_code") or "").strip()
+    sms_code = str(body.get("code") or body.get("sms_code") or "").strip()
     if not phone or not sms_code:
         return Response(error(ErrorCode.PARAM_MISSING, message="缺少手机号或验证码"), status=400)
-
-    cache_key = f"{WECOM_BIND_SMS_KEY_PREFIX}{code}:{phone}"
+    cache_key = f"{WECOM_BIND_LOGIN_SMS_KEY_PREFIX}{code}:{phone}"
     cached = cache.get(cache_key)
     if cached is None:
         return Response(error(ErrorCode.SMS_CODE_EXPIRED), status=400)
     if cached != sms_code:
         return Response(error(ErrorCode.SMS_CODE_INVALID), status=400)
     cache.delete(cache_key)
-
     user = User.objects.filter(tenant=code_obj.tenant, phone=phone, status=1).first()
     if user is None:
-        return Response(error(ErrorCode.USER_NOT_FOUND, message="该手机号未匹配到本企业用户"), status=404)
+        # 未注册手机号与验证码错误返回同一错误码，避免枚举手机号注册状态
+        return Response(error(ErrorCode.SMS_CODE_INVALID), status=400)
+    response = Response(success({
+        "user_id": user.id,
+        "username": user.username,
+        "nickname": user.nickname or user.username,
+    }))
+    _set_wecom_bind_login_cookie(response, request, code_obj, user)
+    return response
 
+
+@api_view(["POST"])
+def wecom_bind_code_start(request, code):
+    """多人通用绑定码：校验登录态后签发预验证绑定票据并返回绑定入口。"""
+    code_obj, err_response = _get_shared_wecom_bind_code(code)
+    if err_response:
+        return err_response
+    user = _get_wecom_bind_login_user(request, code_obj)
+    if user is None:
+        return Response(
+            error(ErrorCode.TOKEN_INVALID, message="请先登录账号后再扫码绑定"),
+            status=401,
+        )
     from apps.wework.bind_channel import BIND_TICKET_TTL_SECONDS
-
     _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(
-        request, code_obj, user, pre_verified=True
+        request, code_obj, user, pre_verified=True, verification_method="login",
     )
     if err_msg:
         return Response(error(ErrorCode.WECHAT_NOT_CONFIGURED, message=err_msg), status=400)
