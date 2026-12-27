@@ -1468,6 +1468,63 @@ def role_detail_view(request, role_id):
 # ======================== 审计日志 ========================
 
 
+SENSITIVE_DETAIL_KEYS = (
+    "access_token", "refresh_token", "token", "password", "app_secret", "secret",
+)
+
+
+def _mask_sensitive_detail(value):
+    """日志详情展示前脱敏：避免 access_token / password 等敏感值出现在列表与导出中"""
+    if isinstance(value, dict):
+        return {
+            key: ("***" if key.lower() in SENSITIVE_DETAIL_KEYS else _mask_sensitive_detail(val))
+            for key, val in value.items()
+        }
+    if isinstance(value, list):
+        return [_mask_sensitive_detail(item) for item in value]
+    return value
+
+
+def _actor_info_map(logs):
+    """按 actor_id 批量查询操作人账号与昵称，便于日志列表对照展示"""
+    actor_ids = {log.actor_id for log in logs if log.actor_id}
+    if not actor_ids:
+        return {}
+    return {
+        user["id"]: user
+        for user in User.objects.filter(id__in=actor_ids).values(
+            "id", "username", "nickname"
+        )
+    }
+
+
+def _serialize_audit_logs(logs, include_tenant=False):
+    logs = list(logs)
+    actor_map = _actor_info_map(logs)
+    items = []
+    for log in logs:
+        actor = actor_map.get(log.actor_id, {})
+        item = {
+            "id": log.id,
+            "actor_id": log.actor_id,
+            "actor_name": log.actor_name,
+            "actor_username": actor.get("username"),
+            "actor_nickname": actor.get("nickname"),
+            "action": log.action,
+            "resource_type": log.resource_type,
+            "resource_id": log.resource_id,
+            "detail": _mask_sensitive_detail(log.detail),
+            "ip_address": log.ip_address,
+            "user_agent": log.user_agent,
+            "created_at": log.created_at.isoformat() if log.created_at else None,
+        }
+        if include_tenant:
+            item["tenant_id"] = log.tenant_id
+            item["tenant_name"] = log.tenant.name if log.tenant else None
+        items.append(item)
+    return items
+
+
 @api_view(["GET"])
 def audit_logs_view(request):
     page = int(request.GET.get("page", 1))
@@ -1490,19 +1547,7 @@ def audit_logs_view(request):
     total = qs.count()
     logs = qs.order_by("-created_at")[(page - 1) * page_size : page * page_size]
     return Response(success({
-        "logs": [
-            {
-                "id": log.id, "actor_id": log.actor_id,
-                "actor_name": log.actor_name, "action": log.action,
-                "resource_type": log.resource_type,
-                "resource_id": log.resource_id,
-                "detail": log.detail,
-                "ip_address": log.ip_address,
-                "user_agent": log.user_agent,
-                "created_at": log.created_at.isoformat() if log.created_at else None,
-            }
-            for log in logs
-        ],
+        "logs": _serialize_audit_logs(logs),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -1829,19 +1874,7 @@ def superadmin_audit_logs_view(request):
     logs = qs.order_by("-created_at")[(page - 1) * page_size : page * page_size]
 
     return Response(success({
-        "logs": [
-            {
-                "id": log.id, "tenant_id": log.tenant_id,
-                "tenant_name": log.tenant.name if log.tenant else None,
-                "actor_id": log.actor_id,
-                "actor_name": log.actor_name, "action": log.action,
-                "resource_type": log.resource_type,
-                "resource_id": log.resource_id,
-                "detail": log.detail,
-                "ip_address": log.ip_address, "user_agent": log.user_agent,
-                "created_at": log.created_at.isoformat() if log.created_at else None,
-            } for log in logs
-        ],
+        "logs": _serialize_audit_logs(logs, include_tenant=True),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -2836,20 +2869,26 @@ def audit_logs_export_view(request):
     if date_to:
         qs = qs.filter(created_at__lte=date_to + " 23:59:59")
 
-    logs = qs.order_by("-created_at")
+    logs = list(qs.order_by("-created_at"))
+    actor_map = _actor_info_map(logs)
 
     response = HttpResponse(content_type="text/csv; charset=utf-8-sig")
     tenant_slug = getattr(request, "tenant_id", "global") if not is_superadmin else "global"
     response["Content-Disposition"] = f"attachment; filename=audit_logs_{tenant_slug}.csv"
 
     writer = csv.writer(response)
-    writer.writerow(["ID", "租户ID", "操作人", "操作类型", "资源类型", "资源ID", "详情", "IP地址", "创建时间"])
+    writer.writerow([
+        "ID", "租户ID", "操作人", "操作人ID", "操作人账号", "操作人昵称",
+        "操作类型", "资源类型", "资源ID", "详情", "IP地址", "创建时间",
+    ])
 
     for log in logs:
+        actor = actor_map.get(log.actor_id, {})
         writer.writerow([
             log.id, log.tenant_id or "", log.actor_name or "",
+            log.actor_id or "", actor.get("username") or "", actor.get("nickname") or "",
             log.action, log.resource_type or "", log.resource_id or "",
-            json.dumps(log.detail, ensure_ascii=False) if log.detail else "",
+            json.dumps(_mask_sensitive_detail(log.detail), ensure_ascii=False) if log.detail else "",
             log.ip_address or "",
             log.created_at.strftime("%Y-%m-%d %H:%M:%S") if log.created_at else "",
         ])

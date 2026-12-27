@@ -9,4 +9,6 @@ urlpatterns = [
     path("profile-completion/<str:code>/verify", views.completion_send_sms, name="public-completion-verify"),
     path("profile-completion/<str:code>/login", views.completion_login, name="public-completion-login"),
     path("profile-completion/<str:code>/submit", views.completion_submit, name="public-completion-submit"),
+    path("wecom-bind/<str:code>/sms", views.wecom_bind_code_sms, name="public-wecom-bind-sms"),
+    path("wecom-bind/<str:code>/start", views.wecom_bind_code_start, name="public-wecom-bind-start"),
 ]

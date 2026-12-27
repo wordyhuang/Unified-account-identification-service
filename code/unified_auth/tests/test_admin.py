@@ -4,6 +4,7 @@ import csv
 import pytest
 from apps.accounts.models import User, Department
 from apps.applications.models import Application
+from apps.audit.models import AuditLog
 from apps.rbac.models import Role, RolePermission, ApiPermission
 
 
@@ -449,7 +450,7 @@ class TestAdminRoles:
 class TestAdminAuditLogs:
     """TC-ADMIN-032~033: 审计日志"""
 
-    def test_audit_log_list(self, api_client, staff_auth_headers, audit_logs):
+    def test_audit_log_list(self, api_client, staff_auth_headers, audit_logs, staff_user):
         """TC-ADMIN-032: 审计日志列表"""
         resp = api_client.get(
             "/api/v1/admin/audit-logs?page=1&page_size=20",
@@ -459,6 +460,31 @@ class TestAdminAuditLogs:
         assert data["code"] == 0
         assert "logs" in data["data"]
         assert data["data"]["total"] >= 20
+        log_item = data["data"]["logs"][0]
+        assert log_item["actor_id"] == staff_user.id
+        assert log_item["actor_username"] == staff_user.username
+        assert "actor_nickname" in log_item
+
+    def test_audit_log_detail_masked(self, api_client, staff_auth_headers, tenant_default):
+        """审计日志列表与导出对 access_token / password 等敏感字段脱敏"""
+        AuditLog.objects.create(
+            tenant=tenant_default,
+            actor_id=None,
+            actor_name="tester",
+            action="POST:/api/v1/auth/me/password/entry",
+            detail={
+                "params": {"access_token": ["secret-token"]},
+                "body": {"password": "plain-password"},
+            },
+        )
+        resp = api_client.get(
+            "/api/v1/admin/audit-logs?page=1&page_size=20&action=password/entry",
+            **staff_auth_headers,
+        )
+        data = json.loads(resp.content)
+        detail = data["data"]["logs"][0]["detail"]
+        assert detail["params"]["access_token"] == "***"
+        assert detail["body"]["password"] == "***"
 
     def test_audit_log_export(self, api_client, staff_auth_headers, audit_logs):
         """TC-ADMIN-033: 审计日志导出"""

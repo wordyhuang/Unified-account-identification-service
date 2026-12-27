@@ -179,7 +179,7 @@ def token_exchange(request):
 
     try:
         app = Application.objects.get(id=app_id, status=True)
-    except Application.DoesNotExist:
+    except (Application.DoesNotExist, ValueError, TypeError):
         return JsonResponse(error(ErrorCode.APP_KEY_INVALID), status=401)
 
     if not verify_app_secret(app, app_secret):

@@ -62,6 +62,7 @@ TEMPLATES = [
 
 MIDDLEWARE = [
     'middlewares.dynamic_cors.DynamicCorsMiddleware',
+    'middlewares.api_exception.ApiExceptionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',

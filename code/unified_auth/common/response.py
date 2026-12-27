@@ -1,9 +1,23 @@
+import logging
 import uuid
 from rest_framework.views import exception_handler as drf_exception_handler
 from rest_framework.response import Response
 from rest_framework.exceptions import ParseError
 from rest_framework.status import HTTP_400_BAD_REQUEST
 from common.errors import BusinessError, ErrorCode, ERROR_MESSAGES
+
+logger = logging.getLogger(__name__)
+
+
+def is_api_path(path):
+    """判断请求路径是否为 JSON API 端点（错误响应必须携带错误码）"""
+    normalized = (path or "").rstrip("/")
+    return (
+        normalized == "/api"
+        or normalized.startswith("/api/")
+        or normalized == "/oauth/token"
+        or normalized.startswith("/wework/bind/sms")
+    )
 
 
 def api_response(code=ErrorCode.SUCCESS, data=None, message=None):
@@ -68,9 +82,20 @@ def exception_handler(exc, context):
         message = _extract_error_message(detail)
         if isinstance(exc, ParseError):
             message = "请求数据格式错误，请检查请求体是否为有效的JSON"
+        code = ErrorCode.PARAM_INVALID
+        if response.status_code == 429:
+            code = ErrorCode.RATE_LIMIT_EXCEEDED
+        elif response.status_code >= 500:
+            code = ErrorCode.INTERNAL_ERROR
         body = api_response(
-            code=ErrorCode.PARAM_INVALID,
+            code=code,
             message=message,
         )
         return Response(body, status=response.status_code)
-    return response
+    # 非 DRF 异常（未预期异常）：兜底返回 JSON 错误码，避免返回 HTML 500
+    logger.error(
+        "API 未处理异常: %s",
+        exc,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    return Response(api_response(ErrorCode.INTERNAL_ERROR), status=500)

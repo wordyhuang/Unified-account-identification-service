@@ -1,7 +1,10 @@
 from django.contrib import admin
-from django.urls import path, include
+from django.urls import path, include, re_path
 from django.shortcuts import render
-from django.http import HttpResponseRedirect
+from django.http import HttpResponseRedirect, JsonResponse
+from django.views import defaults
+from common.errors import ErrorCode
+from common.response import api_response, is_api_path
 from apps.admin_panel import views as admin_views
 from apps.invites import views as invites_views
 from apps.accounts import views as accounts_views
@@ -44,6 +47,21 @@ def favicon_view(request):
     return HttpResponseRedirect("/static/admin_panel/favicon.svg")
 
 
+def api_not_found(request):
+    """未匹配的 API 路径统一返回带错误码的 JSON"""
+    return JsonResponse(api_response(ErrorCode.PARAM_INVALID, message="接口不存在"), status=404)
+
+
+def server_error(request):
+    """未捕获异常兜底：API 路径返回带错误码的 JSON"""
+    if is_api_path(request.path):
+        return JsonResponse(api_response(ErrorCode.INTERNAL_ERROR), status=500)
+    return defaults.server_error(request)
+
+
+handler500 = server_error
+
+
 # 自助凭证码公开页面 + 短链（无需登录，认证守卫在页面 JS 侧校验码有效性）
 urlpatterns = [
     path('favicon.ico', favicon_view),
@@ -55,6 +73,8 @@ urlpatterns = [
 ] + [
     path('invite/<str:code>', invites_views.invite_page, name="invite-page"),
     path('profile-completion/<str:code>', invites_views.completion_page, name="completion-page"),
+    path('wecom-bind/result', invites_views.wecom_bind_result_page, name="wecom-bind-result"),
+    path('wecom-bind/<str:code>', invites_views.wecom_bind_page, name="wecom-bind-page"),
     path('s/<str:short_code>', invites_views.short_link, name="invite-short-link"),
     path('appearance-preview/<str:token>', invites_views.appearance_preview_page, name="appearance-preview"),
     path('password-change', accounts_views.password_change_page, name="password-change-page"),
@@ -100,4 +120,5 @@ urlpatterns = [
     path('api/v1/superadmin/report/endpoint-stats', admin_views.superadmin_report_endpoint_stats, name="superadmin-report-endpoint-stats"),
     path('api/v1/superadmin/workdesktop-version', admin_views.workdesktop_version_view, name="superadmin-workdesktop-version"),
     path('api/v1/superadmin/workdesktop-version/install', admin_views.workdesktop_version_install_view, name="superadmin-workdesktop-version-install"),
+    re_path(r"^api/.*$", api_not_found, name="api-not-found"),
 ]

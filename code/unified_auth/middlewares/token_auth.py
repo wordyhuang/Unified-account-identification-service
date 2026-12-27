@@ -62,6 +62,8 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
             return None
         if request.path.startswith("/invite/") or request.path.startswith("/profile-completion/"):
             return None
+        if request.path.startswith("/wecom-bind/"):
+            return None
         if request.path.rstrip("/") == "/password-change":
             return None
         # 平台开放注册公开页面（无需登录）
@@ -166,6 +168,8 @@ class TokenAuthenticationMiddleware(MiddlewareMixin):
                 api_response(ErrorCode.USER_NOT_FOUND), status=401
             )
         except KeyError:
+            return JsonResponse(api_response(ErrorCode.TOKEN_INVALID), status=401)
+        except (ValueError, TypeError):
             return JsonResponse(api_response(ErrorCode.TOKEN_INVALID), status=401)
 
         request.user = user

@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-24 16:40:00
-> **当前版本**: V\_1.18
+> **最后修改时间**: 2026-12-27 10:00:00
+> **当前版本**: V\_1.19
 > **适用对象**: 对接本服务的 AI Agent、Web 管理后台前端开发者、企业管理员
 > **核心目标**: 提供 `/api/v1/admin/*` 全部企业管理后台接口的完整清单与认证要求
-> **文档简略描述**: V\_1.18 §2.9 管理端登录补充强制改密闭环：登录返回 `must_change_password=true` 时前端经 `/api/v1/admin/me/password/entry` 跳转改密页，改密前除入口外管理端接口返回 `403 / -10104`，改密后原 Token 恢复访问；V\_1.17 应用编辑接口新增 `wechat_work_auto_group_ids`；V\_1.16 用户社交绑定对象新增 `union_id`；V\_1.15 移除企业微信绑定码管理接口；V\_1.14 绑定码响应新增 `short_url`
+> **文档简略描述**: V\_1.19 §2.7 新增「企业微信绑定码」管理接口（`/wechat-work-bind-codes`），用户扫码/点击短链后经托管绑定页完成企业微信绑定；V\_1.18 §2.9 管理端登录补充强制改密闭环；V\_1.17 应用编辑接口新增 `wechat_work_auto_group_ids`
 
 ***
 
@@ -163,7 +163,7 @@
 
 ### 2.7 邀请码、资料补全码与绑定码
 
-邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API\_05\_PUBLIC。微信绑定码用于将微信账号绑定到指定用户，首版仅提供管理端生成、启停与删除，用户侧核销接口后续接入。
+邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API\_05\_PUBLIC。微信绑定码用于将微信账号绑定到指定用户，首版仅提供管理端生成、启停与删除，用户侧核销接口后续接入。企业微信绑定码用于将企业微信账号绑定到 UAIS 用户：管理员生成后，用户扫码或点击短链进入 UAIS 托管绑定页完成绑定（单人码走既有密码/短信二验，多人通用码先手机号短信验证身份），无需接入方页面参与。
 
 | 方法               | 路径                               | 功能                                   |
 | ---------------- | -------------------------------- | ------------------------------------ |
@@ -174,6 +174,8 @@
 | GET              | `/profile-completion-fields`     | 补全字段白名单（{name,label,type} 列表，供创建时勾选） |
 | GET/POST         | `/wechat-bind-codes`             | 微信绑定码列表 / 创建                         |
 | GET/PATCH/DELETE | `/wechat-bind-codes/<id>`        | 微信绑定码详情 / 配置修改 / 删除                  |
+| GET/POST         | `/wechat-work-bind-codes`        | 企业微信绑定码列表 / 创建                       |
+| GET/PATCH/DELETE | `/wechat-work-bind-codes/<id>`   | 企业微信绑定码详情 / 配置修改 / 删除                |
 
 **创建/修改邀请码（✅ V\_1.2 扩展）**：
 
@@ -235,6 +237,29 @@
 - `remark`：备注，最长 255 字符。
 - 列表支持 `search`（短码 / 备注 / 用户名）、`status`（`0`/`1`）、`page` / `page_size`（1~100）；响应字段含 `id`、`code`、`short_code`、`short_url`（绑定短链 `/s/<short_code>`，管理端用于生成绑定二维码）、`mode`、`user_id`、`username`、`max_uses`、`used_count`、`expires_at`、`status`、`remark`、`created_by`、`created_at`。
 - 审计日志：`admin.wechat_bind_code.create/update/delete`，`resource_type` 为 `wechat_bind_code`。
+
+**企业微信绑定码创建/修改入参（✅ V\_1.19 新增）**：
+
+```json
+{
+  "mode": "single",
+  "user_id": 1,
+  "app_id": 2,
+  "max_uses": 5,
+  "expires_at": "2027-12-31T23:59:59",
+  "remark": "研发团队企微绑定"
+}
+```
+
+- `mode`：`single`（单人绑定，默认，绑定码固定到 `user_id`）或 `shared`（多人通用，用户需先用手机号短信验证身份）；创建后不可修改。
+- `user_id`：`mode=single` 时必填且必须属于当前租户（不存在/跨租户返回 404 `-10101`）；`mode=shared` 时不允许传。
+- `app_id`：绑定的企业微信应用 id，须属于当前租户且已启用、已配置 CorpID/AgentId/Secret 并开启 `wechat_work_login_enabled`；创建时不传时：租户内仅有一个可用应用则自动选中，没有可用应用返回 400，多个可用应用返回 400 要求指定 `app_id`。绑定关系 `open_id` 带所选应用的 CorpID 前缀，应选择用户后续登录所使用的企业微信应用。
+- `max_uses`：使用次数上限，可选（`null` 表示不限）；传入时必须 ≥1；修改时不得低于 `used_count`。
+- `expires_at`：有效期至，可选，ISO 时间字符串；修改时传 `null` 表示清除有效期。
+- `remark`：备注，最长 255 字符。
+- 列表支持 `search`（短码 / 备注 / 用户名）、`status`（`0`/`1`）、`page` / `page_size`（1~100）；响应字段含 `id`、`code`、`short_code`、`short_url`（绑定短链 `/s/<short_code>`，前端用于生成二维码）、`mode`、`user_id`、`username`、`app_id`、`app_name`、`max_uses`、`used_count`、`expires_at`、`status`、`remark`、`created_by`、`created_at`。
+- 状态语义：`status="1"` 启用、`status="0"` 停用；创建默认启用；`used_count` 仅在用户完成企业微信绑定且为新增绑定关系时累加，达到 `max_uses` 后自动置 `status=0`。
+- 审计日志：`admin.wechat_work_bind_code.create/update/delete`，`resource_type` 为 `wechat_work_bind_code`；用户完成绑定后另记 `wecom_bind_code.bind`（`resource_type=wechat_work_bind_code`）。
 
 ### 2.8 邀请注册页配置（✅ V\_1.2 新增）
 
@@ -550,6 +575,7 @@
 
 | 版本      | 日期         | 变更说明                                                                                                                                                 |
 | ------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| V\_1.19 | 2026-12-27 | §2.7 重新新增企业微信绑定码管理接口（`/wechat-work-bind-codes`）：绑定企业微信应用（`app_id`）、单人/多人模式、使用次数与过期控制，用户扫码/点击短链完成绑定并累计 `used_count`；新增审计事件 `admin.wechat_work_bind_code.*` 与 `wecom_bind_code.bind`                                              |
 | V\_1.0  | 2026-10-17 | 从原 README 概览拆出独立子文档                                                                                                                                  |
 | V\_1.1  | 2026-11-25 | reset-password 改为服务端随机密码（仅响应返回一次+强制改密）；用户序列化加 must\_change\_password；新增 §2.7 邀请码/资料补全码管理与字段白名单接口                                                     |
 | V\_1.2  | 2026-11-25 | 应用管理新增注册页三个地址；邀请码支持 `fields` 覆盖与 `app_id` 绑定，序列化加 registration\_mode；新增 §2.8 `invite-brand` / `invite-fields`                                        |

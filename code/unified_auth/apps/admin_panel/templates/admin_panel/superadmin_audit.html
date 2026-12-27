@@ -10,6 +10,8 @@
   .log-detail { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-all;
     max-height: 160px; overflow: auto; background: var(--el-fill-color-light); padding: 8px; border-radius: 4px; }
   .log-ua { color: var(--el-text-color-secondary); font-size: 12px; margin-top: 6px; }
+  .actor-id { color: var(--el-text-color-secondary); font-size: 12px; }
+  .actor-sub { color: var(--el-text-color-secondary); font-size: 12px; line-height: 16px; }
 </style>
 {% endblock %}
 
@@ -59,11 +61,19 @@
     <el-table-column prop="tenant_name" label="租户" min-width="110" show-overflow-tooltip>
       <template #default="{ row }">[[ row.tenant_name || '平台' ]]</template>
     </el-table-column>
-    <el-table-column prop="actor_name" label="操作人" min-width="110" show-overflow-tooltip>
-      <template #default="{ row }">[[ row.actor_name || '系统' ]]</template>
+    <el-table-column prop="actor_name" label="操作人" min-width="180" show-overflow-tooltip>
+      <template #default="{ row }">
+        <div>[[ row.actor_name || '系统' ]]<span v-if="row.actor_id" class="actor-id"> #[[ row.actor_id ]]</span></div>
+        <div class="actor-sub" v-if="row.actor_username || row.actor_nickname">
+          账号：[[ row.actor_username || '-' ]] · 昵称：[[ row.actor_nickname || '-' ]]
+        </div>
+      </template>
     </el-table-column>
     <el-table-column prop="action" label="操作类型" min-width="170" show-overflow-tooltip>
       <template #default="{ row }"><code>[[ row.action ]]</code></template>
+    </el-table-column>
+    <el-table-column label="关键信息" min-width="220" show-overflow-tooltip>
+      <template #default="{ row }">[[ formatKeyInfo(row.detail) ]]</template>
     </el-table-column>
     <el-table-column label="资源" min-width="130" show-overflow-tooltip>
       <template #default="{ row }">
@@ -87,11 +97,26 @@
 AdminUI.start('/admin-panel/superadmin/audit/', {
   data: function () {
     return {
-      lastQuery: {}
+      lastQuery: {},
+      keyInfoKeys: [
+        'result', 'reason', 'login_mode', 'identity_type', 'provider', 'persisted',
+        'app_id', 'app_key', 'source', 'must_change_password', 'created_new_user'
+      ]
     };
   },
   methods: {
     fmtTime: AdminUI.fmtTime,
+    formatKeyInfo: function (detail) {
+      if (!detail || typeof detail !== 'object') return '-';
+      var parts = [];
+      this.keyInfoKeys.forEach(function (key) {
+        var value = detail[key];
+        if (value !== undefined && value !== null && value !== '') {
+          parts.push(key + '=' + value);
+        }
+      });
+      return parts.length ? parts.join(' · ') : '-';
+    },
     formatDetail: function (detail) {
       if (!detail) return '（无详情）';
       try { return JSON.stringify(detail, null, 2); } catch (e) { return String(detail); }

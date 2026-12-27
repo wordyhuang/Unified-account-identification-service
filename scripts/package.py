@@ -1,5 +1,6 @@
 import os
 import fnmatch
+import json
 import shutil
 import zipfile
 import datetime
@@ -236,7 +237,8 @@ def generate_deploy_scripts(dist_dir, today):
         "Write-Host '未找到 Python 3.8+，请先安装 Python 后重试。'\n"
         "exit 1\n"
     )
-    install_ps1.write_text(ps1_content, encoding="utf-8")
+    # Windows PowerShell 5.1 需 UTF-8 BOM 才能正确解析中文，否则会按系统代码页解码导致语法错误
+    install_ps1.write_text(ps1_content, encoding="utf-8-sig")
     logging.info(f"Generated deploy script: {install_ps1.relative_to(dist_dir)}")
 
     install_bat = dist_dir / "install.bat"
@@ -248,6 +250,26 @@ def generate_deploy_scripts(dist_dir, today):
     logging.info(f"Generated deploy script: {install_bat.relative_to(dist_dir)}")
 
     return [deploy_py, deploy_sh, deploy_bat, install_ps1, install_bat]
+
+
+def generate_deploy_manifest(dist_dir):
+    """生成部署清单，供 deploy.py 清理旧版本残留的迁移文件。"""
+    migrations = []
+    apps_dir = dist_dir / "apps"
+    if apps_dir.exists():
+        for app_dir in sorted(apps_dir.iterdir()):
+            migrations_dir = app_dir / "migrations"
+            if migrations_dir.is_dir():
+                for file in sorted(migrations_dir.glob("*.py")):
+                    migrations.append(file.relative_to(dist_dir).as_posix())
+    manifest = {
+        "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "migrations": migrations,
+    }
+    manifest_file = dist_dir / "deploy_manifest.json"
+    manifest_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    logging.info(f"Generated deploy manifest: {manifest_file.relative_to(dist_dir)} ({len(migrations)} migrations)")
+    return manifest_file
 
 
 def generate_update_notes(dist_dir, migrations, today):
@@ -347,6 +369,7 @@ def main():
         
         generate_deploy_scripts(DIST_DIR, today)
         generate_update_notes(DIST_DIR, migrations, today)
+        generate_deploy_manifest(DIST_DIR)
         
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         zip_path = OUT_DIR / f"unified_auth_{today}.zip"

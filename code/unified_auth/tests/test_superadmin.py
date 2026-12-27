@@ -129,7 +129,7 @@ class TestSuperadminImpersonate:
 class TestSuperadminAuditLogs:
     """TC-SUPER-012: 全局审计日志"""
 
-    def test_global_audit_logs(self, api_client, superadmin_headers, audit_logs):
+    def test_global_audit_logs(self, api_client, superadmin_headers, audit_logs, staff_user):
         """TC-SUPER-012: 全局审计日志"""
         resp = api_client.get(
             "/api/v1/superadmin/audit-logs?page=1&page_size=20",
@@ -138,6 +138,9 @@ class TestSuperadminAuditLogs:
         data = json.loads(resp.content)
         assert data["code"] == 0
         assert "logs" in data["data"]
+        log_item = data["data"]["logs"][0]
+        assert log_item["actor_username"] == staff_user.username
+        assert "actor_nickname" in log_item
 
 
 class TestSuperadminStats:

@@ -271,6 +271,8 @@ class TestBindPageSession:
         assert "138****8000" in html
         assert "13800138000" not in html
         assert "Content-Security-Policy" in resp
+        # 确认页表单提交后 302 跳企业微信授权，form-action 必须放行企业微信域名
+        assert "form-action 'self' https://*.weixin.qq.com" in resp["Content-Security-Policy"]
         assert 'name="csrfmiddlewaretoken"' in html
 
     def test_ticket_replay_rejected_from_other_client(
