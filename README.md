@@ -76,7 +76,7 @@ unified_auth/
 > 2. 在主路由文档的"任务类型索引"中，根据你要做的事（需求理解 / 核心模块 / 微信集成 / 开放API回调 / 超管后台 / 测试）跳到对应的设计文档：
 >    - 需求评审、业务边界不清 → `document/统一账号识别服务-需求规格说明书_v1.0.md`
 >    - 搭项目骨架、模块划分、表结构、认证中间件 → `document/统一账号识别服务-实现计划_v1.0.md`
->    - 企业微信扫码/网页授权登录与绑定（统一回调模式） → `document/企业微信登录编码指引_v1.0.md`、`document/接入端开发方案_账号登录与企微绑定_v1.0.md`、[`document/apis/API_06_WEWORK.md`](document/apis/API_06_WEWORK.md)
+>    - 企业微信扫码/网页授权登录与绑定（统一回调模式） → [`document/apis/API_06_WEWORK.md`](document/apis/API_06_WEWORK.md)（接入流程见 §1.4）、[`document/apis/API_01_AUTH.md`](document/apis/API_01_AUTH.md)（登录后绑定引导判断见 §2.1）
 >    - 早期托管登录/旧签名自托管设计文档（已归档，仅供历史参考） → `document/archive/企业微信登录集成设计文档_v1.3.md`、`document/archive/企业微信自托管二维码登录接入方案_v1.3.md`
 >    - 开放 API 回调 / Webhook → `document/archive/回调模块实施计划（独立模块）_v1.0.md`
 >    - 超级管理员后台 → `document/超级管理员后台与全模块完整设计文档_v1.7.md`
@@ -226,7 +226,7 @@ python scripts/package.py
 | 工程代码 | `code/unified_auth/`（含 `*.py/*.md/*.html/*.js/*.sql/.env.example` 等） | `dist/` 按原目录结构 |
 | 一键安装脚本 | `code/unified_auth/install.sh`（按 `*.sh` 规则自动打包） | `dist/install.sh` |
 | 跨平台部署脚本 | `scripts/package.py` 根据模板 `scripts/deploy_template.py` 自动生成（Windows / Linux 通用，幂等） | `dist/deploy.py` + `dist/deploy.sh` / `dist/deploy.bat` / `dist/install.ps1` / `dist/install.bat` |
-| 路由文档 | `document/管理员后台操作手册_v1.1.md` + `document/企业微信登录编码指引_v1.0.md` + `document/apis/` 下 6 份 API 清单（无版本号、始终最新版） | `dist/document/` |
+| 路由文档 | `document/管理员后台操作手册_v1.1.md` + `document/apis/` 下 6 份 API 清单（无版本号、始终最新版；接入方以 API 清单为唯一权威） | `dist/document/` |
 | 部署说明 | 脚本自动生成 | `dist/UPDATE_NOTES.txt` |
 
 **自动排除**：`tests/`、`__pycache__`、`.git`、`node_modules`、`.env`、`db_init.sql`、接口调试临时文件等；其余设计文档（需求规格、实现计划、企业微信设计等）仅保留在本地 `document/`，不进入部署包。工作区根目录 `README.md` 也不进入部署包（部署包内已有 `SETUP.md`、`用户使用手册.md` 与 `document/apis/`）。
@@ -253,7 +253,7 @@ python scripts/package.py
 
 ### 3.5 部署后 AI 对接
 
-`dist/` 内已包含 `SETUP.md`、`用户使用手册.md`、`document/管理员后台操作手册_v1.1.md`、`document/企业微信登录编码指引_v1.0.md` 与 `document/apis/` 全部 API 清单，AI Agent 在服务器上可直接按 URL 前缀查阅对应 API 清单。工作区根目录的 `README.md` 不随包分发。
+`dist/` 内已包含 `SETUP.md`、`用户使用手册.md`、`document/管理员后台操作手册_v1.1.md` 与 `document/apis/` 全部 API 清单，AI Agent 在服务器上可直接按 URL 前缀查阅对应 API 清单。工作区根目录的 `README.md` 不随包分发。
 
 ***
 
@@ -373,7 +373,7 @@ nginx -t && systemctl reload nginx
 | `REDIS_URL`            | 共享缓存地址    | 如 `redis://127.0.0.1:6379/0`，生产承载 nonce 防重放/限流/Token 撤销 |
 | `ALLOW_LOCAL_SECURITY_CACHE` | 本地安全缓存开关 | `False`（生产必须关闭，缓存不可用时自托管接口 fail-closed） |
 
-> 企业微信相关环境变量按需配置：`WECHAT_WORK_JS_SDK_URL`（保持官方地址或改为白名单内新版本）、`WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS`、`WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`、`WECHAT_WORK_RATE_LIMIT_WINDOW_SECONDS`。详见 `.env.example`、`用户使用手册.md` 与 [企业微信登录编码指引_v1.0.md](document/企业微信登录编码指引_v1.0.md)。
+> 企业微信相关环境变量按需配置：`WECHAT_WORK_JS_SDK_URL`（保持官方地址或改为白名单内新版本）、`WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS`、`WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`、`WECHAT_WORK_RATE_LIMIT_WINDOW_SECONDS`。详见 `.env.example`、`用户使用手册.md` 与 [API_06_WEWORK.md](document/apis/API_06_WEWORK.md) §4。
 
 ### 4.4 生产环境安全检查清单
 
@@ -648,9 +648,9 @@ python manage.py test
 | [API_03_ADMIN.md](document/apis/API_03_ADMIN.md) | `/api/v1/admin/*` | 租户管理员、管理后台前端（用户/应用/角色/部门/标签/审计/短信/邀请码/补全码） |
 | [API_04_SUPERADMIN.md](document/apis/API_04_SUPERADMIN.md) | `/api/v1/superadmin/*` | 超级管理员（租户管理、模拟模式、全局报表） |
 | [API_05_PUBLIC.md](document/apis/API_05_PUBLIC.md) | `/api/v1/public/*` 及公开页面 | 扫码页面对接、集成测试（邀请码注册、资料补全码、短链） |
-| [API_06_WEWORK.md](document/apis/API_06_WEWORK.md) | `/api/v1/wework/*` | 租户后端（企业微信自托管二维码登录：服务端签名、创建登录会话、授权码换 Token） |
+| [API_06_WEWORK.md](document/apis/API_06_WEWORK.md) | `/api/v1/wework/*` 及企业微信公开登录/绑定页面 | 接入端前端与服务端（公开登录/绑定物料、统一回调、交换码换 Token、自助绑定确认页、接入流程指引） |
 
-> 企业微信登录编码步骤与完整示例见 [企业微信登录编码指引_v1.0.md](document/企业微信登录编码指引_v1.0.md)（含 UAIS 托管登录与租户自托管二维码登录两种模式）。
+> 企业微信接入流程、回调端点处理与完整示例统一见 [API_06_WEWORK.md](document/apis/API_06_WEWORK.md) §1.4；登录后绑定引导判断见 [API_01_AUTH.md](document/apis/API_01_AUTH.md) §2.1。接入方统一以 `document/apis/` 下文档为准。
 
 ### 6.2 给 AI Agent 的强指令（对接本服务前必读）
 
