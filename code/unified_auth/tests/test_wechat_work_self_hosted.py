@@ -18,6 +18,7 @@ from apps.accounts import wechat_work_utils as wtu
 from apps.accounts.models import SocialAccount, Tenant, User, WeChatWorkAuthState
 from apps.applications.models import Application
 from apps.audit.models import AuditLog
+from common.errors import ErrorCode
 from common.token_security import CacheUnavailableError
 from common.utils import create_access_token, decode_access_token
 
@@ -178,6 +179,50 @@ def create_oauth_state(client, app, scope="snsapi_base", redirect_uri=REDIRECT_U
     })
     assert resp.status_code == 200, body
     return body["data"]["state"]
+
+
+def pending_new_account(client, token, password="NewPass1234"):
+    """企微登录未绑定：选择没有账号，设密后新建并绑定"""
+    resp = client.post(
+        f"/api/v1/public/wecom-login/{token}/new-account",
+        {"password": password, "confirm_password": password, "confirm_bind": True},
+        content_type="application/json",
+    )
+    body = _json(resp)
+    assert resp.status_code == 200 and body["code"] == 0, body
+    return body["data"]
+
+
+def pending_login_existing(client, token, account, password="test1234"):
+    """企微登录未绑定：选择我有账号，登录已有账号后绑定"""
+    resp = client.post(
+        f"/api/v1/public/wecom-login/{token}/login",
+        {"account": account, "password": password, "confirm_bind": True},
+        content_type="application/json",
+    )
+    body = _json(resp)
+    assert resp.status_code == 200 and body["code"] == 0, body
+    return body["data"]
+
+
+def redirect_params(data):
+    """解析账号选择完成后回跳应用地址中的一次性交换码并换取登录结果"""
+    parsed = urlparse(data["redirect_url"])
+    assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == REDIRECT_URI
+    params = parse_qs(parsed.query)
+    if "exchange_code" in params and "access_token" not in params:
+        from apps.accounts.wechat_work_service import consume_login_exchange_code
+        result = consume_login_exchange_code(params["exchange_code"][0])
+        if result:
+            for key in ("access_token", "refresh_token"):
+                if key in result:
+                    params[key] = [str(result[key])]
+            for key in ("persisted", "created_new_user", "must_change_password"):
+                if key in result:
+                    params[key] = ["true" if result[key] else "false"]
+            if result.get("mismatched_fields"):
+                params["mismatched_fields"] = list(result["mismatched_fields"])
+    return params
 
 
 # ==================== 签名与请求头鉴权 ====================
@@ -433,15 +478,26 @@ class TestTokenExchanges:
         body = _json(resp)
         assert body["code"] == 0
         data = body["data"]
-        assert data["persisted"] is True
-        assert data["token_type"] == "Bearer"
         assert resp["Cache-Control"] == "no-store"
-        assert data["user"]["tenant_id"] == ww_app.tenant_id
-        assert data["user"]["username"] == "zhangsan"
+        # 未绑定企业微信身份不再自动建号，返回账号选择凭证
+        assert data["status"] == "need_account_choice"
+        assert data["expires_in"] == 600
+        assert data["choice_url"].endswith(
+            f"/wecom-login/choice?token={data['pending_token']}"
+        )
+        assert User.objects.filter(tenant_id=ww_app.tenant_id).count() == 0
 
-        access = decode_access_token(data["access_token"])
-        refresh = decode_access_token(data["refresh_token"])
-        assert access["user_id"] == data["user"]["id"]
+        completed = pending_new_account(api_client, data["pending_token"])
+        params = redirect_params(completed)
+        assert params["persisted"] == ["true"]
+        assert params["created_new_user"] == ["true"]
+        assert params["must_change_password"] == ["false"]
+        assert completed["user"]["tenant_id"] == ww_app.tenant_id
+        assert completed["user"]["username"] == "zhangsan"
+
+        access = decode_access_token(params["access_token"][0])
+        refresh = decode_access_token(params["refresh_token"][0])
+        assert access["user_id"] == completed["user"]["id"]
         assert access["app_id"] == ww_app.id
         assert access["app_key"] == ww_app.app_key
         assert access["tenant_id"] == ww_app.tenant_id
@@ -452,9 +508,10 @@ class TestTokenExchanges:
         assert refresh["token_type"] == "refresh"
         assert refresh["sid"] == access["sid"]
 
-        user = User.objects.get(id=data["user"]["id"])
+        user = User.objects.get(id=completed["user"]["id"])
         assert user.phone == "13800138000"
         assert user.user_type == "internal"
+        assert user.check_password("NewPass1234")
         social = SocialAccount.objects.get(
             provider="wechat_work", open_id=f"{CORPID}:zhangsan"
         )
@@ -479,7 +536,7 @@ class TestTokenExchanges:
         })
         me = api_client.get(
             f"/api/v1/auth/me?access_token={app_token}",
-            HTTP_AUTHORIZATION=f"Bearer {data['access_token']}",
+            HTTP_AUTHORIZATION=f"Bearer {params['access_token'][0]}",
         )
         assert me.status_code == 200, me.content
         assert _json(me)["code"] == 0
@@ -582,8 +639,9 @@ class TestTokenExchanges:
         assert audit.detail["reason"] == "state_invalid"
         assert audit.detail["app_key"] == ww_app.app_key
 
-    def test_phone_match_auto_binds_existing_user(self, api_client, ww_app,
-                                                  tenant_default, monkeypatch):
+    def test_phone_match_existing_account_requires_choice_login(
+        self, api_client, ww_app, tenant_default, monkeypatch
+    ):
         patch_wechat(monkeypatch)
         existing = User.objects.create_user(
             tenant=tenant_default, username="existing_phone",
@@ -596,10 +654,17 @@ class TestTokenExchanges:
         assert resp.status_code == 200
         body = _json(resp)
         assert body["code"] == 0
-        assert body["data"]["user"]["id"] == existing.id
-        assert body["data"]["persisted"] is True
-        assert body["data"]["created_new_user"] is False
-        assert body["data"]["mismatched_fields"] == [
+        # 未绑定时不自动按手机号匹配，需用户选择「我有账号」登录
+        data = body["data"]
+        assert data["status"] == "need_account_choice"
+        completed = pending_login_existing(
+            api_client, data["pending_token"], existing.username
+        )
+        params = redirect_params(completed)
+        assert completed["user"]["id"] == existing.id
+        assert params["persisted"] == ["true"]
+        assert params["created_new_user"] == ["false"]
+        assert params["mismatched_fields"] == [
             "username", "nickname", "avatar", "department", "email",
         ]
         assert User.objects.filter(tenant_id=tenant_default.id).count() == 1
@@ -638,6 +703,28 @@ class TestTokenExchanges:
             "nickname", "avatar", "department", "email",
         ]
 
+    def test_social_bound_disabled_user_rejected(self, api_client, ww_app,
+                                                 tenant_default, monkeypatch):
+        patch_wechat(monkeypatch)
+        user = User.objects.create_user(
+            tenant=tenant_default, username="zhangsan",
+            password="test1234", user_type="internal", status=0,
+        )
+        SocialAccount.objects.create(
+            user=user, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", identity_type="internal",
+        )
+        state = create_self_hosted_state(api_client, ww_app)
+        resp = post_signed(api_client, ww_app, EXCHANGE_PATH, {
+            "code": "CODE_1", "state": state, "redirect_uri": REDIRECT_URI,
+        })
+        assert resp.status_code == 403
+        body = _json(resp)
+        assert body["code"] == ErrorCode.USER_DISABLED
+        audit = AuditLog.objects.filter(action="wechat_work.login").latest("id")
+        assert audit.detail["result"] == "failure"
+        assert audit.detail["reason"] == "user_disabled"
+
     def test_pass_without_persist_returns_transient(self, api_client, pass_app,
                                                     monkeypatch):
         patch_wechat(monkeypatch)
@@ -673,15 +760,18 @@ class TestTokenExchanges:
         })
         assert resp.status_code == 200
         data = _json(resp)["data"]
-        assert data["persisted"] is True
-        assert data["created_new_user"] is True
-        assert data["mismatched_fields"] == []
-        assert data["user"]["user_type"] == "external"
+        assert data["status"] == "need_account_choice"
+        completed = pending_new_account(api_client, data["pending_token"])
+        params = redirect_params(completed)
+        assert params["persisted"] == ["true"]
+        assert params["created_new_user"] == ["true"]
+        assert "mismatched_fields" not in params
+        assert completed["user"]["user_type"] == "external"
         social = SocialAccount.objects.get(
             provider="wechat_work", open_id=f"{CORPID}:OPENID_X"
         )
         assert social.identity_type == "external"
-        assert social.user_id == data["user"]["id"]
+        assert social.user_id == completed["user"]["id"]
 
     def test_identity_missing_maps_to_api_error(self, api_client, ww_app, monkeypatch):
         patch_wechat(monkeypatch, userinfo={"errcode": 0})
@@ -973,9 +1063,12 @@ class TestSelfHostedOAuthTokenExchanges:
         body = _json(resp)
         assert body["code"] == 0
         data = body["data"]
-        assert data["persisted"] is True
         assert resp["Cache-Control"] == "no-store"
-        access = decode_access_token(data["access_token"])
+        assert data["status"] == "need_account_choice"
+        completed = pending_new_account(api_client, data["pending_token"])
+        params = redirect_params(completed)
+        assert params["persisted"] == ["true"]
+        access = decode_access_token(params["access_token"][0])
         assert access["login_mode"] == "self_hosted_oauth"
         assert access["provider"] == "wechat_work"
         social = SocialAccount.objects.get(
@@ -996,6 +1089,8 @@ class TestSelfHostedOAuthTokenExchanges:
             "redirect_uri": REDIRECT_URI,
         })
         assert resp2.status_code == 200
+        data2 = _json(resp2)["data"]
+        assert data2["persisted"] is True
         assert any(
             call[0] == "POST" and call[1].endswith("/cgi-bin/auth/getuserdetail")
             for call in fake.calls
@@ -1031,7 +1126,9 @@ class TestSelfHostedOAuthTokenExchanges:
         })
         assert resp.status_code == 200
         data = _json(resp)["data"]
-        assert decode_access_token(data["access_token"])["login_mode"] == "self_hosted_qr"
+        completed = pending_new_account(api_client, data["pending_token"])
+        params = redirect_params(completed)
+        assert decode_access_token(params["access_token"][0])["login_mode"] == "self_hosted_qr"
 
     def test_oauth_state_exchanged_via_legacy_endpoint(self, api_client, ww_app, monkeypatch):
         patch_wechat(monkeypatch)
@@ -1043,7 +1140,9 @@ class TestSelfHostedOAuthTokenExchanges:
         })
         assert resp.status_code == 200
         data = _json(resp)["data"]
-        assert decode_access_token(data["access_token"])["login_mode"] == "self_hosted_oauth"
+        completed = pending_new_account(api_client, data["pending_token"])
+        params = redirect_params(completed)
+        assert decode_access_token(params["access_token"][0])["login_mode"] == "self_hosted_oauth"
 
 
 # ==================== 状态清理命令 ====================
@@ -1508,7 +1607,7 @@ class TestSelfHostedBind:
             {"code": "CODE", "state": login_state, "redirect_uri": REDIRECT_URI},
         )
         assert exchange.status_code == 200
-        assert _json(exchange)["data"]["access_token"]
+        assert _json(exchange)["data"]["status"] == "need_account_choice"
 
     def test_token_exchange_rejects_bind_state_and_bind_keeps_working(
         self, api_client, ww_app, normal_user, monkeypatch
@@ -1583,7 +1682,7 @@ class TestSelfHostedBind:
         )
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
 
-        # 1) 手机号命中同租户已有用户：自动建立社交绑定并登录该已有用户
+        # 1) 未绑定时进入账号选择，选择已有账号登录后建立社交绑定
         state1 = create_self_hosted_state(api_client, ww_app)
         login1 = post_signed(
             api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH,
@@ -1591,12 +1690,17 @@ class TestSelfHostedBind:
         )
         body1 = _json(login1)
         assert login1.status_code == 200, body1
-        assert body1["data"]["user"]["id"] == normal_user.id
-        assert body1["data"]["persisted"] is True
+        assert body1["data"]["status"] == "need_account_choice"
+        completed1 = pending_login_existing(
+            api_client, body1["data"]["pending_token"], normal_user.username
+        )
+        params1 = redirect_params(completed1)
+        assert completed1["user"]["id"] == normal_user.id
+        assert params1["persisted"] == ["true"]
         first_social = SocialAccount.objects.get(user=normal_user)
         assert first_social.open_id == f"{CORPID}:zhangsan"
 
-        # 2) 同租户同 CorpID 另一 AgentId 应用直接登录到已有用户
+        # 2) 同租户同 CorpID 另一 AgentId 应用直接登录到已绑定用户
         state2 = create_self_hosted_state(api_client, same_corp_app)
         login_same_corp = post_signed(
             api_client, same_corp_app, SELF_HOSTED_EXCHANGE_PATH,
@@ -1610,7 +1714,7 @@ class TestSelfHostedBind:
             body2["data"]["access_token"]
         )["user_id"] == normal_user.id
 
-        # 3) 不同 CorpID 应用手机号命中已有用户，自动绑定第二个企微身份
+        # 3) 不同 CorpID 应用登录，选择已有账号时因账号已绑定其他企微身份被拒绝
         state3 = create_self_hosted_state(api_client, other_corp_app)
         login2 = post_signed(
             api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
@@ -1618,13 +1722,32 @@ class TestSelfHostedBind:
         )
         body3 = _json(login2)
         assert login2.status_code == 200, body3
-        assert body3["data"]["user"]["id"] == normal_user.id
-        assert SocialAccount.objects.filter(user=normal_user).count() == 2
+        pending_token3 = body3["data"]["pending_token"]
+        conflict = api_client.post(
+            f"/api/v1/public/wecom-login/{pending_token3}/login",
+            {"account": normal_user.username, "password": "test1234", "confirm_bind": True},
+            content_type="application/json",
+        )
+        assert conflict.status_code == 409
+        conflict_body = _json(conflict)
+        assert conflict_body["code"] == -10804
+        assert "请先解绑" in conflict_body["message"]
+        assert SocialAccount.objects.filter(user=normal_user).count() == 1
+
+        # 4) 解绑原企微身份后可重新绑定，并再次直接命中已绑定用户
+        first_social.delete()
+        retry = api_client.post(
+            f"/api/v1/public/wecom-login/{pending_token3}/login",
+            {"account": normal_user.username, "password": "test1234", "confirm_bind": True},
+            content_type="application/json",
+        )
+        assert retry.status_code == 200, _json(retry)
+        assert _json(retry)["data"]["user"]["id"] == normal_user.id
+        assert SocialAccount.objects.filter(user=normal_user).count() == 1
         assert SocialAccount.objects.filter(
             user=normal_user, open_id="ww_other_corp:zhangsan"
         ).exists()
 
-        # 4) 再次通过不同企业应用登录，直接命中已绑定用户
         state4 = create_self_hosted_state(api_client, other_corp_app)
         login_other = post_signed(
             api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
@@ -1949,9 +2072,13 @@ class TestSelfHostedMustChangePassword:
         })
         assert resp.status_code == 200
         data = _json(resp)["data"]
-        assert data["must_change_password"] is True
+        assert data["status"] == "need_account_choice"
+        completed = pending_new_account(api_client, data["pending_token"])
+        params = redirect_params(completed)
+        # 用户自设密码新建账号，不再标记必须改密
+        assert params["must_change_password"] == ["false"]
 
-        user = User.objects.get(id=data["user"]["id"])
+        user = User.objects.get(id=completed["user"]["id"])
         user.must_change_password = False
         user.save(update_fields=["must_change_password"])
 

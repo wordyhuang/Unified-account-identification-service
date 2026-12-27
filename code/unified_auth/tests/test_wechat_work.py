@@ -7,12 +7,14 @@ from urllib.parse import urlparse, parse_qs
 import pytest
 from django.core.cache import cache
 from django.db import connection
+from django.test import Client
 from django.utils import timezone
 
 from apps.accounts.models import SocialAccount, Tenant, User, WeChatWorkAuthState
 from apps.accounts import wechat_work_utils as wtu
 from apps.applications.models import Application
 from apps.audit.models import AuditLog
+from common.errors import ErrorCode
 from common.utils import create_access_token, decode_access_token, generate_refresh_token
 
 CORPID = "ww1234567890"
@@ -153,10 +155,60 @@ def callback(api_client, state, **params):
     return api_client.get(CALLBACK_PATH, query)
 
 
+def _params_with_exchange_code(params):
+    if "exchange_code" in params and "access_token" not in params:
+        from apps.accounts.wechat_work_service import consume_login_exchange_code
+        result = consume_login_exchange_code(params["exchange_code"][0])
+        if result:
+            for key in ("access_token", "refresh_token"):
+                if key in result:
+                    params[key] = [str(result[key])]
+            for key in ("persisted", "created_new_user", "must_change_password"):
+                if key in result:
+                    params[key] = ["true" if result[key] else "false"]
+            if result.get("mismatched_fields"):
+                params["mismatched_fields"] = list(result["mismatched_fields"])
+    return params
+
+
 def location_params(resp):
     location = resp["Location"]
     parsed = urlparse(location)
-    return parsed, parse_qs(parsed.query)
+    return parsed, _params_with_exchange_code(parse_qs(parsed.query))
+
+
+def location_params_from_url(url):
+    parsed = urlparse(url)
+    return parsed, _params_with_exchange_code(parse_qs(parsed.query))
+
+
+def callback_choice_token(resp):
+    """从托管回调 302 地址中提取账号选择页临时凭证"""
+    parsed, query = location_params(resp)
+    assert parsed.path == "/wecom-login/choice"
+    return query["token"][0]
+
+
+def pending_new_account(api_client, token, password="NewPass1234"):
+    resp = api_client.post(
+        f"/api/v1/public/wecom-login/{token}/new-account",
+        {"password": password, "confirm_password": password, "confirm_bind": True},
+        content_type="application/json",
+    )
+    data = _json(resp)
+    assert resp.status_code == 200 and data["code"] == 0, data
+    return location_params_from_url(data["data"]["redirect_url"])
+
+
+def pending_login_existing(api_client, token, account, password="test1234"):
+    resp = api_client.post(
+        f"/api/v1/public/wecom-login/{token}/login",
+        {"account": account, "password": password, "confirm_bind": True},
+        content_type="application/json",
+    )
+    data = _json(resp)
+    assert resp.status_code == 200 and data["code"] == 0, data
+    return location_params_from_url(data["data"]["redirect_url"])
 
 
 # ==================== authorize ====================
@@ -440,8 +492,7 @@ class TestWechatWorkCallbackState:
         _, _, state = authorize_and_state(api_client, ww_app, mode="qr")
         resp = callback(api_client, state, code="abc")
         assert resp.status_code == 302
-        _, params = location_params(resp)
-        assert params["persisted"] == ["true"]
+        assert callback_choice_token(resp)
 
 
 # ==================== callback：失败重定向 ====================
@@ -577,12 +628,20 @@ class TestWechatWorkCallbackErrors:
 
 
 class TestWechatWorkUserResolution:
-    def test_internal_auto_create_base(self, api_client, ww_app, monkeypatch, tenant_default):
+    def test_internal_login_new_account_base(self, api_client, ww_app, monkeypatch, tenant_default):
         fake = patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
         _, _, state = authorize_and_state(api_client, ww_app, state="S")
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        # 未绑定账号不再自动建号，进入账号选择流程
+        assert User.objects.filter(tenant_id=tenant_default.id).count() == 0
+
+        info = api_client.get(f"/api/v1/public/wecom-login/{token}")
+        preview = _json(info)["data"]
+        assert preview["suggested_username"] == "zhangsan"
+
+        _, params = pending_new_account(api_client, token)
         assert params["persisted"] == ["true"]
         assert params["state"] == ["S"]
         access = decode_access_token(params["access_token"][0])
@@ -595,12 +654,11 @@ class TestWechatWorkUserResolution:
         assert user.nickname == "张三"
         assert user.phone == "13800138000"
         assert user.last_login_at is not None
+        assert user.must_change_password is False
+        assert user.check_password("NewPass1234")
         assert params["created_new_user"] == ["true"]
+        assert params["must_change_password"] == ["false"]
         assert "mismatched_fields" not in params
-        assert user.has_usable_password()
-        assert user.password and user.password != ""
-        # 落库密码应为随机密码哈希，而非明文或空值
-        assert not user.password.startswith("13800138000")
         assert access["tenant_id"] == tenant_default.id
         social = SocialAccount.objects.get(provider="wechat_work", open_id=f"{CORPID}:zhangsan")
         assert social.user_id == user.id
@@ -609,6 +667,43 @@ class TestWechatWorkUserResolution:
         assert social.extra_data["identity_type"] == "internal"
         # 未携带 user_ticket → 调用 user/get 详情
         assert any("user/get" in c[1] for c in fake.calls if c[0] == "GET")
+
+    def test_unbound_callback_binds_pending_to_browser(
+        self, api_client, ww_app, monkeypatch, tenant_default
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        _, _, state = authorize_and_state(api_client, ww_app, state="S")
+        resp = callback(api_client, state, code="CODE")
+        assert resp.status_code == 302
+        token = callback_choice_token(resp)
+        morsel = resp.cookies["uais_wecom_pending"]
+        assert morsel.value
+        assert morsel["httponly"]
+        assert morsel["samesite"] == "Lax"
+        assert morsel["path"] == "/"
+
+        # 其他浏览器仅拿到链接无法查看或完成绑定
+        other = Client()
+        blocked_info = other.get(f"/api/v1/public/wecom-login/{token}")
+        assert blocked_info.status_code == 403
+        assert "同一浏览器" in _json(blocked_info)["message"]
+        blocked_bind = other.post(
+            f"/api/v1/public/wecom-login/{token}/new-account",
+            {"password": "NewPass1234", "confirm_password": "NewPass1234", "confirm_bind": True},
+            content_type="application/json",
+        )
+        assert blocked_bind.status_code == 403
+        assert User.objects.filter(tenant_id=tenant_default.id).count() == 0
+
+        # 发起登录的浏览器可看到待绑定企微身份并完成绑定
+        info = api_client.get(f"/api/v1/public/wecom-login/{token}")
+        assert info.status_code == 200
+        assert _json(info)["data"]["wechat_work_identity"]["name"] == "张三"
+        _, params = pending_new_account(api_client, token)
+        assert params["persisted"] == ["true"]
+        assert SocialAccount.objects.filter(
+            provider="wechat_work", open_id=f"{CORPID}:zhangsan"
+        ).exists()
 
     def test_internal_auto_create_assigns_auto_groups(self, api_client, ww_app, monkeypatch,
                                                       tenant_default, tenant_b):
@@ -627,7 +722,8 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app, state="G")
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         assert params["created_new_user"] == ["true"]
         user = User.objects.get(tenant_id=tenant_default.id, username="wangwu")
         assert list(
@@ -662,8 +758,10 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app, scope="snsapi_privateinfo")
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
-        # 手机号命中同租户已有账号时自动建立社交绑定并登录该已有用户
+        token = callback_choice_token(resp)
+        # 未绑定时不自动按手机号匹配，选择「我有账号」登录后建立绑定
+        assert User.objects.filter(tenant_id=tenant_default.id).count() == 1
+        _, params = pending_login_existing(api_client, token, existing.username)
         assert params["persisted"] == ["true"]
         access = decode_access_token(params["access_token"][0])
         assert access["user_id"] == existing.id
@@ -701,6 +799,27 @@ class TestWechatWorkUserResolution:
         user.refresh_from_db()
         assert user.last_login_at is not None
 
+    def test_social_bound_disabled_user_rejected(
+        self, api_client, ww_app, monkeypatch, tenant_default
+    ):
+        user = User.objects.create_user(
+            tenant=tenant_default, username="disabled_social",
+            password="test1234", user_type="internal", status=0,
+        )
+        SocialAccount.objects.create(
+            user=user, provider="wechat_work", open_id=f"{CORPID}:zhangsan",
+        )
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        _, _, state = authorize_and_state(api_client, ww_app, state="S")
+        resp = callback(api_client, state, code="CODE")
+        assert resp.status_code == 302
+        _, params = location_params(resp)
+        assert params["error_code"] == [str(ErrorCode.USER_DISABLED)]
+        assert "access_token" not in params
+        audit = AuditLog.objects.filter(action="wechat_work.login").latest("id")
+        assert audit.detail["result"] == "failure"
+        assert audit.detail["reason"] == "user_disabled"
+
     def test_detail_failure_degrades_gracefully(self, api_client, ww_app, monkeypatch):
         patch_wechat(
             monkeypatch,
@@ -710,7 +829,8 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         assert params["persisted"] == ["true"]
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
         assert user.nickname == "企业微信用户"
@@ -724,7 +844,8 @@ class TestWechatWorkUserResolution:
         )
         _, _, state = authorize_and_state(api_client, ww_app, scope="snsapi_privateinfo")
         resp = callback(api_client, state, code="CODE")
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         assert params["persisted"] == ["true"]
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
         assert user.nickname == "企业微信用户"
@@ -737,7 +858,8 @@ class TestWechatWorkUserResolution:
         )
         _, _, state = authorize_and_state(api_client, ww_app, scope="snsapi_privateinfo")
         resp = callback(api_client, state, code="CODE")
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
         assert user.username == "lisi"
         assert user.nickname == "李四"
@@ -769,7 +891,8 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         assert params["persisted"] == ["true"]
         gettoken_calls = [c for c in fake.calls if c[1].endswith("/cgi-bin/gettoken")]
         assert len(gettoken_calls) == 2
@@ -798,7 +921,8 @@ class TestWechatWorkUserResolution:
         fake = patch_wechat(monkeypatch, userinfo={"errcode": 0, "openid": "oEXT123"})
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         assert params["persisted"] == ["true"]
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
         assert user.user_type == "external"
@@ -820,7 +944,8 @@ class TestWechatWorkUserResolution:
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         # 社交绑定按租户隔离：同 open_id 在其他租户已绑定不影响本租户登录
         assert params["persisted"] == ["true"]
         assert "access_token" in params
@@ -851,7 +976,9 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        # 登录名大小写不敏感匹配已有账号，但需由用户确认登录后绑定
+        _, params = pending_login_existing(api_client, token, "zhangsan")
         assert params["persisted"] == ["true"]
         access = decode_access_token(params["access_token"][0])
         assert access["user_id"] == existing.id
@@ -878,7 +1005,8 @@ class TestWechatWorkUserResolution:
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         assert params["persisted"] == ["true"]
         new_user = User.objects.get(
             id=decode_access_token(params["access_token"][0])["user_id"]
@@ -893,7 +1021,8 @@ class TestWechatWorkUserResolution:
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": long_id})
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         user = User.objects.get(id=decode_access_token(params["access_token"][0])["user_id"])
         assert len(user.username) <= 64
         assert user.username.startswith("u" * 50)
@@ -901,7 +1030,9 @@ class TestWechatWorkUserResolution:
     def test_callback_login_audit_logged(self, api_client, ww_app, monkeypatch, tenant_default):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
         _, _, state = authorize_and_state(api_client, ww_app)
-        callback(api_client, state, code="CODE")
+        resp = callback(api_client, state, code="CODE")
+        token = callback_choice_token(resp)
+        pending_new_account(api_client, token)
         assert AuditLog.objects.filter(
             tenant=tenant_default, action="wechat_work.login"
         ).exists()
@@ -1033,7 +1164,7 @@ class TestPassWithoutPersistCallback:
         }
         assert not User.objects.filter(tenant_id=pass_app.tenant_id).exists()
 
-    def test_no_mobile_auto_create_skips_phone_match(
+    def test_new_account_does_not_auto_match_by_phone(
         self, api_client, ww_app, monkeypatch, tenant_default
     ):
         existing = User.objects.create_user(
@@ -1047,7 +1178,8 @@ class TestPassWithoutPersistCallback:
         )
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         new_id = decode_access_token(params["access_token"][0])["user_id"]
         assert new_id != existing.id
 
@@ -1735,31 +1867,37 @@ class TestAdminWechatWorkConfig:
 
 
 class TestWechatWorkMustChangePassword:
-    def test_hosted_callback_new_user_requires_change(
+    def test_hosted_callback_new_account_user_not_require_change(
         self, api_client, ww_app, monkeypatch
     ):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_new_account(api_client, token)
         assert params["created_new_user"] == ["true"]
-        assert params["must_change_password"] == ["true"]
+        assert params["must_change_password"] == ["false"]
 
     def test_hosted_callback_false_after_password_changed(
         self, api_client, ww_app, monkeypatch, tenant_default
     ):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
         _, _, state = authorize_and_state(api_client, ww_app)
-        assert callback(api_client, state, code="CODE").status_code == 302
+        resp = callback(api_client, state, code="CODE")
+        token = callback_choice_token(resp)
+        pending_new_account(api_client, token)
         User.objects.filter(
             tenant=tenant_default, username="zhangsan"
         ).update(must_change_password=False)
 
+        # 已完成绑定后再次企微登录直接签发令牌，不再进入账号选择
         _, _, state2 = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state2, code="CODE")
         assert resp.status_code == 302
         _, params = location_params(resp)
+        assert params["persisted"] == ["true"]
+        assert params["created_new_user"] == ["false"]
         assert params["must_change_password"] == ["false"]
 
     def test_hosted_callback_existing_user_false(
@@ -1773,7 +1911,8 @@ class TestWechatWorkMustChangePassword:
         _, _, state = authorize_and_state(api_client, ww_app)
         resp = callback(api_client, state, code="CODE")
         assert resp.status_code == 302
-        _, params = location_params(resp)
+        token = callback_choice_token(resp)
+        _, params = pending_login_existing(api_client, token, "zhangsan")
         assert params["created_new_user"] == ["false"]
         assert params["must_change_password"] == ["false"]
 

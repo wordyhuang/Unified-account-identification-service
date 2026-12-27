@@ -278,6 +278,9 @@ class WeChatWorkAuthState(models.Model):
     mode = models.CharField(max_length=32, default="oauth", verbose_name="授权入口 oauth/qr")
     client_state = models.CharField(max_length=256, null=True, blank=True, verbose_name="应用自定义state")
     bind_user_id = models.IntegerField(null=True, blank=True, verbose_name="绑定目标用户ID")
+    browser_token_hash = models.CharField(
+        max_length=64, null=True, blank=True, verbose_name="浏览器绑定令牌哈希"
+    )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")
     used_at = models.DateTimeField(null=True, blank=True, verbose_name="消费时间")
@@ -351,3 +354,93 @@ class WeChatWorkBindTicket(models.Model):
         db_table = "accounts_wechat_work_bind_ticket"
         indexes = [models.Index(fields=["expires_at", "completed_at"])]
         verbose_name = "企业微信托管绑定票据"
+
+
+class WeChatWorkPendingLogin(models.Model):
+    """企业微信登录未绑定账号时的临时凭证（一次性、短 TTL）"""
+    token_hash = models.CharField(max_length=64, unique=True, verbose_name="临时凭证哈希")
+    browser_token_hash = models.CharField(
+        max_length=64, null=True, blank=True, verbose_name="浏览器绑定令牌哈希"
+    )
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE,
+        related_name="wechat_work_pending_logins", verbose_name="租户",
+    )
+    app = models.ForeignKey(
+        "applications.Application", on_delete=models.CASCADE,
+        related_name="wechat_work_pending_logins", verbose_name="应用",
+    )
+    identity_type = models.CharField(max_length=16, verbose_name="身份类型")
+    identity_value = models.CharField(max_length=128, verbose_name="身份值")
+    corpid = models.CharField(max_length=64, blank=True, default="", verbose_name="企业ID")
+    scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
+    login_mode = models.CharField(max_length=32, blank=True, default="", verbose_name="登录模式")
+    detail = CompatibleJSONField(null=True, blank=True, default=dict, verbose_name="企微用户详情")
+    mobile = models.CharField(max_length=32, null=True, blank=True, verbose_name="手机号")
+    redirect_uri = models.CharField(max_length=512, verbose_name="业务回跳地址")
+    client_state = models.CharField(
+        max_length=256, null=True, blank=True, verbose_name="应用自定义state"
+    )
+    flow = models.CharField(max_length=16, default="hosted", verbose_name="登录流程来源")
+    expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")
+    used_at = models.DateTimeField(null=True, blank=True, verbose_name="使用时间")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+
+    class Meta:
+        db_table = "accounts_wechat_work_pending_login"
+        indexes = [models.Index(fields=["expires_at", "used_at"])]
+        verbose_name = "企业微信登录待选择账号凭证"
+
+
+class WeChatWorkPendingBind(models.Model):
+    """企业微信自助绑定待确认凭证（一次性、短 TTL）"""
+    token_hash = models.CharField(max_length=64, unique=True, verbose_name="确认凭证哈希")
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE,
+        related_name="wechat_work_pending_binds", verbose_name="租户",
+    )
+    app = models.ForeignKey(
+        "applications.Application", on_delete=models.CASCADE,
+        related_name="wechat_work_pending_binds", verbose_name="应用",
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE,
+        related_name="wechat_work_pending_binds", verbose_name="用户",
+    )
+    identity = CompatibleJSONField(default=dict, verbose_name="企微身份信息")
+    scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
+    login_mode = models.CharField(max_length=32, blank=True, default="", verbose_name="授权模式")
+    redirect_uri = models.CharField(max_length=512, verbose_name="业务回跳地址")
+    client_state = models.CharField(
+        max_length=256, null=True, blank=True, verbose_name="应用自定义state"
+    )
+    expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")
+    used_at = models.DateTimeField(null=True, blank=True, verbose_name="使用时间")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+
+    class Meta:
+        db_table = "accounts_wechat_work_pending_bind"
+        indexes = [models.Index(fields=["expires_at", "used_at"])]
+        verbose_name = "企业微信自助绑定待确认凭证"
+
+
+class WeChatWorkTokenExchange(models.Model):
+    """企业微信登录一次性交换码（短 TTL，结果加密存储）"""
+    code_hash = models.CharField(max_length=64, unique=True, verbose_name="交换码哈希")
+    app = models.ForeignKey(
+        "applications.Application", on_delete=models.CASCADE,
+        related_name="wechat_work_token_exchanges", verbose_name="应用",
+    )
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE,
+        related_name="wechat_work_token_exchanges", verbose_name="租户",
+    )
+    result_cipher = models.TextField(verbose_name="加密登录结果")
+    expires_at = models.DateTimeField(db_index=True, verbose_name="过期时间")
+    used_at = models.DateTimeField(null=True, blank=True, verbose_name="使用时间")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+
+    class Meta:
+        db_table = "accounts_wechat_work_token_exchange"
+        indexes = [models.Index(fields=["expires_at", "used_at"])]
+        verbose_name = "企业微信登录交换码"

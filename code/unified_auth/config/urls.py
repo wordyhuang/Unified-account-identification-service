@@ -8,8 +8,10 @@ from common.response import api_response, is_api_path
 from apps.admin_panel import views as admin_views
 from apps.invites import views as invites_views
 from apps.accounts import views as accounts_views
+from apps.accounts import wechat_work_pending_views
 from apps.saas import views as saas_views
 from apps.wework import bind_views as wework_bind_views
+from apps.wework import public_views as wework_public_views
 
 
 def admin_panel_index(request):
@@ -73,7 +75,9 @@ urlpatterns = [
 ] + [
     path('invite/<str:code>', invites_views.invite_page, name="invite-page"),
     path('profile-completion/<str:code>', invites_views.completion_page, name="completion-page"),
+    path('wecom-login/choice', wechat_work_pending_views.pending_login_choice_page, name="wecom-login-choice-page"),
     path('wecom-bind/result', invites_views.wecom_bind_result_page, name="wecom-bind-result"),
+    path('wecom-bind/confirm', wework_public_views.bind_confirm_page, name="wecom-bind-confirm"),
     path('wecom-bind/<str:code>', invites_views.wecom_bind_page, name="wecom-bind-page"),
     path('s/<str:short_code>', invites_views.short_link, name="invite-short-link"),
     path('appearance-preview/<str:token>', invites_views.appearance_preview_page, name="appearance-preview"),

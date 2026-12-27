@@ -1,7 +1,7 @@
 import logging
 
 from django.conf import settings
-from django.http import JsonResponse
+from django.http import HttpResponseRedirect, JsonResponse
 
 from apps.applications.models import Application
 from common.errors import ErrorCode, ERROR_MESSAGES
@@ -12,10 +12,13 @@ from .wechat_work_service import (
     ALLOWED_MODES,
     ALLOWED_SCOPES,
     PASS_WITHOUT_PERSIST_HINT,
+    PENDING_BROWSER_COOKIE_NAME,
+    PENDING_LOGIN_TTL_SECONDS,
     WeChatWorkLoginError,
     app_config_complete,
     complete_wechat_work_login,
     get_identity_with_retry,
+    issue_login_exchange_code,
     policy_valid,
     write_login_failure_audit,
 )
@@ -25,7 +28,7 @@ from .wechat_work_utils import (
     consume_state,
     issue_state,
     redirect_with_error,
-    redirect_with_tokens,
+    redirect_with_login_code,
 )
 
 logger = logging.getLogger(__name__)
@@ -154,6 +157,10 @@ def _handle_callback(request, state_record):
         result = complete_wechat_work_login(
             app, tenant, identity, None, access_token,
             state_record.scope, state_record.mode,
+            redirect_uri=state_record.redirect_uri,
+            client_state=state_record.client_state,
+            flow="hosted",
+            bind_browser=True,
         )
     except WeChatWorkLoginError as exc:
         write_login_failure_audit(
@@ -166,12 +173,31 @@ def _handle_callback(request, state_record):
         )
         raise _CallbackError(exc.code, exc.message, detail=exc.detail_data())
 
-    return redirect_with_tokens(
-        state_record, result["access_token"], result["refresh_token"], result["persisted"],
-        created_new_user=result.get("created_new_user", False),
-        mismatched_fields=result.get("mismatched_fields"),
-        must_change_password=result.get("must_change_password", False),
+    if result.get("needs_account_choice"):
+        response = HttpResponseRedirect(
+            request.build_absolute_uri(
+                "/wecom-login/choice?token={}".format(result["pending_token"])
+            )
+        )
+        response["Cache-Control"] = "no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        browser_token = result.get("pending_browser_token")
+        if browser_token:
+            response.set_cookie(
+                PENDING_BROWSER_COOKIE_NAME,
+                browser_token,
+                max_age=PENDING_LOGIN_TTL_SECONDS,
+                httponly=True,
+                samesite="Lax",
+                secure=request.is_secure(),
+                path="/",
+            )
+        return response
+
+    exchange_code = issue_login_exchange_code(
+        app, tenant, state_record.redirect_uri, result
     )
+    return redirect_with_login_code(state_record, exchange_code)
 
 
 class _CallbackError(Exception):
@@ -184,6 +210,7 @@ class _CallbackError(Exception):
 
 def _failure_reason(code):
     return {
+        ErrorCode.USER_DISABLED: "user_disabled",
         ErrorCode.WECHAT_WORK_BINDING_REQUIRED: "binding_required",
         ErrorCode.WECHAT_WORK_AUTH_EXPIRED: "wechat_auth_expired",
         ErrorCode.WECHAT_API_ERROR: "wechat_api_error",

@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-11-25 17:50:00
-> **最后修改时间**: 2026-12-27 10:00:00
-> **当前版本**: V\_1.5
+> **最后修改时间**: 2026-12-27 21:45:00
+> **当前版本**: V\_1.9
 > **适用对象**: 对接本服务的 AI Agent、H5 注册页开发者、接入方前端开发
-> **核心目标**: 提供 `/api/v1/public/*` 公开接口（邀请码自助注册、资料补全码、企业微信绑定码、密码修改页、平台开放注册）的完整定义
-> **文档简略描述**: V\_1.5 新增 §3C 企业微信绑定码接口（`sms` / `start`）与 `/wecom-bind/<code>`、`/wecom-bind/result` 页面说明，短链扩展企业微信绑定码；V\_1.4 密码修改页在强制改密时免原密码
+> **核心目标**: 提供 `/api/v1/public/*` 公开接口（邀请码自助注册、资料补全码、企业微信登录账号选择、企业微信自助绑定身份确认、密码修改页、平台开放注册）的完整定义
+> **文档简略描述**: V\_1.9 安全审计整改：新增 §3D 企业微信自助绑定身份确认页 `/wecom-bind/confirm` 与确认接口 `POST /api/v1/public/wecom-bind/confirm`；3C.2/3C.3 成功回跳 `redirect_url` 改为一次性 `exchange_code`（不再携带 Token，须调用 `POST /api/v1/wework/public/token_exchanges` 换取）；3C.5 未注册手机号与验证码错误统一返回 `-10301`；V\_1.8 按备案限制清理过时/无效说明；§3C 对接统一回调（GET 302 下发 `uais_wecom_pending` Cookie / POST JSON 返回 `choice_url`），3C.1 返回 `wechat_work_identity` 待绑定企微身份，3C.2/3C.3/3C.5 要求 `confirm_bind=true` 显式确认
 
 ***
 
@@ -18,7 +18,8 @@
 - [3. 资料补全码接口](#3-资料补全码接口)
 - [3A. 密码修改页接口](#3a-密码修改页接口)
 - [3B. 平台开放注册接口（SaaS）](#3b-平台开放注册接口saas)
-- [3C. 企业微信绑定码接口](#3c-企业微信绑定码接口)
+- [3C. 企业微信登录账号选择接口](#3c-企业微信登录账号选择接口)
+- [3D. 企业微信自助绑定身份确认接口](#3d-企业微信自助绑定身份确认接口)
 - [4. 页面与短链](#4-页面与短链)
 - [5. 错误码](#5-错误码)
 - [6. 文档版本与变更记录](#6-文档版本与变更记录)
@@ -360,52 +361,87 @@
 
 ***
 
-## 3C. 企业微信绑定码接口
+## 3C. 企业微信登录账号选择接口
 
-管理员在管理后台「凭证码中心」生成企业微信绑定码后，用户扫码或点击短链 `/s/<short_code>` → 302 到 `/wecom-bind/<code>`：
+企业微信扫码 / 企微一键登录时，若该企业微信身份尚未绑定 UAIS 账号，不再自动匹配或自动建号：统一回调 `GET /api/v1/wework/self_hosted/callback` 302 到 `/wecom-login/choice?token=<pending_token>`，`POST` JSON 变体返回 `status=need_account_choice` + `pending_token` + `choice_url`。用户在页面选择「我有账号」或「我没有账号」，通过以下接口完成并回跳（规则见《系统规则清单》§13.4、接口见 [API\_06\_WEWORK.md](./API_06_WEWORK.md) §2.3）。
 
-- `mode=single`（单人绑定）：打开 `/wecom-bind/<code>` 即校验码并签发绑定票据，302 跳 `/wework/bind?ticket=...`，沿用既有密码/短信二次验证流程后完成企业微信授权绑定。
-- `mode=shared`（多人通用）：打开 `/wecom-bind/<code>` 渲染手机号身份验证页，经短信验证身份后签发「已预验证」绑定票据并跳转 `/wework/bind?ticket=...` 确认授权。
-- 授权回调由既有企业微信托管绑定通道 `/wework/bind/callback` 处理，绑定成功后 302 到 `/wecom-bind/result?wework_bind=success...` 结果页。
-- 绑定票据场景按 `User-Agent` 自动选择：含 `wxwork`（企业微信客户端内打开）用 `oauth`，否则用 `qr`（电脑浏览器扫码）。
+临时凭证 `pending_token` 一次性有效、默认 600 秒过期；完成或过期后失效。GET 统一回调在 302 到 `/wecom-login/choice` 时同时下发 HttpOnly Cookie `uais_wecom_pending`（`SameSite=Lax`、`Path=/`、`Secure` 随请求协议、600 秒），将凭证绑定到发起企业微信登录的浏览器：其他浏览器打开链接时以下接口统一返回 403 `-10602`「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」。POST JSON 变体（服务端转发）不下发该 Cookie，依赖页面展示待绑定企业微信身份并显式确认。以下接口响应均带 `Cache-Control: no-store`、`Pragma: no-cache`、`Referrer-Policy: no-referrer`。
 
-### 3C.1 发送身份验证短信 `POST /api/v1/public/wecom-bind/<code>/sms`
+### 3C.1 查询账号选择信息 `GET /api/v1/public/wecom-login/<token>`
 
-仅 `mode=shared` 可用；`mode=single` 返回 400 `-10602`「单人绑定码无需身份验证」。
-
-请求体：
-
-```json
-{ "phone": "13800001111" }
-```
-
-- 校验绑定码有效（无效/停用 `-10701`、过期 `-10702`、次数用尽 `-10703`）、应用企业微信配置可用（否则 400 `-10801` / `-10805`）。
-- 手机号格式错误返回 400 `-10602`；手机号在本租户启用用户中不存在返回 404 `-10101`「该手机号未匹配到本企业用户」。
-- 短信缓存键 `sms:wb:{code}:{phone}`，沿用短信发送的冷却与 IP 限流规则（见规则清单 §9.1）。
-- 成功响应 `data: { "phone": "13800001111" }`。
-
-### 3C.2 验证身份并获取绑定入口 `POST /api/v1/public/wecom-bind/<code>/start`
-
-仅 `mode=shared` 可用。
-
-请求体：
-
-```json
-{ "phone": "13800001111", "sms_code": "123456" }
-```
-
-- 验证码错误 `-10301`、已过期 `-10302`；验证通过后一次性消费验证码。
-- 成功后按绑定码关联的企业微信应用签发绑定票据（`verification_method=sms`、已标记完成短信验证），返回：
+返回 `data`：
 
 ```json
 {
-  "bind_url": "https://uais.example.com/wework/bind?ticket=ww_bind_xxxxxxxx",
-  "expires_in": 900,
-  "scene": "oauth"
+  "app_name": "示例应用",
+  "tenant_name": "示例企业",
+  "suggested_username": "zhangsan",
+  "wechat_work_identity": {
+    "name": "张三",
+    "avatar": "https://wx.qlogo.cn/...",
+    "department": "研发部",
+    "corpid": "ww123456"
+  },
+  "wechat_work_force_bind": false,
+  "expires_in": 582
 }
 ```
 
-- 前端直接跳转 `bind_url`；票据 15 分钟内一次性有效，完成或过期后需重新验证。
+- `suggested_username` 为按企业微信 `userid`/`openid` 生成的系统建议用户名（同租户冲突时自动追加后缀，长度不超过 64）。
+- `wechat_work_identity` 为待绑定的企业微信身份（`name` 取详情姓名，缺省取身份值；`department` 取部门名；`corpid` 取应用企业 ID），页面需展示并要求用户显式确认后才能绑定。
+- 凭证无效/过期/应用已停用或已关闭企业微信登录时返回 400 `-10602`；浏览器与待绑定凭证不匹配时返回 403 `-10602`。
+
+### 3C.2 我有账号：账号密码登录并绑定 `POST /api/v1/public/wecom-login/<token>/login`
+
+请求体：
+
+```json
+{ "account": "zhangsan 或 13800001111", "password": "your_password", "confirm_bind": true }
+```
+
+- 未显式确认绑定（`confirm_bind` 非 `true`）返回 400 `-10602`「请先确认要绑定的企业微信身份」，不消耗凭证。
+- 账号或密码错误统一返回 400 `-10602`「账号或密码错误」，不消耗凭证。
+- 目标账号已绑定其他企业微信身份时返回 409 `-10804`「该账号已绑定其他企业微信，请先解绑后再绑定」，凭证保留可重试。
+- 成功响应 `data: { "redirect_url": "https://app.example.com/callback?exchange_code=<一次性交换码>&state=<业务state>", "user": {...} }`（`redirect_url` 只带一次性 `exchange_code`，**不再携带 Token**；接入端凭 `app_key` + 请求体 `code`（值为 `exchange_code`）调用 `POST /api/v1/wework/public/token_exchanges` 换取 `access_token`/`refresh_token` 等结果，见 [API\_06\_WEWORK.md](./API_06_WEWORK.md) §2.4），并清除 `uais_wecom_pending` Cookie。
+
+### 3C.3 我没有账号：设置密码并新建账号绑定 `POST /api/v1/public/wecom-login/<token>/new-account`
+
+请求体：
+
+```json
+{ "password": "NewPass1234", "confirm_password": "NewPass1234", "confirm_bind": true }
+```
+
+- 未显式确认绑定返回 400 `-10602`「请先确认要绑定的企业微信身份」。
+- 两次密码不一致返回 400 `-10602`「两次输入的密码不一致」；密码须符合当前平台密码策略（长度、数字、大写字母要求），否则 400 `-10602`。
+- 按现有账号落库规则创建用户并绑定企业微信身份：`username` 取系统生成的建议用户名，`nickname`/`phone`/`email`/`department`/`avatar` 取企业微信映射字段，`user_type` 取企业微信身份类型（`internal`/`external`），并应用应用配置的「企业微信自动落库用户组」。新建用户 `must_change_password=false`。
+- 企业微信身份已绑定其他账号时返回 409 `-10804`「该企业微信身份已绑定其他账号，请先解绑后再绑定」。
+- 成功响应同 3C.2（`created_new_user=true`），并写 `wechat_work.bind`、`wechat_work.login` 审计。
+
+### 3C.4 我有账号：发送登录短信 `POST /api/v1/public/wecom-login/<token>/sms/send`
+
+请求体 `{ "phone": "13800001111" }`。手机号未匹配本租户启用用户时不发送但统一返回 `data: { "sent": true }`；短信缓存键 `sms:wl:{pending_id}:{phone}`。
+
+### 3C.5 我有账号：短信验证码登录并绑定 `POST /api/v1/public/wecom-login/<token>/sms/verify`
+
+请求体 `{ "phone": "13800001111", "code": "123456", "confirm_bind": true }`。未显式确认绑定返回 400 `-10602`「请先确认要绑定的企业微信身份」；验证码错误 `-10301`、已过期 `-10302`；未注册手机号与验证码错误统一返回 `-10301`（不泄露手机号是否注册）；成功响应同 3C.2（`created_new_user=false`）。
+
+## 3D. 企业微信自助绑定身份确认接口
+
+自助绑定（`/api/v1/wework/public/bind_sessions` → 统一回调）获取到企业微信身份后不直接落库，而是 302 到确认页或由 POST JSON 返回 `confirm_url`，用户须核对身份并显式确认后才完成绑定（防扫码身份劫持）。
+
+### 3D.1 确认页 `GET /wecom-bind/confirm?token=<确认令牌>`
+
+展示应用/租户名称、脱敏后的企业微信身份（CorpID/UserID/OpenID）与脱敏后的目标 UAIS 账号，提供「确认绑定」「取消」操作；响应带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`。令牌无效/已过期/已使用时返回 400 错误页并提示重新发起绑定。
+
+### 3D.2 确认/取消绑定 `POST /api/v1/public/wecom-bind/confirm`
+
+请求体：`{ "token": "<确认令牌>", "action": "confirm" }`（`action` 可选，默认 `confirm`；取消传 `"cancel"`）。
+
+- 确认令牌一次性、300 秒有效，确认/取消/失败后均不可重放。
+- 确认成功返回 `data: { "status": "bound", "wework_bind": "success", "bound": true, "already_bound": false, "social_account": {...}, "user": {...}, "redirect_url": "https://app.example.com/callback?wework_bind=success&already_bound=false&state=..." }`，并写 `wechat_work.bind` 审计。
+- 取消返回 `data: { "status": "cancelled", "redirect_url": "https://app.example.com/callback?wework_bind=error&wework_bind_code=-10602&wework_bind_message=用户已取消绑定&state=..." }`。
+- 确认失败（绑定冲突 409 `-10804`、账号/应用状态异常 403 `-10102`、企微 API 失败 502 `-10802`、内部错误 500 `-10901`）返回对应错误码与 `message`，`data.redirect_url` 带 `wework_bind=error` 等结果参数供页面跳回接入端；令牌无效/过期/已使用返回 400 `-10602`。
 
 ***
 
@@ -418,9 +454,9 @@
 | `/password-change?ticket=...` | 平台自带密码修改页；带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`                                                                |
 | `/signup`                     | 租户公开注册页（独立页面，与 `/invite/<code>` 邀请注册页并存互不影响）；按 `signup-config` 渲染，关闭时显示不可注册提示                                                       |
 | `/terms`、`/privacy`           | 用户协议 / 隐私政策占位模板页，显示当前协议版本（`PLATFORM_TERMS_VERSION`）                                                                                 |
-| `/s/<short_code>`             | 短链：命中邀请码且绑定应用 → 302 到接入方注册页；未绑定 → 302 到 `/invite/<code>`；命中补全码 → 302 到补全页；命中企业微信绑定码 → 302 到 `/wecom-bind/<code>`；无效返回 404           |
-| `/wecom-bind/<code>`          | 企业微信绑定入口：单人码校验后直接 302 到 `/wework/bind?ticket=...`；多人通用码渲染手机号短信身份验证页；码无效/过期/用尽渲染失败结果页                                                |
-| `/wecom-bind/result`          | 企业微信绑定结果页：读取 `wework_bind`、`already_bound`、`wework_bind_message` 展示成功/失败；带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer` |
+| `/s/<short_code>`             | 短链：命中邀请码且绑定应用 → 302 到接入方注册页；未绑定 → 302 到 `/invite/<code>`；命中补全码 → 302 到补全页；无效返回 404           |
+| `/wecom-login/choice`         | 企业微信登录未绑定账号选择页：`?token=<pending_token>`，展示待绑定企业微信身份与显式确认勾选、「我有账号」（账号密码 / 短信验证码登录后绑定）与「我没有账号」（展示系统生成用户名并设置密码新建绑定），完成后跳转 `redirect_url`；带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer` |
+| `/wecom-bind/confirm`         | 企业微信自助绑定身份确认页：`?token=<确认令牌>`，展示脱敏后的企业微信身份与目标账号，用户显式确认后才完成绑定，取消/过期返回错误回跳；带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer` |
 
 **接入方注册页跳转参数（V\_1.1）**：
 
@@ -444,6 +480,12 @@
 | -10704 | 手机号不在邀请码白名单内                 | 403  |
 | -10705 | 补全会话无效或已过期                   | 401  |
 | -10706 | 改密会话无效或已过期                   | 401  |
+| -10801 | 企业微信应用未配置                    | 400  |
+| -10804 | 企业微信绑定冲突（已绑定其他账号/其他企业微信，需先解绑） | 409  |
+| -10805 | 企业微信登录已关闭                    | 403  |
+| -10301 | 短信验证码错误                      | 400  |
+| -10302 | 短信验证码已过期                     | 400  |
+| -10002 | 登录凭证无效或已过期                       | 401  |
 | -10401 | 请求过于频繁（注册防刷限流 / 改密原密码错误次数超限） | 429  |
 | -10602 | 参数不合法 / 未配置字段 / 缺少必填项        | 400  |
 | -10601 | 缺少必填参数                       | 400  |
@@ -464,6 +506,10 @@
 
 | 版本     | 日期         | 变更说明                                                                                                                                    |
 | ------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| V\_1.9 | 2026-12-27 | 安全审计整改：新增 §3D 企业微信自助绑定身份确认接口（`GET /wecom-bind/confirm`、`POST /api/v1/public/wecom-bind/confirm`，确认令牌一次性 300 秒有效，确认后才落库）；3C.2/3C.3 成功回跳 `redirect_url` 改为一次性交换码 `exchange_code`（不再携带 Token，须调用 `POST /api/v1/wework/public/token_exchanges` 换取）；3C.5 未注册手机号与验证码错误统一返回 `-10301`；页面表新增 `/wecom-bind/confirm` |
+| V\_1.8 | 2026-12-27 | 按备案限制清理过时/无效说明：删除 §3C 企业微信绑定码接口（`/api/v1/public/wecom-bind/*`）及 `/wecom-bind/<code>`、`/wecom-bind/result`、短链绑定码说明（依赖不可用的托管绑定页 `/wework/bind*`）；原 §3D 企业微信登录账号选择接口调整为 §3C，并改为对接统一回调（GET 302 下发 `uais_wecom_pending` Cookie；POST JSON 变体返回 `choice_url` 且不下发 Cookie）；错误码 `-10002` 去除绑定码专用说明 |
+| V\_1.7 | 2026-12-27 | §3D 账号选择安全加固：托管回调 302 时下发 HttpOnly Cookie `uais_wecom_pending` 将 `pending_token` 绑定到发起登录浏览器（其他浏览器返回 403 `-10602`）；3D.1 返回 `wechat_work_identity`（待绑定企微身份姓名/头像/部门/企业 ID）；3D.2/3D.3/3D.5 请求体新增必填 `confirm_bind=true`（缺失返回 400「请先确认要绑定的企业微信身份」）；成功后清除 `uais_wecom_pending` Cookie |
+| V\_1.6 | 2026-12-27 | 按 §13.4 重构企业微信绑定流程：§3C 单人码免登录免二验直接绑定（默认一次性、24 小时有效、页面脱敏目标账号），多人通用码改为先登录 UAIS 再扫码绑定（`/login`、`/sms/send`、`/sms/login`、`/start`）；新增 §3D 企业微信登录未绑定账号选择接口（`/api/v1/public/wecom-login/<token>/*`）与 `/wecom-login/choice` 页面；补充 `-10801/-10804/-10805/-10301/-10302/-10002` 错误码 |
 | V\_1.5 | 2026-12-27 | 新增 §3C 企业微信绑定码接口（`POST /api/v1/public/wecom-bind/<code>/sms`、`/start`）与 `/wecom-bind/<code>`、`/wecom-bind/result` 页面说明；短链支持企业微信绑定码      |
 | V\_1.4 | 2026-12-23 | 密码修改页支持强制改密免原密码：`must_change_password=true` 时 `submit` 的 `old_password` 可省略（提供则仍校验）、平台自带页隐藏原密码输入；改密后原用户 Token 直接恢复使用；更正自带页流程说明          |
 | V\_1.3 | 2026-12-20 | 新增 §3B 平台开放注册接口（signup-config / check-slug / code / signup）与 `/signup`、`/terms`、`/privacy` 页面说明；补充错误码 `-11001~-11007`、`-10205`、`-11101` |

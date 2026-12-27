@@ -13,6 +13,7 @@ from apps.accounts.wechat_work_service import (
     complete_wechat_work_bind,
     complete_wechat_work_login,
     get_identity_with_retry,
+    hash_browser_token,
     policy_valid,
     resolve_js_sdk_url,
     validate_redirect_uri_format,
@@ -81,6 +82,7 @@ def _parse_json_body(raw_body):
 def _failure_reason(code):
     return {
         ErrorCode.PARAM_INVALID: "state_invalid",
+        ErrorCode.USER_DISABLED: "user_disabled",
         ErrorCode.WECHAT_WORK_BINDING_REQUIRED: "binding_required",
         ErrorCode.WECHAT_WORK_AUTH_EXPIRED: "wechat_auth_expired",
         ErrorCode.WECHAT_API_ERROR: "wechat_api_error",
@@ -154,43 +156,41 @@ def _authenticate_bearer_user(request, app):
     return user, None
 
 
-def _login_sessions_impl(request, forced_scene=None, bind_user=None):
-    app = request.signed_app
-    try:
-        body = _parse_json_body(request.raw_body)
-    except ValueError as exc:
-        return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
-
+def _create_login_session(
+    app, body, forced_scene=None, bind_user=None, client_state=None,
+    browser_token=None,
+):
+    """构造自托管登录/绑定会话数据；成功返回 (data, None)，失败返回 (None, error_response)"""
     if "redirect_uri" not in body or body.get("redirect_uri") is None:
-        return _error_response(ErrorCode.PARAM_MISSING, "缺少必要参数: redirect_uri", status=400)
+        return None, _error_response(ErrorCode.PARAM_MISSING, "缺少必要参数: redirect_uri", status=400)
     redirect_uri = body.get("redirect_uri")
     if not validate_redirect_uri_format(redirect_uri):
-        return _error_response(ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400)
+        return None, _error_response(ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400)
 
     scene, error = _resolve_scene(body, forced_scene)
     if error is not None:
-        return error
+        return None, error
     scope, error = _resolve_scope(body, scene)
     if error is not None:
-        return error
+        return None, error
 
     try:
         if not app_config_complete(app):
-            return _error_response(
+            return None, _error_response(
                 ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员", status=400
             )
         js_sdk_url = resolve_js_sdk_url() if scene == "qr" else None
     except SecretDecryptionError:
         logger.error("自托管企业微信登录配置解密失败: app_id=%s", app.id)
-        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+        return None, _error_response(ErrorCode.INTERNAL_ERROR, status=500)
     except WeChatWorkConfigError:
-        return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
+        return None, _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
     if redirect_uri not in (app.callback_urls or []):
-        return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
+        return None, _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     if bind_user is None and not policy_valid(app):
-        return _error_response(ErrorCode.PARAM_INVALID, PASS_WITHOUT_PERSIST_HINT, status=400)
+        return None, _error_response(ErrorCode.PARAM_INVALID, PASS_WITHOUT_PERSIST_HINT, status=400)
 
     corpid = (app.wechat_work_corpid or "").strip()
     agentid = (app.wechat_work_agentid or "").strip()
@@ -205,7 +205,11 @@ def _login_sessions_impl(request, forced_scene=None, bind_user=None):
         redirect_uri=redirect_uri,
         scope=scope,
         mode=mode,
+        client_state=client_state,
         bind_user_id=bind_user_id,
+        browser_token_hash=(
+            hash_browser_token(browser_token) if browser_token else None
+        ),
     )
     data = {
         "scene": scene,
@@ -238,7 +242,37 @@ def _login_sessions_impl(request, forced_scene=None, bind_user=None):
             scope=scope,
             state=state_record.state,
         )
+    return data, None
+
+
+def _login_sessions_impl(request, forced_scene=None, bind_user=None):
+    app = request.signed_app
+    try:
+        body = _parse_json_body(request.raw_body)
+    except ValueError as exc:
+        return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
+    data, error = _create_login_session(
+        app, body, forced_scene=forced_scene, bind_user=bind_user
+    )
+    if error is not None:
+        return error
     return _success_response(data)
+
+
+def _complete_self_hosted_login(
+    app, tenant, code, state_record, bind_browser=False, browser_token_hash=None,
+):
+    """自托管授权码换取 Token 共享核心：取企业微信身份并完成登录"""
+    identity, access_token = get_identity_with_retry(app, code)
+    return complete_wechat_work_login(
+        app, tenant, identity, None, access_token,
+        state_record.scope or "", state_record.mode,
+        redirect_uri=state_record.redirect_uri,
+        client_state=state_record.client_state,
+        flow="self_hosted",
+        bind_browser=bind_browser,
+        browser_token_hash=browser_token_hash,
+    )
 
 
 def _token_exchanges_impl(request):
@@ -290,11 +324,10 @@ def _token_exchanges_impl(request):
         )
 
     login_mode = state_record.mode
-    scope = state_record.scope or ""
     try:
-        identity, access_token = get_identity_with_retry(app, code)
-        result = complete_wechat_work_login(
-            app, tenant, identity, None, access_token, scope, login_mode
+        result = _complete_self_hosted_login(
+            app, tenant, code, state_record,
+            browser_token_hash=state_record.browser_token_hash,
         )
     except WeChatWorkLoginError as exc:
         write_login_failure_audit(tenant, app, _failure_reason(exc.code), login_mode)
@@ -316,6 +349,16 @@ def _token_exchanges_impl(request):
         write_login_failure_audit(tenant, app, "internal_error", login_mode)
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
+    if result.get("needs_account_choice"):
+        token = result["pending_token"]
+        return _success_response({
+            "status": "need_account_choice",
+            "pending_token": token,
+            "choice_url": request.build_absolute_uri(
+                "/wecom-login/choice?token={}".format(token)
+            ),
+            "expires_in": result.get("expires_in", 600),
+        })
     return _success_response(result)
 
 

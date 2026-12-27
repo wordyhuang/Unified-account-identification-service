@@ -933,6 +933,17 @@ def _resolve_wecom_bind_code_app(body, tenant_id):
     return candidates[0], None
 
 
+def _mask_account_name(value):
+    value = (value or "").strip()
+    if not value:
+        return None
+    if len(value) <= 1:
+        return value + "*"
+    if len(value) == 2:
+        return value[0] + "*"
+    return value[0] + "*" * (len(value) - 2) + value[-1]
+
+
 def _wecom_bind_code_serialize(obj, request):
     data = {
         "id": obj.id,
@@ -941,6 +952,7 @@ def _wecom_bind_code_serialize(obj, request):
         "mode": obj.mode,
         "user_id": obj.user_id,
         "username": obj.user.username if obj.user else None,
+        "username_masked": _mask_account_name(obj.user.username) if obj.user else None,
         "app_id": obj.app_id,
         "app_name": obj.app.name if obj.app else None,
         "app_corpid": obj.app.wechat_work_corpid if obj.app else None,
@@ -1017,10 +1029,21 @@ def wechat_work_bind_codes_view(request):
                 raise ValueError
         except (TypeError, ValueError):
             return Response(error(ErrorCode.PARAM_INVALID, message="使用次数上限不合法"), status=400)
+    if mode == "single":
+        # 单人绑定码免登录即可绑定，按一次性凭证管理
+        if max_uses is not None and max_uses != 1:
+            return Response(
+                error(ErrorCode.PARAM_INVALID, message="单人绑定码使用次数上限只能为 1"),
+                status=400,
+            )
+        max_uses = 1
 
     expires_at = _parse_expires_at(body.get("expires_at"))
     if body.get("expires_at") and expires_at is None:
         return Response(error(ErrorCode.PARAM_INVALID, message="有效期格式错误"), status=400)
+    if mode == "single" and expires_at is None:
+        from datetime import timedelta
+        expires_at = timezone.now() + timedelta(hours=24)
 
     remark = str(body.get("remark") or "").strip() or None
     if remark and len(remark) > 255:
@@ -1112,7 +1135,15 @@ def wechat_work_bind_code_detail_view(request, code_id):
 
         if "max_uses" in body:
             raw_max = body.get("max_uses")
-            if raw_max is None or raw_max == "":
+            if obj.mode == "single":
+                if raw_max not in (None, "", 1, "1"):
+                    return Response(
+                        error(ErrorCode.PARAM_INVALID, message="单人绑定码使用次数上限只能为 1"),
+                        status=400,
+                    )
+                obj.max_uses = 1
+                changed.append("max_uses")
+            elif raw_max is None or raw_max == "":
                 obj.max_uses = None
                 changed.append("max_uses")
             else:
@@ -1134,6 +1165,11 @@ def wechat_work_bind_code_detail_view(request, code_id):
             expires_at = _parse_expires_at(body.get("expires_at"))
             if body.get("expires_at") and expires_at is None:
                 return Response(error(ErrorCode.PARAM_INVALID, message="有效期格式错误"), status=400)
+            if obj.mode == "single" and expires_at is None:
+                return Response(
+                    error(ErrorCode.PARAM_INVALID, message="单人绑定码必须设置有效期"),
+                    status=400,
+                )
             obj.expires_at = expires_at
             changed.append("expires_at")
 

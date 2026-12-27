@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>企业微信登录</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            background: linear-gradient(160deg, #eff6ff 0%, #dbeafe 100%);
+            min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px;
+        }
+        .card { background: #fff; border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.08); width: 100%; max-width: 430px; padding: 30px 26px; }
+        h1 { font-size: 20px; color: #1f2937; text-align: center; margin-bottom: 8px; }
+        .meta { text-align: center; color: #6b7280; font-size: 13px; margin-bottom: 20px; }
+        .msg { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; display: none; background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+        .msg.show { display: block; }
+        .msg.ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+        .choices { display: flex; flex-direction: column; gap: 12px; }
+        .choice { width: 100%; padding: 14px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; cursor: pointer; text-align: left; }
+        .choice strong { display: block; font-size: 15px; color: #1f2937; margin-bottom: 4px; }
+        .choice span { font-size: 12.5px; color: #6b7280; }
+        .choice.primary { border-color: #2563eb; background: #eff6ff; }
+        .panel { display: none; }
+        .panel.show { display: block; }
+        .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+        .tab { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; font-size: 13px; }
+        .tab.active { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
+        .field { margin-bottom: 12px; }
+        .field label { display: block; font-size: 13px; color: #374151; margin-bottom: 5px; }
+        .field input { width: 100%; border: 1px solid #d1d5db; border-radius: 8px; padding: 10px 12px; font-size: 15px; outline: none; }
+        .field input:focus { border-color: #2563eb; }
+        .btn { width: 100%; padding: 11px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 15px; cursor: pointer; }
+        .btn:disabled { background: #93c5fd; cursor: not-allowed; }
+        .btn-light { background: #fff; color: #374151; border: 1px solid #d1d5db; margin-top: 10px; }
+        .hint { font-size: 12px; color: #6b7280; margin-top: 8px; line-height: 1.5; }
+        .back { background: none; border: none; color: #2563eb; cursor: pointer; font-size: 13px; margin-bottom: 12px; padding: 0; }
+        .identity { background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+        .identity-label { font-size: 12px; color: #0369a1; margin-bottom: 4px; }
+        .identity-value { font-size: 14px; color: #0f172a; font-weight: 600; word-break: break-all; }
+        .confirm { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: #374151; margin-bottom: 14px; line-height: 1.5; cursor: pointer; }
+        .confirm input { margin-top: 2px; }
+    </style>
+</head>
+<body>
+<div class="card">
+    <h1>企业微信登录</h1>
+    <div class="meta" id="meta">正在加载…</div>
+    <div class="msg" id="msg"></div>
+    <div class="identity" id="identityBox" style="display:none">
+        <div class="identity-label">待绑定的企业微信身份</div>
+        <div class="identity-value" id="wwIdentity"></div>
+    </div>
+    <label class="confirm" id="confirmBox" style="display:none">
+        <input type="checkbox" id="confirmBind">
+        <span>我确认将该企业微信身份绑定到当前操作的账号</span>
+    </label>
+
+    <div class="choices" id="choiceView">
+        <button class="choice primary" onclick="showPanel('loginPanel')">
+            <strong>我有账号</strong>
+            <span>登录已有账号后，绑定当前企业微信身份</span>
+        </button>
+        <button class="choice" onclick="showPanel('newPanel')">
+            <strong>我没有账号</strong>
+            <span>创建一个新账号并绑定当前企业微信身份</span>
+        </button>
+    </div>
+
+    <div class="panel" id="loginPanel">
+        <button class="back" onclick="showPanel('choiceView')">← 返回</button>
+        <div class="tabs">
+            <button class="tab active" id="tabPassword" onclick="switchLoginTab('password')">账号密码登录</button>
+            <button class="tab" id="tabSms" onclick="switchLoginTab('sms')">短信验证码登录</button>
+        </div>
+        <div id="passwordForm">
+            <div class="field"><label>账号</label><input id="account" autocomplete="username" placeholder="用户名或手机号"></div>
+            <div class="field"><label>密码</label><input id="password" type="password" autocomplete="current-password" placeholder="请输入密码"></div>
+            <button class="btn" id="passwordBtn" onclick="loginByPassword()">登录并绑定</button>
+        </div>
+        <div id="smsForm" style="display:none">
+            <div class="field"><label>手机号</label><input id="smsPhone" maxlength="20" placeholder="请输入账号绑定手机号"></div>
+            <div class="field"><label>验证码</label><input id="smsCode" maxlength="6" placeholder="请输入短信验证码"></div>
+            <button class="btn" id="smsSendBtn" onclick="sendSms()">发送验证码</button>
+            <button class="btn btn-light" id="smsLoginBtn" onclick="loginBySms()">登录并绑定</button>
+        </div>
+    </div>
+
+    <div class="panel" id="newPanel">
+        <button class="back" onclick="showPanel('choiceView')">← 返回</button>
+        <div class="field">
+            <label>用户名</label>
+            <input id="suggestedUsername" readonly>
+            <div class="hint">系统为你生成以下用户名，创建后可用于账号密码登录。</div>
+        </div>
+        <div class="field"><label>设置密码</label><input id="newPassword" type="password" autocomplete="new-password" placeholder="请设置登录密码"></div>
+        <div class="field"><label>确认密码</label><input id="newPasswordConfirm" type="password" autocomplete="new-password" placeholder="请再次输入密码"></div>
+        <button class="btn" id="newBtn" onclick="createAccount()">创建账号并绑定</button>
+    </div>
+</div>
+<script>
+const TOKEN = "{{ pending_token|escapejs }}";
+const BASE = "/api/v1/public/wecom-login/" + encodeURIComponent(TOKEN);
+
+function showMsg(text, ok) {
+    const el = document.getElementById("msg");
+    el.textContent = text || "";
+    el.className = "msg" + (text ? " show" : "") + (ok ? " ok" : "");
+}
+function showPanel(id) {
+    ["choiceView", "loginPanel", "newPanel"].forEach(function (pid) {
+        document.getElementById(pid).classList.toggle("show", pid === id);
+    });
+    showMsg("");
+}
+function switchLoginTab(tab) {
+    const isPassword = tab === "password";
+    document.getElementById("passwordForm").style.display = isPassword ? "block" : "none";
+    document.getElementById("smsForm").style.display = isPassword ? "none" : "block";
+    document.getElementById("tabPassword").classList.toggle("active", isPassword);
+    document.getElementById("tabSms").classList.toggle("active", !isPassword);
+}
+function post(path, body) {
+    return fetch(BASE + path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body || {})
+    }).then(function (r) { return r.json(); });
+}
+function handleResult(res, btn) {
+    if (res.code !== 0) {
+        showMsg(res.message || "操作失败");
+        if (btn) btn.disabled = false;
+        return;
+    }
+    if (res.data && res.data.redirect_url) {
+        window.location.href = res.data.redirect_url;
+        return;
+    }
+    showMsg("操作成功", true);
+}
+fetch(BASE).then(function (r) { return r.json(); }).then(function (res) {
+    if (res.code !== 0) {
+        showMsg(res.message || "登录凭证无效或已过期，请重新使用企业微信登录");
+        document.getElementById("meta").textContent = "";
+        document.getElementById("choiceView").style.display = "none";
+        return;
+    }
+    const data = res.data || {};
+    document.getElementById("meta").textContent = (data.app_name || "企业微信应用") + " · " + (data.tenant_name || "");
+    document.getElementById("suggestedUsername").value = data.suggested_username || "";
+    const identity = data.wechat_work_identity || {};
+    const parts = [identity.name || ""];
+    if (identity.department) parts.push(identity.department);
+    if (identity.corpid) parts.push(identity.corpid);
+    document.getElementById("wwIdentity").textContent = parts.filter(Boolean).join(" · ");
+    document.getElementById("identityBox").style.display = "block";
+    document.getElementById("confirmBox").style.display = "flex";
+}).catch(function () {
+    showMsg("网络异常，请稍后重试");
+});
+
+function ensureConfirmed() {
+    if (document.getElementById("confirmBind").checked) return true;
+    showMsg("请先勾选确认要绑定的企业微信身份");
+    return false;
+}
+
+function loginByPassword() {
+    const account = document.getElementById("account").value.trim();
+    const password = document.getElementById("password").value;
+    if (!account || !password) return showMsg("请输入账号和密码");
+    if (!ensureConfirmed()) return;
+    const btn = document.getElementById("passwordBtn");
+    btn.disabled = true;
+    post("/login", {account: account, password: password, confirm_bind: true})
+        .then(function (res) { handleResult(res, btn); })
+        .catch(function () { btn.disabled = false; showMsg("网络异常，请稍后重试"); });
+}
+function sendSms() {
+    const phone = document.getElementById("smsPhone").value.trim();
+    if (!phone) return showMsg("请输入手机号");
+    const btn = document.getElementById("smsSendBtn");
+    btn.disabled = true;
+    post("/sms/send", {phone: phone}).then(function (res) {
+        if (res.code !== 0) {
+            showMsg(res.message || "发送失败");
+            btn.disabled = false;
+            return;
+        }
+        showMsg("验证码已发送", true);
+        btn.textContent = "已发送";
+    }).catch(function () { btn.disabled = false; showMsg("网络异常，请稍后重试"); });
+}
+function loginBySms() {
+    const phone = document.getElementById("smsPhone").value.trim();
+    const code = document.getElementById("smsCode").value.trim();
+    if (!phone || !code) return showMsg("请输入手机号和验证码");
+    if (!ensureConfirmed()) return;
+    const btn = document.getElementById("smsLoginBtn");
+    btn.disabled = true;
+    post("/sms/verify", {phone: phone, code: code, confirm_bind: true})
+        .then(function (res) { handleResult(res, btn); })
+        .catch(function () { btn.disabled = false; showMsg("网络异常，请稍后重试"); });
+}
+function createAccount() {
+    const password = document.getElementById("newPassword").value;
+    const confirm = document.getElementById("newPasswordConfirm").value;
+    if (!password) return showMsg("请输入密码");
+    if (password !== confirm) return showMsg("两次输入的密码不一致");
+    if (!ensureConfirmed()) return;
+    const btn = document.getElementById("newBtn");
+    btn.disabled = true;
+    post("/new-account", {password: password, confirm_password: confirm, confirm_bind: true})
+        .then(function (res) { handleResult(res, btn); })
+        .catch(function () { btn.disabled = false; showMsg("网络异常，请稍后重试"); });
+}
+</script>
+</body>
+</html>

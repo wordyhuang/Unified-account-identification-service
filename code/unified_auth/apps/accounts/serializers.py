@@ -5,6 +5,9 @@ from .models import User, UserProfile
 class LoginSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=64)
     password = serializers.CharField(max_length=256)
+    return_url = serializers.CharField(
+        max_length=512, required=False, allow_blank=True, allow_null=True
+    )
 
 
 class SmsSendSerializer(serializers.Serializer):
@@ -15,6 +18,9 @@ class SmsSendSerializer(serializers.Serializer):
 class SmsLoginSerializer(serializers.Serializer):
     phone = serializers.CharField(max_length=20)
     code = serializers.CharField(max_length=10)
+    return_url = serializers.CharField(
+        max_length=512, required=False, allow_blank=True, allow_null=True
+    )
 
 
 class SmsVerifySerializer(serializers.Serializer):
@@ -28,11 +34,17 @@ class SocialLoginSerializer(serializers.Serializer):
     )
     code = serializers.CharField(max_length=512)
     app_key = serializers.CharField(max_length=64, required=False, allow_null=True)
+    return_url = serializers.CharField(
+        max_length=512, required=False, allow_blank=True, allow_null=True
+    )
 
 
 class WechatLoginSerializer(serializers.Serializer):
     code = serializers.CharField(max_length=512)
     app_key = serializers.CharField(max_length=64, required=False, allow_null=True)
+    return_url = serializers.CharField(
+        max_length=512, required=False, allow_blank=True, allow_null=True
+    )
 
 
 class RefreshSerializer(serializers.Serializer):

@@ -11,7 +11,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
-from apps.accounts.models import WeChatWorkBindTicket
+from apps.accounts.models import SocialAccount, WeChatWorkBindTicket
 from apps.applications.models import Application
 from apps.audit.models import AuditLog
 from apps.wework.bind_channel import hash_token
@@ -267,3 +267,48 @@ def test_other_application_not_affected(ww_app, ww_app_b):
         client, ww_app_b, SELF_HOSTED_LOGIN_PATH, {"redirect_uri": REDIRECT_URI}
     )
     assert resp.status_code == 200
+
+
+def test_bound_user_cannot_login_when_login_disabled(ww_app, tenant_default, normal_user):
+    SocialAccount.objects.create(
+        user=normal_user,
+        tenant=tenant_default,
+        provider="wechat_work",
+        open_id=f"{CORPID}:zhangsan",
+    )
+    _disable(ww_app)
+    client = Client()
+    resp = _post_signed(
+        client, ww_app, SELF_HOSTED_LOGIN_PATH, {"redirect_uri": REDIRECT_URI}
+    )
+    assert resp.status_code == 403
+    assert _json(resp)["code"] == ErrorCode.WECHAT_WORK_LOGIN_DISABLED
+
+    resp = client.get(
+        f"{HOSTED_AUTHORIZE_PATH}?app_key={ww_app.app_key}&redirect_uri={REDIRECT_URI}"
+    )
+    assert resp.status_code == 403
+    assert _json(resp)["code"] == ErrorCode.WECHAT_WORK_LOGIN_DISABLED
+
+
+def test_bound_user_cannot_login_when_app_disabled(ww_app, tenant_default, normal_user):
+    SocialAccount.objects.create(
+        user=normal_user,
+        tenant=tenant_default,
+        provider="wechat_work",
+        open_id=f"{CORPID}:zhangsan",
+    )
+    ww_app.status = False
+    ww_app.save(update_fields=["status"])
+    client = Client()
+    resp = _post_signed(
+        client, ww_app, SELF_HOSTED_LOGIN_PATH, {"redirect_uri": REDIRECT_URI}
+    )
+    assert resp.status_code == 403
+    assert _json(resp)["code"] == ErrorCode.APP_DISABLED
+
+    resp = client.get(
+        f"{HOSTED_AUTHORIZE_PATH}?app_key={ww_app.app_key}&redirect_uri={REDIRECT_URI}"
+    )
+    assert resp.status_code == 403
+    assert _json(resp)["code"] == ErrorCode.APP_DISABLED

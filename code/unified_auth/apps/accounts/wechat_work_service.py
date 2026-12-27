@@ -1,21 +1,33 @@
 import logging
+import hashlib
+import hmac
+import json
 import re
 import secrets
 import string
+from datetime import timedelta
 from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.applications.models import Application
 from apps.users.models import UserGroup, UserGroupMember
 from common.errors import ErrorCode, ERROR_MESSAGES
+from common.field_crypto import SecretDecryptionError, decrypt_value, encrypt_value
 from common.utils import create_access_token, generate_refresh_token, new_session_id
 from common.token_security import register_tenant_session
 from services.quota_service import check_quota
-from .models import SocialAccount, Tenant, User
+from .models import (
+    SocialAccount,
+    Tenant,
+    User,
+    WeChatWorkPendingLogin,
+    WeChatWorkTokenExchange,
+)
 from .wechat_work_utils import (
     WeChatWorkAPIException,
     get_user_detail,
@@ -33,6 +45,10 @@ JS_SDK_URL_PATTERN = re.compile(
     r"^https://wwcdn\.weixin\.qq\.com/node/wework/wwopen/js/wwLogin-[0-9A-Za-z.\-]+\.js$"
 )
 MAX_REDIRECT_URI_LENGTH = 512
+PENDING_LOGIN_TTL_SECONDS = 600
+PENDING_BROWSER_COOKIE_NAME = "uais_wecom_pending"
+LOGIN_STATE_COOKIE_NAME = "uais_wework_login_state"
+TOKEN_EXCHANGE_TTL_SECONDS = 60
 
 
 class WeChatWorkConfigError(Exception):
@@ -55,6 +71,214 @@ def app_config_complete(app):
         and (app.wechat_work_agentid or "").strip()
         and (app.wechat_work_secret or "").strip()
     )
+
+
+def is_wechat_work_login_ready(app):
+    """当前应用是否已启用且具备完整的企业微信登录配置"""
+    if app is None or not app.status or not app.wechat_work_login_enabled:
+        return False
+    try:
+        return app_config_complete(app)
+    except SecretDecryptionError:
+        return False
+
+
+def get_wechat_work_binding(tenant_id, user_id, corpid):
+    """按当前应用 CorpID 精确判断用户是否已绑定企业微信身份"""
+    corpid = (corpid or "").strip()
+    if not corpid:
+        return None
+    return SocialAccount.objects.filter(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        provider="wechat_work",
+        open_id__startswith=f"{corpid}:",
+    ).first()
+
+
+def is_wechat_work_force_bind_required(app, tenant_id, user_id):
+    """应用开启强制绑定且企业微信登录可用时，未绑定本应用 CorpID 的账号需先绑定"""
+    if app is None or not getattr(app, "wechat_work_force_bind", False):
+        return False
+    if not is_wechat_work_login_ready(app):
+        return False
+    corpid = (app.wechat_work_corpid or "").strip()
+    return get_wechat_work_binding(tenant_id, user_id, corpid) is None
+
+
+def _hash_pending_token(raw_token):
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+
+
+def hash_browser_token(raw_token):
+    return _hash_pending_token(raw_token)
+
+
+def _pending_identity(pending):
+    if pending.identity_type == "internal":
+        return {"userid": pending.identity_value}
+    return {"openid": pending.identity_value}
+
+
+def pending_browser_matches(pending, raw_browser_token):
+    """待绑定凭证是否与发起登录的浏览器匹配（未绑定浏览器的凭证直接放行）"""
+    if not pending.browser_token_hash:
+        return True
+    if not raw_browser_token:
+        return False
+    return hmac.compare_digest(
+        _hash_pending_token(raw_browser_token), pending.browser_token_hash
+    )
+
+
+def create_pending_wechat_login(
+    app, tenant, identity_type, identity_value, corpid, detail, mobile,
+    scope, login_mode, redirect_uri, client_state, flow, browser_token=None,
+    browser_token_hash=None,
+):
+    raw_token = secrets.token_urlsafe(32)
+    resolved_browser_hash = browser_token_hash or (
+        _hash_pending_token(browser_token) if browser_token else None
+    )
+    pending = WeChatWorkPendingLogin.objects.create(
+        token_hash=_hash_pending_token(raw_token),
+        browser_token_hash=resolved_browser_hash,
+        tenant=tenant,
+        app=app,
+        identity_type=identity_type,
+        identity_value=identity_value,
+        corpid=corpid or "",
+        scope=scope or "",
+        login_mode=login_mode or "",
+        detail=detail or {},
+        mobile=mobile,
+        redirect_uri=redirect_uri or "",
+        client_state=client_state,
+        flow=flow or "hosted",
+        expires_at=timezone.now() + timedelta(seconds=PENDING_LOGIN_TTL_SECONDS),
+    )
+    return pending, raw_token
+
+
+def get_valid_pending_login(raw_token):
+    if not raw_token:
+        return None
+    pending = WeChatWorkPendingLogin.objects.filter(
+        token_hash=_hash_pending_token(raw_token),
+        used_at__isnull=True,
+        expires_at__gt=timezone.now(),
+    ).select_related("app", "tenant").first()
+    if pending is None:
+        return None
+    if not is_wechat_work_login_ready(pending.app) or not pending.tenant.status:
+        return None
+    return pending
+
+
+def issue_login_exchange_code(app, tenant, redirect_uri, result):
+    """签发一次性登录交换码，避免 Token 通过浏览器 URL 传递"""
+    raw_code = secrets.token_urlsafe(32)
+    WeChatWorkTokenExchange.objects.create(
+        code_hash=_hash_pending_token(raw_code),
+        app=app,
+        tenant=tenant,
+        result_cipher=encrypt_value(json.dumps(result, ensure_ascii=False)),
+        expires_at=timezone.now() + timedelta(seconds=TOKEN_EXCHANGE_TTL_SECONDS),
+    )
+    return raw_code
+
+
+def consume_login_exchange_code(raw_code, app_id=None):
+    """原子消费一次性登录交换码，返回解密后的登录结果；无效/过期返回 None"""
+    if not raw_code:
+        return None
+    now = timezone.now()
+    filters = {
+        "code_hash": _hash_pending_token(raw_code),
+        "used_at__isnull": True,
+        "expires_at__gt": now,
+    }
+    if app_id is not None:
+        filters["app_id"] = app_id
+    updated = WeChatWorkTokenExchange.objects.filter(**filters).update(used_at=now)
+    if updated != 1:
+        return None
+    record = WeChatWorkTokenExchange.objects.filter(
+        code_hash=_hash_pending_token(raw_code)
+    ).first()
+    if record is None:
+        return None
+    try:
+        return json.loads(decrypt_value(record.result_cipher))
+    except Exception as exc:
+        logger.warning("登录交换码结果解密失败: %s", type(exc).__name__)
+        return None
+
+
+def get_pending_login_for_update(pending):
+    """校验待绑定凭证对应应用/租户状态，不满足时抛出业务错误"""
+    if not pending.tenant.status:
+        raise WeChatWorkLoginError(ErrorCode.TENANT_DISABLED, http_status=403)
+    if not pending.app.status:
+        raise WeChatWorkLoginError(ErrorCode.APP_DISABLED, http_status=403)
+    if not pending.app.wechat_work_login_enabled:
+        raise WeChatWorkLoginError(ErrorCode.WECHAT_WORK_LOGIN_DISABLED, http_status=403)
+    try:
+        if not app_config_complete(pending.app):
+            raise WeChatWorkLoginError(
+                ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员", 400
+            )
+    except SecretDecryptionError:
+        raise WeChatWorkLoginError(ErrorCode.INTERNAL_ERROR, http_status=500)
+
+
+def pending_login_preview(pending):
+    """返回账号选择/新建设密页面所需的展示信息"""
+    detail = pending.detail or {}
+    return {
+        "app_name": pending.app.name,
+        "tenant_name": pending.tenant.name,
+        "suggested_username": _unique_username_in_tenant(
+            pending.tenant_id, pending.identity_value
+        ),
+        "wechat_work_identity": {
+            "name": detail.get("name") or pending.identity_value,
+            "avatar": detail.get("avatar") or "",
+            "department": detail.get("department_name") or "",
+            "corpid": pending.corpid or (pending.app.wechat_work_corpid or ""),
+        },
+        "wechat_work_force_bind": bool(pending.app.wechat_work_force_bind),
+        "expires_in": max(
+            0, int((pending.expires_at - timezone.now()).total_seconds())
+        ),
+    }
+
+
+def _validate_new_password(password):
+    if not isinstance(password, str) or not password:
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID, "请输入密码", http_status=400
+        )
+    from apps.saas.services import get_password_policy
+    policy = get_password_policy()
+    if len(password) < policy["min_length"]:
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID,
+            f"密码长度不能少于 {policy['min_length']} 位",
+            http_status=400,
+        )
+    if len(password) > 128:
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID, "密码长度不能超过 128 位", http_status=400
+        )
+    if policy["require_digit"] and not re.search(r"\d", password):
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID, "密码必须包含数字", http_status=400
+        )
+    if policy["require_upper"] and not re.search(r"[A-Z]", password):
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID, "密码必须包含大写字母", http_status=400
+        )
 
 
 def policy_valid(app):
@@ -274,6 +498,7 @@ def _assign_auto_groups(tenant_id, user, auto_group_ids):
 def _create_user_and_social(
     tenant, corpid, identity, identity_type, identity_value,
     detail, scope, mobile, social_open_id, auto_group_ids=None,
+    password=None, must_change_password=True,
 ):
     username = _unique_username_in_tenant(tenant.id, identity_value)
     profile = _mapped_user_profile(identity_value, identity_type, detail, mobile)
@@ -283,8 +508,8 @@ def _create_user_and_social(
             user = User.objects.create_user(
                 tenant=tenant,
                 username=username,
-                password=_generate_policy_password(),
-                must_change_password=True,
+                password=password or _generate_policy_password(),
+                must_change_password=must_change_password,
                 nickname=profile["nickname"],
                 avatar=profile["avatar"],
                 department=profile["department"],
@@ -388,57 +613,10 @@ def _build_transient_result(
     }
 
 
-def complete_wechat_work_login(
-    app, tenant, identity, detail, access_token, scope, login_mode,
-    request_meta=None,
+def _issue_user_login_result(
+    app, tenant, user, identity_type, identity_value, detail, mobile,
+    created_new_user, login_mode,
 ):
-    """自托管与托管模式共享的登录完成逻辑：匹配/创建用户并签发应用绑定 Token"""
-    corpid = (app.wechat_work_corpid or "").strip()
-    identity_type, identity_value = resolve_identity(identity)
-    if identity_type == "internal" and detail is None:
-        detail = get_user_detail(
-            access_token, identity_value, identity.get("user_ticket")
-        )
-    detail = detail or {}
-    mobile = (detail.get("mobile") or None) if identity_type == "internal" else None
-
-    social_open_id = f"{corpid}:{identity_value}"
-    social = SocialAccount.objects.filter(
-        tenant_id=tenant.id,
-        provider="wechat_work",
-        open_id=social_open_id,
-    ).select_related("user").first()
-
-    created_new_user = False
-    if social:
-        _save_social_identity_type(social, identity_type)
-        user = social.user
-    elif app.unpersisted_user_policy == "pass_without_persist":
-        _write_login_audit(
-            tenant, None, identity_type, False,
-            result="success", reason="", login_mode=login_mode,
-            app_id=app.id, app_key=app.app_key,
-        )
-        return _build_transient_result(
-            app, tenant, identity_type, identity_value, detail, mobile, login_mode
-        )
-    else:
-        existing_user = _find_existing_user_for_wechat_work(
-            tenant.id, identity_value, mobile
-        )
-        if existing_user is not None:
-            user = _bind_social_account_to_user(
-                tenant, existing_user, corpid, identity, identity_type, scope,
-                social_open_id,
-            )
-        else:
-            user = _create_user_and_social(
-                tenant, corpid, identity, identity_type, identity_value,
-                detail, scope, mobile, social_open_id,
-                auto_group_ids=app.wechat_work_auto_group_ids,
-            )
-            created_new_user = True
-
     if created_new_user:
         mismatched_fields = []
     else:
@@ -485,6 +663,181 @@ def complete_wechat_work_login(
             "user_type": user.user_type,
         },
     }
+
+
+def complete_wechat_work_login(
+    app, tenant, identity, detail, access_token, scope, login_mode,
+    request_meta=None, redirect_uri=None, client_state=None, flow="hosted",
+    bind_browser=False, browser_token_hash=None,
+):
+    """自托管与托管模式共享的登录完成逻辑：已有绑定直接登录；未绑定进入账号选择流程"""
+    corpid = (app.wechat_work_corpid or "").strip()
+    identity_type, identity_value = resolve_identity(identity)
+    if identity_type == "internal" and detail is None:
+        detail = get_user_detail(
+            access_token, identity_value, identity.get("user_ticket")
+        )
+    detail = detail or {}
+    mobile = (detail.get("mobile") or None) if identity_type == "internal" else None
+
+    social_open_id = f"{corpid}:{identity_value}"
+    social = SocialAccount.objects.filter(
+        tenant_id=tenant.id,
+        provider="wechat_work",
+        open_id=social_open_id,
+    ).select_related("user").first()
+
+    if social:
+        user = social.user
+        if user.status != 1:
+            raise WeChatWorkLoginError(
+                ErrorCode.USER_DISABLED, "账号已被禁用", http_status=403
+            )
+        _save_social_identity_type(social, identity_type)
+        return _issue_user_login_result(
+            app, tenant, user, identity_type, identity_value, detail, mobile,
+            False, login_mode,
+        )
+    if app.unpersisted_user_policy == "pass_without_persist":
+        _write_login_audit(
+            tenant, None, identity_type, False,
+            result="success", reason="", login_mode=login_mode,
+            app_id=app.id, app_key=app.app_key,
+        )
+        return _build_transient_result(
+            app, tenant, identity_type, identity_value, detail, mobile, login_mode
+        )
+
+    raw_browser_token = secrets.token_urlsafe(32) if bind_browser else None
+    _pending, raw_token = create_pending_wechat_login(
+        app, tenant, identity_type, identity_value, corpid, detail, mobile,
+        scope, login_mode, redirect_uri, client_state, flow,
+        browser_token=raw_browser_token,
+        browser_token_hash=browser_token_hash,
+    )
+    result = {
+        "needs_account_choice": True,
+        "pending_token": raw_token,
+        "expires_in": PENDING_LOGIN_TTL_SECONDS,
+    }
+    if raw_browser_token:
+        result["pending_browser_token"] = raw_browser_token
+    return result
+
+
+def _consume_pending_login(pending):
+    updated = WeChatWorkPendingLogin.objects.filter(
+        pk=pending.pk, used_at__isnull=True, expires_at__gt=timezone.now(),
+    ).update(used_at=timezone.now())
+    if not updated:
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID, "绑定请求已失效，请重新登录企业微信", http_status=400
+        )
+
+
+def _release_pending_login(pending):
+    """后续步骤失败时释放已消费的临时凭证，允许用户修正后重试"""
+    try:
+        WeChatWorkPendingLogin.objects.filter(pk=pending.pk).update(used_at=None)
+    except Exception as exc:
+        logger.warning("释放企微登录临时凭证失败: %s", type(exc).__name__)
+
+
+def complete_pending_wechat_login_with_existing_account(pending, account, password):
+    """企微登录未绑定：选择已有账号，账号密码登录成功后绑定并签发 Token"""
+    get_pending_login_for_update(pending)
+    account = (account or "").strip()
+    password = password or ""
+    if not account or not password:
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID, "请输入账号和密码", http_status=400
+        )
+    user = User.objects.filter(
+        Q(username__iexact=account) | Q(phone=account),
+        tenant_id=pending.tenant_id,
+        status=1,
+    ).first()
+    if user is None or not user.has_usable_password() or not user.check_password(password):
+        raise WeChatWorkLoginError(
+            ErrorCode.PARAM_INVALID, "账号或密码错误", http_status=400
+        )
+    return complete_pending_wechat_login_for_user(pending, user)
+
+
+def complete_pending_wechat_login_for_user(pending, user):
+    """已确认 UAIS 用户身份（密码或短信验证通过）后完成绑定与登录"""
+    get_pending_login_for_update(pending)
+    identity = _pending_identity(pending)
+    _consume_pending_login(pending)
+    try:
+        complete_wechat_work_bind(
+            pending.app, pending.tenant, user, identity,
+            pending.scope, pending.login_mode,
+        )
+        return _issue_user_login_result(
+            pending.app, pending.tenant, user,
+            pending.identity_type, pending.identity_value,
+            pending.detail or {}, pending.mobile, False, pending.login_mode,
+        )
+    except Exception:
+        _release_pending_login(pending)
+        raise
+
+
+def complete_pending_wechat_login_with_new_account(pending, password):
+    """企微登录未绑定：选择没有账号，用户设密后按现有落库规则创建并绑定"""
+    get_pending_login_for_update(pending)
+    _validate_new_password(password)
+    corpid = (pending.corpid or pending.app.wechat_work_corpid or "").strip()
+    identity = _pending_identity(pending)
+    social_open_id = f"{corpid}:{pending.identity_value}"
+    detail = pending.detail or {}
+    existing = SocialAccount.objects.filter(
+        tenant_id=pending.tenant_id,
+        provider="wechat_work",
+        open_id=social_open_id,
+    ).first()
+    if existing is not None:
+        raise WeChatWorkLoginError(
+            ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+            "该企业微信身份已绑定其他账号，请先解绑后再绑定",
+            http_status=409,
+        )
+    _consume_pending_login(pending)
+    try:
+        user = _create_user_and_social(
+            pending.tenant, corpid, identity, pending.identity_type,
+            pending.identity_value, detail, pending.scope, pending.mobile,
+            social_open_id,
+            auto_group_ids=pending.app.wechat_work_auto_group_ids,
+            password=password, must_change_password=False,
+        )
+        social = SocialAccount.objects.filter(
+            tenant_id=pending.tenant_id,
+            provider="wechat_work",
+            open_id=social_open_id,
+        ).first()
+        if social is not None:
+            write_social_binding_audit(
+                pending.tenant_id, user.id, user.nickname or user.username,
+                "wechat_work.bind", social=social,
+                detail={
+                    "result": "success",
+                    "already_bound": False,
+                    "created_new_user": True,
+                    "login_mode": pending.login_mode,
+                    "app_id": pending.app_id,
+                    "app_key": pending.app.app_key,
+                },
+            )
+        return _issue_user_login_result(
+            pending.app, pending.tenant, user,
+            pending.identity_type, pending.identity_value, detail,
+            pending.mobile, True, pending.login_mode,
+        )
+    except Exception:
+        _release_pending_login(pending)
+        raise
 
 
 def serialize_social_account(social):
@@ -540,13 +893,21 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
         if existing.user_id != user.id:
             raise WeChatWorkLoginError(
                 ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
-                "该企业微信身份已绑定其他账号，请联系管理员处理",
+                "该企业微信身份已绑定其他账号，请先解绑后再绑定",
                 http_status=409,
             )
         _save_social_identity_type(existing, identity_type)
         social = existing
         already_bound = True
     else:
+        if SocialAccount.objects.filter(
+            tenant_id=tenant.id, user=user, provider="wechat_work",
+        ).exclude(open_id=social_open_id).exists():
+            raise WeChatWorkLoginError(
+                ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+                "该账号已绑定其他企业微信，请先解绑后再绑定",
+                http_status=409,
+            )
         try:
             with transaction.atomic():
                 social = SocialAccount.objects.create(
@@ -572,7 +933,7 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
             if social.user_id != user.id:
                 raise WeChatWorkLoginError(
                     ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
-                    "该企业微信身份已绑定其他账号，请联系管理员处理",
+                    "该企业微信身份已绑定其他账号，请先解绑后再绑定",
                     http_status=409,
                 )
             _save_social_identity_type(social, identity_type)

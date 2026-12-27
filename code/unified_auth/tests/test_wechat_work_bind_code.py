@@ -11,6 +11,7 @@ from apps.accounts.models import SocialAccount, User, WeChatWorkAuthState, WeCha
 from apps.applications.models import Application
 from apps.audit.models import AuditLog
 from apps.invites.models import WeChatWorkBindCode
+from common.errors import ErrorCode
 
 CORPID = "ww1234567890"
 AGENTID = "1000002"
@@ -61,8 +62,10 @@ def _make_code(tenant, app, user=None, mode="single", **overrides):
         "code": "w" * 32,
         "short_code": "wcom1234",
         "mode": mode,
-        "max_uses": None,
-        "expires_at": None,
+        "max_uses": 1 if mode == "single" else None,
+        "expires_at": (
+            timezone.now() + timedelta(hours=24) if mode == "single" else None
+        ),
         "status": 1,
         "remark": "测试绑定码",
     }
@@ -145,6 +148,10 @@ class TestWechatWorkBindCodeAdmin:
         assert data["app_corpid"] == CORPID
         assert data["status"] == 1
         assert data["used_count"] == 0
+        assert data["max_uses"] == 1
+        assert data["expires_at"] is not None
+        assert data["username_masked"] and "*" in data["username_masked"]
+        assert data["username_masked"] != normal_user.username
         assert "/s/" in data["short_url"]
         assert len(data["code"]) == 32
         assert AuditLog.objects.filter(
@@ -366,7 +373,7 @@ class TestWechatWorkBindCodeAdmin:
         single_code.save(update_fields=["used_count"])
         resp = api_client.patch(
             f"{ADMIN_API}/{single_code.id}",
-            {"max_uses": 1},
+            {"max_uses": 5},
             content_type="application/json",
             **staff_auth_headers,
         )
@@ -379,7 +386,15 @@ class TestWechatWorkBindCodeAdmin:
             **staff_auth_headers,
         )
         assert resp.status_code == 200
-        assert _json(resp)["data"]["max_uses"] is None
+        assert _json(resp)["data"]["max_uses"] == 1
+        resp = api_client.patch(
+            f"{ADMIN_API}/{single_code.id}",
+            {"expires_at": None},
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 400
+        assert _json(resp)["code"] == -10602
         assert AuditLog.objects.filter(
             tenant=tenant_default,
             action="admin.wechat_work_bind_code.update",
@@ -509,6 +524,27 @@ class TestWechatWorkBindPublic:
         assert resp.status_code == 400
         assert "绑定码无效或已停用" in resp.content.decode("utf-8")
 
+    def test_legacy_single_code_without_expiry_or_limit_rejected(
+        self, api_client, tenant_default, ww_app, normal_user
+    ):
+        legacy = _make_code(
+            tenant_default, ww_app, user=normal_user, mode="single",
+            code="j" * 32, short_code="wcomj001",
+            max_uses=None, expires_at=None,
+        )
+        resp = api_client.get(f"/wecom-bind/{legacy.code}")
+        assert resp.status_code == 400
+        assert "单人绑定码已失效" in resp.content.decode("utf-8")
+
+        unlimited = _make_code(
+            tenant_default, ww_app, user=normal_user, mode="single",
+            code="l" * 32, short_code="wcoml001",
+            max_uses=5, expires_at=timezone.now() + timedelta(hours=1),
+        )
+        resp = api_client.get(f"/wecom-bind/{unlimited.code}")
+        assert resp.status_code == 400
+        assert "单人绑定码已失效" in resp.content.decode("utf-8")
+
     def test_single_code_disabled_user_rejected(
         self, api_client, tenant_default, ww_app, disabled_user
     ):
@@ -520,15 +556,36 @@ class TestWechatWorkBindPublic:
         assert resp.status_code == 400
         assert "绑定用户已被禁用" in resp.content.decode("utf-8")
 
-    def test_shared_code_page_renders_identity_verify_page(self, api_client, shared_code):
+    def test_shared_code_page_renders_login_page(self, api_client, shared_code):
         resp = api_client.get(f"/wecom-bind/{shared_code.code}")
         assert resp.status_code == 200
         html = resp.content.decode("utf-8")
         assert "企业微信绑定" in html
-        assert "身份验证" in html
+        assert "账号密码登录" in html
+        assert "短信验证码登录" in html
         assert shared_code.code in html
         assert resp["Cache-Control"] == "no-store"
         assert WeChatWorkBindTicket.objects.count() == 0
+
+    def test_single_code_ticket_preverified_and_masked_account(
+        self, api_client, single_code, normal_user
+    ):
+        resp = api_client.get(f"/wecom-bind/{single_code.code}")
+        assert resp.status_code == 302
+        ticket = WeChatWorkBindTicket.objects.get()
+        assert ticket.verified_at is not None
+        assert ticket.verification_method == "single_code"
+        parsed = urlparse(resp["Location"])
+        enter = api_client.get(f"{parsed.path}?{parsed.query}")
+        assert enter.status_code == 302
+        page = api_client.get("/wework/bind")
+        assert page.status_code == 200
+        html = page.content.decode("utf-8")
+        assert "前往企业微信授权绑定" in html
+        assert "密码验证" not in html
+        assert "绑定账号" in html
+        assert normal_user.username not in html
+        assert "*" in html
 
 
 class TestWechatWorkBindSharedSms:
@@ -552,57 +609,84 @@ class TestWechatWorkBindSharedSms:
         monkeypatch.setattr("apps.accounts.views.send_sms", fake_send_sms)
         return sent
 
-    def test_sms_rejects_single_code(self, api_client, single_code):
+    def test_sms_send_rejects_single_code(self, api_client, single_code):
         resp = api_client.post(
-            f"/api/v1/public/wecom-bind/{single_code.code}/sms",
+            f"/api/v1/public/wecom-bind/{single_code.code}/sms/send",
             {"phone": "13800138000"},
             content_type="application/json",
         )
         assert resp.status_code == 400
         assert _json(resp)["code"] == -10602
+        assert "单人绑定码无需登录" in _json(resp)["message"]
 
-    def test_sms_requires_valid_phone_and_known_user(self, api_client, shared_code):
+    def test_sms_send_hides_unknown_phone_and_validates_format(
+        self, api_client, shared_code
+    ):
+        # 未注册手机号不发送短信，但返回成功避免枚举
         resp = api_client.post(
-            f"/api/v1/public/wecom-bind/{shared_code.code}/sms",
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/send",
             {"phone": "13800138000"},
             content_type="application/json",
         )
-        assert resp.status_code == 404
-        assert _json(resp)["code"] == -10101
+        assert resp.status_code == 200
+        assert _json(resp)["code"] == 0
+        unknown_cache_key = f"sms:wbl:{shared_code.code}:13800138000"
+        unknown_code = cache.get(unknown_cache_key)
+        assert unknown_code
+        wrong_unknown = "000000" if unknown_code != "000000" else "111111"
+        bad_unknown = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/login",
+            {"phone": "13800138000", "code": wrong_unknown},
+            content_type="application/json",
+        )
+        assert bad_unknown.status_code == 400
+        assert _json(bad_unknown)["code"] == ErrorCode.SMS_CODE_INVALID
 
         resp = api_client.post(
-            f"/api/v1/public/wecom-bind/{shared_code.code}/sms",
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/send",
             {"phone": "abc"},
             content_type="application/json",
         )
         assert resp.status_code == 400
         assert _json(resp)["code"] == -10602
 
-    def test_sms_send_and_start_preverified_ticket(
+    def test_sms_login_and_start_preverified_ticket(
         self, api_client, shared_code, normal_user, sms_ready
     ):
         resp = api_client.post(
-            f"/api/v1/public/wecom-bind/{shared_code.code}/sms",
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/send",
             {"phone": "13800138000"},
             content_type="application/json",
         )
         assert resp.status_code == 200
         assert _json(resp)["code"] == 0
         sms_code = sms_ready["code"]
-        assert cache.get(f"sms:wb:{shared_code.code}:13800138000") == sms_code
+        cache_key = f"sms:wbl:{shared_code.code}:13800138000"
+        assert cache.get(cache_key) == sms_code
 
         wrong = "000000" if sms_code != "000000" else "111111"
         resp = api_client.post(
-            f"/api/v1/public/wecom-bind/{shared_code.code}/start",
-            {"phone": "13800138000", "sms_code": wrong},
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/login",
+            {"phone": "13800138000", "code": wrong},
             content_type="application/json",
         )
         assert resp.status_code == 400
         assert _json(resp)["code"] == -10301
 
         resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/login",
+            {"phone": "13800138000", "code": sms_code},
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+        assert _json(resp)["data"]["user_id"] == normal_user.id
+        # 验证码一次性消费
+        assert cache.get(cache_key) is None
+        assert api_client.cookies.get("uais_wecom_bind_login")
+
+        resp = api_client.post(
             f"/api/v1/public/wecom-bind/{shared_code.code}/start",
-            {"phone": "13800138000", "sms_code": sms_code},
+            {},
             content_type="application/json",
         )
         assert resp.status_code == 200
@@ -610,14 +694,12 @@ class TestWechatWorkBindSharedSms:
         assert data["scene"] == "qr"
         assert data["expires_in"] == 900
         assert "/wework/bind?ticket=ww_bind_" in data["bind_url"]
-        # 验证码一次性消费
-        assert cache.get(f"sms:wb:{shared_code.code}:13800138000") is None
 
         ticket = WeChatWorkBindTicket.objects.get()
         assert ticket.user_id == normal_user.id
         assert ticket.bind_code_id == shared_code.id
         assert ticket.verified_at is not None
-        assert ticket.verification_method == "sms"
+        assert ticket.verification_method == "login"
 
         # 预验证票据打开托管绑定页应直接进入确认态，无需再次密码验证
         parsed = urlparse(data["bind_url"])
@@ -629,24 +711,78 @@ class TestWechatWorkBindSharedSms:
         assert "前往企业微信授权绑定" in html
         assert "密码验证" not in html
 
-    def test_start_without_code_cached(self, api_client, shared_code, sms_ready):
+    def test_sms_login_without_code_cached(self, api_client, shared_code, sms_ready):
         resp = api_client.post(
-            f"/api/v1/public/wecom-bind/{shared_code.code}/start",
-            {"phone": "13800138000", "sms_code": "123456"},
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/login",
+            {"phone": "13800138000", "code": "123456"},
             content_type="application/json",
         )
         assert resp.status_code == 400
         assert _json(resp)["code"] == -10302
 
+    def test_password_login_and_start(self, api_client, shared_code, normal_user):
+        # 未登录不能直接 start
+        resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/start",
+            {},
+            content_type="application/json",
+        )
+        assert resp.status_code == 401
+        assert _json(resp)["code"] == -10002
+
+        resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/login",
+            {"account": normal_user.username, "password": "wrong-password"},
+            content_type="application/json",
+        )
+        assert resp.status_code == 400
+        assert _json(resp)["code"] == -10602
+
+        resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/login",
+            {"account": normal_user.username, "password": "test1234"},
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+        assert _json(resp)["data"]["user_id"] == normal_user.id
+        assert api_client.cookies.get("uais_wecom_bind_login")
+
+        resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/start",
+            {},
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+        assert "/wework/bind?ticket=ww_bind_" in _json(resp)["data"]["bind_url"]
+        ticket = WeChatWorkBindTicket.objects.get()
+        assert ticket.user_id == normal_user.id
+        assert ticket.verification_method == "login"
+        assert ticket.verified_at is not None
+
+    def test_single_code_password_login_rejected(self, api_client, single_code, normal_user):
+        resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{single_code.code}/login",
+            {"account": normal_user.username, "password": "test1234"},
+            content_type="application/json",
+        )
+        assert resp.status_code == 400
+        assert "单人绑定码无需登录" in _json(resp)["message"]
+
     def test_start_oauth_scene_in_wxwork(self, api_client, shared_code, sms_ready):
         api_client.post(
-            f"/api/v1/public/wecom-bind/{shared_code.code}/sms",
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/send",
             {"phone": "13800138000"},
             content_type="application/json",
         )
         resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/sms/login",
+            {"phone": "13800138000", "code": sms_ready["code"]},
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+        resp = api_client.post(
             f"/api/v1/public/wecom-bind/{shared_code.code}/start",
-            {"phone": "13800138000", "sms_code": sms_ready["code"]},
+            {},
             content_type="application/json",
             HTTP_USER_AGENT="Mozilla/5.0 wxwork/4.1.0",
         )
@@ -688,7 +824,7 @@ class TestWechatWorkBindResultPage:
 
 
 class TestWechatWorkBindCallbackCounting:
-    def _complete_bind(self, api_client, code_obj, password="test1234"):
+    def _complete_bind(self, api_client, code_obj):
         resp = api_client.get(f"/wecom-bind/{code_obj.code}")
         assert resp.status_code == 302
         parsed = urlparse(resp["Location"])
@@ -696,8 +832,7 @@ class TestWechatWorkBindCallbackCounting:
         assert enter.status_code == 302
         page = api_client.get("/wework/bind")
         assert page.status_code == 200
-        verify = api_client.post("/wework/bind/verify/password", {"password": password})
-        assert verify.status_code == 302
+        assert "前往企业微信授权绑定" in page.content.decode("utf-8")
         start = api_client.post("/wework/bind/start")
         assert start.status_code == 302
         state = parse_qs(urlparse(start["Location"]).query)["state"][0]
@@ -752,7 +887,7 @@ class TestWechatWorkBindCallbackCounting:
         )
         code_obj = _make_code(
             tenant_default, ww_app, user=normal_user, mode="single",
-            code="m" * 32, short_code="wcomm001", max_uses=5,
+            code="m" * 32, short_code="wcomm001", max_uses=1,
         )
         resp = self._complete_bind(api_client, code_obj)
         assert resp.status_code == 302
@@ -765,7 +900,7 @@ class TestWechatWorkBindCallbackCounting:
         assert code_obj.status == 1
         assert not AuditLog.objects.filter(action="wecom_bind_code.bind").exists()
 
-    def test_degraded_account_confirm_then_start_redirects_to_wecom(
+    def test_single_code_preverified_confirm_then_start_redirects_to_wecom(
         self, api_client, tenant_default, ww_app
     ):
         user = User.objects.create(
@@ -787,7 +922,8 @@ class TestWechatWorkBindCallbackCounting:
         page = api_client.get("/wework/bind")
         html = page.content.decode("utf-8")
         assert page.status_code == 200
-        assert "免二次验证" in html
+        assert "前往企业微信授权绑定" in html
+        assert "密码验证" not in html
         start = api_client.post("/wework/bind/start")
         assert start.status_code == 302
         assert start["Location"].startswith("https://login.work.weixin.qq.com/wwlogin/sso/login?")
@@ -810,7 +946,7 @@ class TestWechatWorkBindCallbackCounting:
         )
         code_obj = _make_code(
             tenant_default, ww_app, user=normal_user, mode="single",
-            code="n" * 32, short_code="wcomn001", max_uses=5,
+            code="n" * 32, short_code="wcomn001", max_uses=1,
         )
         resp = self._complete_bind(api_client, code_obj)
         assert resp.status_code == 302

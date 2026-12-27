@@ -213,7 +213,10 @@ def build_authorize_url(mode, corpid, agentid, callback_url, scope, state):
     return f"https://open.weixin.qq.com/connect/oauth2/authorize?{query}#wechat_redirect"
 
 
-def issue_state(app_key, redirect_uri, scope, mode, client_state=None, bind_user_id=None):
+def issue_state(
+    app_key, redirect_uri, scope, mode, client_state=None, bind_user_id=None,
+    browser_token_hash=None,
+):
     now = timezone.now()
     state = "ww_state_" + secrets.token_hex(16)
     return WeChatWorkAuthState.objects.create(
@@ -224,6 +227,7 @@ def issue_state(app_key, redirect_uri, scope, mode, client_state=None, bind_user
         mode=mode,
         client_state=client_state or None,
         bind_user_id=bind_user_id,
+        browser_token_hash=browser_token_hash,
         expires_at=now + timedelta(seconds=STATE_TTL_SECONDS),
     )
 
@@ -284,22 +288,20 @@ def _redirect(url):
     return response
 
 
-def redirect_with_tokens(
-    state_record, access_token, refresh_token, persisted,
-    created_new_user=False, mismatched_fields=None, must_change_password=False,
-):
-    params = {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "persisted": "true" if persisted else "false",
-        "created_new_user": "true" if created_new_user else "false",
-        "must_change_password": "true" if must_change_password else "false",
-    }
-    if mismatched_fields:
-        params["mismatched_fields"] = list(mismatched_fields)
-    if state_record.client_state:
-        params["state"] = state_record.client_state
-    return _redirect(_append_query(state_record.redirect_uri, params))
+def build_login_redirect_url(redirect_uri, client_state, exchange_code):
+    """构造登录成功回跳地址：仅携带一次性交换码，不携带 Token"""
+    params = {"exchange_code": exchange_code}
+    if client_state:
+        params["state"] = client_state
+    return _append_query(redirect_uri, params)
+
+
+def redirect_with_login_code(state_record, exchange_code):
+    return _redirect(
+        build_login_redirect_url(
+            state_record.redirect_uri, state_record.client_state, exchange_code
+        )
+    )
 
 
 def redirect_with_error(state_record, error_code, error_message, detail=None):

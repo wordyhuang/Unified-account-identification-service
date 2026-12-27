@@ -76,8 +76,8 @@ unified_auth/
 > 2. 在主路由文档的"任务类型索引"中，根据你要做的事（需求理解 / 核心模块 / 微信集成 / 开放API回调 / 超管后台 / 测试）跳到对应的设计文档：
 >    - 需求评审、业务边界不清 → `document/统一账号识别服务-需求规格说明书_v1.0.md`
 >    - 搭项目骨架、模块划分、表结构、认证中间件 → `document/统一账号识别服务-实现计划_v1.0.md`
->    - 企业微信扫码登录 / 手机号获取 → `document/企业微信登录集成设计文档_v1.3.md`
->    - 企业微信自托管二维码登录 / 编码对接 → `document/企业微信自托管二维码登录接入方案_v1.3.md`、`document/企业微信登录编码指引_v1.0.md`
+>    - 企业微信扫码/网页授权登录与绑定（统一回调模式） → `document/企业微信登录编码指引_v1.0.md`、`document/接入端开发方案_账号登录与企微绑定_v1.0.md`、[`document/apis/API_06_WEWORK.md`](document/apis/API_06_WEWORK.md)
+>    - 早期托管登录/旧签名自托管设计文档（已归档，仅供历史参考） → `document/archive/企业微信登录集成设计文档_v1.3.md`、`document/archive/企业微信自托管二维码登录接入方案_v1.3.md`
 >    - 开放 API 回调 / Webhook → `document/archive/回调模块实施计划（独立模块）_v1.0.md`
 >    - 超级管理员后台 → `document/超级管理员后台与全模块完整设计文档_v1.7.md`
 >    - 写测试 / 压测 → `document/统一账号识别服务-系统测试计划_v1.0.md`
@@ -201,11 +201,10 @@ DB_PORT=3306
 |            | `RATE_LIMIT_APP_DEFAULT`                                                                                 | AppKey 级限流（默认 1000 次/分钟）                                   |
 | **安全与缓存** | `FIELD_ENCRYPTION_KEY`                                                                                   | 敏感字段加密密钥（64 位 hex，用于应用 Secret 与企业微信 Secret 加密；生产必填，未配置启动失败） |
 |            | `ALLOW_LOCAL_SECURITY_CACHE`                                                                             | 是否允许本地内存缓存承载 nonce 防重放、Token 撤销等安全状态；生产必须为 `False` 并配置 `REDIS_URL` |
-| **企业微信自托管** | `WECHAT_WORK_JS_SDK_URL`                                                                                 | 下发给前端的 `WwLogin` JS SDK 地址（默认官方 `wwLogin-1.2.4.js`；仅允许官方白名单 HTTPS 地址） |
-|            | `WECHAT_WORK_CALLBACK_URL`                                                                               | 托管登录回调地址（可选，默认 `https://<当前域名>/api/v1/auth/wechat_work/callback`） |
+| **企业微信统一回调** | `WECHAT_WORK_JS_SDK_URL`                                                                                 | 下发给前端的 `WwLogin` JS SDK 地址（默认官方 `wwLogin-1.2.4.js`；仅允许官方白名单 HTTPS 地址） |
 |            | `WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS`                                                     | 未落库临时身份的 Refresh Token 有效期（默认 `7200` 秒）                  |
-|            | `WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`                                                                   | `login_sessions` 每应用每分钟限流（默认 `60`）                        |
-|            | `WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT`                                                                  | `token_exchanges` 每应用每分钟限流（默认 `30`）                       |
+|            | `WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`                                                                   | 公开登录物料接口每应用每窗口限流次数（默认 `60`）                        |
+|            | `WECHAT_WORK_RATE_LIMIT_WINDOW_SECONDS`                                                                  | 企业微信接口限流窗口秒数（默认 `60`）                                 |
 
 ***
 
@@ -374,7 +373,7 @@ nginx -t && systemctl reload nginx
 | `REDIS_URL`            | 共享缓存地址    | 如 `redis://127.0.0.1:6379/0`，生产承载 nonce 防重放/限流/Token 撤销 |
 | `ALLOW_LOCAL_SECURITY_CACHE` | 本地安全缓存开关 | `False`（生产必须关闭，缓存不可用时自托管接口 fail-closed） |
 
-> 企业微信相关环境变量按需配置：`WECHAT_WORK_JS_SDK_URL`（保持官方地址或改为白名单内新版本）、`WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS`、`WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`、`WECHAT_WORK_TOKEN_EXCHANGE_RATE_LIMIT`，托管模式可配 `WECHAT_WORK_CALLBACK_URL`。详见 `.env.example`、`用户使用手册.md` 与 [企业微信登录编码指引_v1.0.md](document/企业微信登录编码指引_v1.0.md)。
+> 企业微信相关环境变量按需配置：`WECHAT_WORK_JS_SDK_URL`（保持官方地址或改为白名单内新版本）、`WECHAT_WORK_TRANSIENT_REFRESH_TOKEN_EXPIRE_SECONDS`、`WECHAT_WORK_LOGIN_SESSION_RATE_LIMIT`、`WECHAT_WORK_RATE_LIMIT_WINDOW_SECONDS`。详见 `.env.example`、`用户使用手册.md` 与 [企业微信登录编码指引_v1.0.md](document/企业微信登录编码指引_v1.0.md)。
 
 ### 4.4 生产环境安全检查清单
 

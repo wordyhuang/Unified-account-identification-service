@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-27 10:00:00
-> **当前版本**: V\_1.19
+> **最后修改时间**: 2026-12-27 19:52:13
+> **当前版本**: V\_1.21
 > **适用对象**: 对接本服务的 AI Agent、Web 管理后台前端开发者、企业管理员
 > **核心目标**: 提供 `/api/v1/admin/*` 全部企业管理后台接口的完整清单与认证要求
-> **文档简略描述**: V\_1.19 §2.7 新增「企业微信绑定码」管理接口（`/wechat-work-bind-codes`），用户扫码/点击短链后经托管绑定页完成企业微信绑定；V\_1.18 §2.9 管理端登录补充强制改密闭环；V\_1.17 应用编辑接口新增 `wechat_work_auto_group_ids`
+> **文档简略描述**: V\_1.21 按备案限制清理过时/无效说明：删除 §2.7 企业微信绑定码管理接口（`/wechat-work-bind-codes`，依赖不可用的托管绑定页）及入参/审计说明；强制绑定白名单移除 `/api/v1/auth/wechat_work/*`，改为公开绑定与统一回调接口；V\_1.20 §2.7 微信绑定码说明与 `wechat_work_force_bind`（强制绑定企业微信）等更新保留；V\_1.18 §2.9 管理端登录补充强制改密闭环；V\_1.17 应用编辑接口新增 `wechat_work_auto_group_ids`
 
 ***
 
@@ -105,6 +105,12 @@
 > - 保存时校验所有 ID 必须存在、启用且属于当前租户，否则返回 400；传 `[]` 表示清空配置，传 `null` 表示不修改
 > - 若应用已启用「访问用户组」准入，需同时选择已绑定的准入组，否则新用户仍无法通过准入校验
 
+> **强制绑定企业微信 ✅ V\_1.20 新增**：应用配置新增布尔字段 `wechat_work_force_bind`（默认 `false`），`PUT /applications/<id>` 支持保存，应用详情/列表序列化返回该字段。
+>
+> - 开启后，未绑定当前应用企业微信（CorpID）的用户经账号密码等非企微方式登录成功后，除绑定闭环白名单路径（`/api/v1/auth/me`、`/api/v1/auth/me/social-accounts*`、`logout`、`token/refresh`，以及公开绑定与统一回调接口 `/api/v1/wework/public/bind_sessions`、`/api/v1/wework/self_hosted/callback`）外，业务请求被拦截返回 `403 / -10804`（`data.wechat_work_bind_required=true`），完成绑定后实时恢复（详见 API\_01\_AUTH §4.1）
+> - 仅在应用启用、已开启 `wechat_work_login_enabled` 且企业微信配置完整时生效；关闭企业微信登录或停用应用后自动失效，避免用户被永久锁定
+> - 说明：企业微信自动落库用户组仅在「企微登录 → 我没有账号 → 新建账号」时生效；已有账号登录绑定不调整用户组
+
 **两个地址白名单 ✅ V\_1.2 更新（原共用 callback\_urls，现已按用途分离）**：
 
 | 字段              | 类型       | 语义                       | 消费方                                                                                     |
@@ -161,9 +167,9 @@
 | GET | `/audit-logs/export` | 审计日志导出 |
 | GET | `/permissions`       | 权限列表   |
 
-### 2.7 邀请码、资料补全码与绑定码
+### 2.7 邀请码、资料补全码与微信绑定码
 
-邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API\_05\_PUBLIC。微信绑定码用于将微信账号绑定到指定用户，首版仅提供管理端生成、启停与删除，用户侧核销接口后续接入。企业微信绑定码用于将企业微信账号绑定到 UAIS 用户：管理员生成后，用户扫码或点击短链进入 UAIS 托管绑定页完成绑定（单人码走既有密码/短信二验，多人通用码先手机号短信验证身份），无需接入方页面参与。
+邀请码用于自助注册，资料补全码用于引导用户自助补全资料；均支持短链与二维码分发，详见设计文档 5.16 与 API\_05\_PUBLIC。微信绑定码用于将微信账号绑定到指定用户，首版仅提供管理端生成、启停与删除，用户侧核销接口后续接入。
 
 | 方法               | 路径                               | 功能                                   |
 | ---------------- | -------------------------------- | ------------------------------------ |
@@ -174,8 +180,6 @@
 | GET              | `/profile-completion-fields`     | 补全字段白名单（{name,label,type} 列表，供创建时勾选） |
 | GET/POST         | `/wechat-bind-codes`             | 微信绑定码列表 / 创建                         |
 | GET/PATCH/DELETE | `/wechat-bind-codes/<id>`        | 微信绑定码详情 / 配置修改 / 删除                  |
-| GET/POST         | `/wechat-work-bind-codes`        | 企业微信绑定码列表 / 创建                       |
-| GET/PATCH/DELETE | `/wechat-work-bind-codes/<id>`   | 企业微信绑定码详情 / 配置修改 / 删除                |
 
 **创建/修改邀请码（✅ V\_1.2 扩展）**：
 
@@ -237,29 +241,6 @@
 - `remark`：备注，最长 255 字符。
 - 列表支持 `search`（短码 / 备注 / 用户名）、`status`（`0`/`1`）、`page` / `page_size`（1~100）；响应字段含 `id`、`code`、`short_code`、`short_url`（绑定短链 `/s/<short_code>`，管理端用于生成绑定二维码）、`mode`、`user_id`、`username`、`max_uses`、`used_count`、`expires_at`、`status`、`remark`、`created_by`、`created_at`。
 - 审计日志：`admin.wechat_bind_code.create/update/delete`，`resource_type` 为 `wechat_bind_code`。
-
-**企业微信绑定码创建/修改入参（✅ V\_1.19 新增）**：
-
-```json
-{
-  "mode": "single",
-  "user_id": 1,
-  "app_id": 2,
-  "max_uses": 5,
-  "expires_at": "2027-12-31T23:59:59",
-  "remark": "研发团队企微绑定"
-}
-```
-
-- `mode`：`single`（单人绑定，默认，绑定码固定到 `user_id`）或 `shared`（多人通用，用户需先用手机号短信验证身份）；创建后不可修改。
-- `user_id`：`mode=single` 时必填且必须属于当前租户（不存在/跨租户返回 404 `-10101`）；`mode=shared` 时不允许传。
-- `app_id`：绑定的企业微信应用 id，须属于当前租户且已启用、已配置 CorpID/AgentId/Secret 并开启 `wechat_work_login_enabled`；创建时不传时：租户内仅有一个可用应用则自动选中，没有可用应用返回 400，多个可用应用返回 400 要求指定 `app_id`。绑定关系 `open_id` 带所选应用的 CorpID 前缀，应选择用户后续登录所使用的企业微信应用。
-- `max_uses`：使用次数上限，可选（`null` 表示不限）；传入时必须 ≥1；修改时不得低于 `used_count`。
-- `expires_at`：有效期至，可选，ISO 时间字符串；修改时传 `null` 表示清除有效期。
-- `remark`：备注，最长 255 字符。
-- 列表支持 `search`（短码 / 备注 / 用户名）、`status`（`0`/`1`）、`page` / `page_size`（1~100）；响应字段含 `id`、`code`、`short_code`、`short_url`（绑定短链 `/s/<short_code>`，前端用于生成二维码）、`mode`、`user_id`、`username`、`app_id`、`app_name`、`max_uses`、`used_count`、`expires_at`、`status`、`remark`、`created_by`、`created_at`。
-- 状态语义：`status="1"` 启用、`status="0"` 停用；创建默认启用；`used_count` 仅在用户完成企业微信绑定且为新增绑定关系时累加，达到 `max_uses` 后自动置 `status=0`。
-- 审计日志：`admin.wechat_work_bind_code.create/update/delete`，`resource_type` 为 `wechat_work_bind_code`；用户完成绑定后另记 `wecom_bind_code.bind`（`resource_type=wechat_work_bind_code`）。
 
 ### 2.8 邀请注册页配置（✅ V\_1.2 新增）
 
@@ -591,6 +572,8 @@
 | V\_1.12 | 2026-12-22 | 新增 §2.14 用户社交绑定查看、解绑与合并接口（`/users/<id>/social-accounts`、`/users/<id>/social-accounts/<social_id>`、`/users/<id>/merge`）及审计说明；§2.2 用户管理表格补充对应条目        |
 | V\_1.16 | 2026-12-23 | 用户社交绑定对象（§2.14）新增 `union_id` 字段（微信 union\_id，无则为空字符串）                                                                                                |
 | V\_1.17 | 2026-12-23 | 应用编辑接口 `PUT /applications/<id>` 新增 `wechat_work_auto_group_ids`（企业微信自动落库用户组），落库用户组按渠道分离；仅企业微信登录自动创建新用户时自动加入所选本租户启用用户组；详情返回该字段，保存校验不存在/禁用/跨租户组        |
+| V\_1.21 | 2026-12-27 | 按备案限制清理过时/无效说明：删除 §2.7 企业微信绑定码管理接口（`/wechat-work-bind-codes`）及创建/修改入参、状态语义与审计说明（依赖不可用的托管绑定页 `/wework/bind*`、`/wecom-bind/*`）；§2.2 强制绑定白名单移除 `/api/v1/auth/wechat_work/*`，改为公开绑定与统一回调接口；保留微信绑定码与 `wechat_work_force_bind` 说明 |
+| V\_1.20 | 2026-12-27 | 按《系统规则清单》§13.4：§2.7 企业微信绑定码单人码默认 `max_uses=1`、默认 24 小时有效、响应新增 `username_masked`、单人码免登录免二验直接绑定、多人通用码改为先登录 UAIS 再扫码绑定、冲突拒绝提示先解绑；应用配置新增 `wechat_work_force_bind`（强制绑定企业微信）并说明生效范围与白名单        |
 | V\_1.18 | 2026-12-24 | §2.9 管理端登录补充强制改密闭环：登录响应 `must_change_password=true` 时前端经 `/api/v1/admin/me/password/entry` 跳转改密页；改密前管理端接口（除入口外）返回 403 `-10104`，改密后原 Token 恢复访问；同步更新 `API_01_AUTH.md` §4 |
 | V\_1.15 | 2026-12-22 | 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）、相关入参/审计说明与「企业微信绑定码」描述；§2.7 仅保留微信绑定码                                                                         |
 | V\_1.13 | 2026-12-22 | §2.7 新增企业微信绑定码管理接口（`/wechat-work-bind-codes`）与微信绑定码管理接口说明，统一补充绑定码入参、校验、列表与审计日志规则                                                                     |
