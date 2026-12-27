@@ -1,7 +1,7 @@
 # 企业微信接入 API 子文档 `/api/v1/wework/`
 
-> **最后修改时间**: 2026-12-27 21:40:00
-> **当前版本**: V\_1.15
+> **最后修改时间**: 2026-12-27 22:35:00
+> **当前版本**: V\_1.16
 > **适用对象**: 接入租户企业微信登录（二维码 / 网页授权）与自助绑定的接入端前端、后端开发者、AI Agent
 > **核心目标**: 描述备案限制下**唯一有效**的企业微信接入路径：公开物料接口 + 统一回调（GET 302 转发默认 / POST JSON 服务端转发可选）+ 一次性登录交换码换取 Token + 自助绑定身份确认，含入参出参、错误码、限流与审计
 > **文档简略描述**: V1.15 安全审计整改：① 公开登录/绑定物料下发随机 HttpOnly Cookie（`uais_wework_login_state` / `uais_wework_bind_state`），服务端仅存哈希，统一回调 GET 校验发起浏览器，绑定 Cookie 不再使用 `sha256(state)`；② 所有登录回跳 URL 改为一次性短效交换码参数 `exchange_code`（60 秒，避免与企微授权码 `code` 冲突），新增 `POST /api/v1/wework/public/token_exchanges`（请求体 `code`）换取 Token，URL 不再携带 Token；③ 自助绑定统一回调改为创建 300 秒待确认记录并跳转 `/wecom-bind/confirm`，须经确认页/确认接口显式确认后才落库；POST JSON 绑定返回 `status=need_confirmation` + `confirm_token` + `confirm_url`；④ 历史不符合「单次使用且带有效期」的单人绑定码由迁移停用，校验层与后台修改接口强制约束。V1.14：按备案限制清理过时端点；V1.13：统一回调新增 POST JSON 变体；V1.12：新增公开物料与统一回调；V1.11：已绑定用户被禁用（`status≠1`）返回 403 `-10102` 并写失败审计（`reason=user_disabled`）；V1.10：账号选择安全加固（`uais_wecom_pending` Cookie 绑定发起浏览器）；V1.9：未绑定身份改为 `status=need_account_choice` + `pending_token` + `choice_url`（600 秒），经 `/wecom-login/choice` 选择「我有账号 / 我没有账号」后回跳 `redirect_url` 带交换码；V1.8：企微接口失败返回 `wechat_errcode`/`wechat_errmsg`；V1.6/V1.7：登录响应含 `must_change_password`；V1.5：新增 `created_new_user`、`mismatched_fields`
@@ -11,6 +11,10 @@
 ## 大纲
 
 - [1. 通用约定](#1-通用约定)
+  - [1.1 请求约束](#11-请求约束)
+  - [1.2 响应包装](#12-响应包装)
+  - [1.3 state 与模式](#13-state-与模式)
+  - [1.4 接入流程指引（接入方必读）](#14-接入流程指引接入方必读)
 - [2. 接口清单](#2-接口清单)
   - [2.1 公开登录物料 `POST /api/v1/wework/public/login_sessions`](#21-公开登录物料-post-apiv1weworkpubliclogin_sessions)
   - [2.2 公开绑定物料 `POST /api/v1/wework/public/bind_sessions`](#22-公开绑定物料-post-apiv1weworkpublicbind_sessions)
@@ -35,7 +39,7 @@
 | `POST /api/v1/wework/public/token_exchanges` | 接入端后端或前端 | 无签名，凭 `app_key` + 一次性交换码 `code` |
 | `GET /wecom-bind/confirm`、`POST /api/v1/public/wecom-bind/confirm` | 用户浏览器（绑定确认页） | 无签名，凭一次性确认凭证 `token` |
 
-> 接入步骤与完整示例见 [接入端开发方案\_账号登录与企微绑定](../接入端开发方案_账号登录与企微绑定_v1.0.md) 与 [企业微信登录编码指引\_v1.0.md](../企业微信登录编码指引_v1.0.md)。本命名空间**不使用 AppSecret 签名**；`TokenAuthenticationMiddleware` 对本前缀跳过全局 JWT 鉴权，绑定接口内部按需校验用户 Bearer。
+> 接入流程概览见下方 §1.4；登录后是否引导绑定及判断字段见 [API\_01\_AUTH.md](./API_01_AUTH.md) §2.1。**接入方统一以 `document/apis/` 下文档为准。** 本命名空间**不使用 AppSecret 签名**；`TokenAuthenticationMiddleware` 对本前缀跳过全局 JWT 鉴权，绑定接口内部按需校验用户 Bearer。
 
 ### 1.1 请求约束
 
@@ -64,6 +68,59 @@
 - 绑定 `state` 只能完成绑定，不能用于登录换 Token；登录 `state` 不能用于绑定；
 - 浏览器绑定：`POST /api/v1/wework/public/login_sessions` / `bind_sessions` 生成高熵随机令牌写入 HttpOnly Cookie（`uais_wework_login_state` / `uais_wework_bind_state`，`SameSite=Lax`、`Secure` 随协议、`Path=/`、600 秒），数据库仅保存 `hash_browser_token(令牌)`；GET 统一回调仅当 `state.browser_token_hash` 非空时校验对应 Cookie，缺失或不匹配返回 403 且**不消费 state**；历史/签名签发的无哈希 `state` 跳过该校验以保持兼容；
 - 应用/租户校验口径：应用不存在 401 `-10501`；应用停用 403 `-10502`；租户停用 403 `-10205`；未开启企微登录 403 `-10805`；`redirect_uri` 不在应用 `callback_urls` 白名单 400 `-10602`。
+
+### 1.4 接入流程指引（接入方必读）
+
+接入方只需提供一个已备案域名的 `redirect_uri` 回调端点，推荐使用「GET 302 转发」；服务端场景可选用「POST JSON 转发」。
+
+**（1）登录流程**
+
+1. 接入方前端（同一浏览器）调用 `POST /api/v1/wework/public/login_sessions`（`app_key`、`redirect_uri`、`scene`、`scope`、`state`），跨域请求需带 `credentials`；响应下发 HttpOnly Cookie `uais_wework_login_state` 并返回二维码/网页授权物料。
+2. 前端渲染二维码（`qr_login_url` / `js_sdk_url`）或在企微客户端内跳转 `authorize_url`。
+3. 企业微信回调接入方 `redirect_uri?code=<企微授权码>&state=<UAIS state>`；接入方回调端点将其**原样 302** 到 UAIS `GET /api/v1/wework/self_hosted/callback?code=...&state=...`。
+4. UAIS 处理并 302：
+   - 已绑定：回跳 `redirect_uri?exchange_code=<一次性交换码>&state=<业务 state>`（URL 不含 Token）；
+   - 未绑定：跳 UAIS `/wecom-login/choice?token=<pending_token>` 并下发 `uais_wecom_pending`，用户选择「我有账号 / 我没有账号」完成后回跳 `redirect_uri` 带 `exchange_code`；
+   - 失败：回跳 `redirect_uri` 带 `error_code`、`error_message`（及可选 `state`）。
+5. 接入方回调端点**区分两次到达**：第一次带企微 `code` + `state`（无结果参数）；第二次登录成功带 `exchange_code`（不是 `code`，避免与企微授权码冲突），调用 `POST /api/v1/wework/public/token_exchanges`（body `{app_key, code: exchange_code}`）换取 `access_token`/`refresh_token` 等登录结果，清理地址栏后进入业务。
+
+接入方回调端点参考判断顺序（GET 转发模式）：
+
+```python
+params = request.GET
+result_keys = {"exchange_code", "wework_bind", "error_code"}
+if params.get("code") and params.get("state") and not (result_keys & set(params.keys())):
+    return redirect("https://uais.example.com/api/v1/wework/self_hosted/callback?" + urlencode(
+        {"code": params["code"], "state": params["state"]}))
+if "error_code" in params:
+    return handle_login_error(params)          # error_code / error_message
+if "wework_bind" in params:
+    return handle_bind_result(params)          # wework_bind / already_bound / wework_bind_code / wework_bind_message
+if "exchange_code" in params:
+    body = post_json("https://uais.example.com/api/v1/wework/public/token_exchanges",
+                     {"app_key": APP_KEY, "code": params["exchange_code"]})
+    if body["code"] == 0:
+        return login_success(body["data"])     # access_token / refresh_token / must_change_password 等
+```
+
+**（2）绑定流程（已登录用户主动绑定）**
+
+1. 接入方带当前用户 `Authorization: Bearer <access_token>` 调用 `POST /api/v1/wework/public/bind_sessions`（`app_key`、`redirect_uri`、`scene`、`scope`），同一浏览器下发 HttpOnly Cookie `uais_wework_bind_state`，返回二维码/授权物料。
+2. 用户扫码/授权后，接入方回调端点按与登录相同的第一次到达规则转发到 UAIS `GET /api/v1/wework/self_hosted/callback`。
+3. UAIS 校验发起浏览器 Cookie 后获取企微身份，**不直接落库**，302 到 UAIS 确认页 `/wecom-bind/confirm?token=<确认令牌>`；用户在确认页核对脱敏后的企微身份与目标账号并点击「确认绑定」（页面内部调用 `POST /api/v1/public/wecom-bind/confirm`）后，UAIS 才完成绑定并 302 回接入方 `redirect_uri` 带 `wework_bind=success` / `already_bound=...`（取消或失败带 `wework_bind=error` / `wework_bind_code` / `wework_bind_message`）；详见 §2.5。
+4. 接入方收到最终回跳后重新查询绑定状态（如 `GET /api/v1/auth/me` 的 `social_accounts`）确认已命中当前应用 `CorpID`，再进入/放行业务。
+
+**（3）登录后主动引导绑定**
+
+登录接口（账号密码/短信/社交/微信小程序）响应携带 `wechat_work_bound`、`wechat_work_bind_required`、`wechat_work_bind_url`；仅当 `wechat_work_bind_url` 非空（表示应用企微登录就绪且账号未绑定当前应用）时才展示绑定入口，用户点击时按本节（2）调用 `public/bind_sessions` 发起绑定；`wechat_work_bind_required=true` 时未绑定用户访问业务接口会被拦截（403 `-10804`），须强引导绑定。完整四态判断表见 [API\_01\_AUTH.md](./API_01_AUTH.md) §2.1。
+
+**（4）POST JSON 变体（可选，服务端转发）**
+
+企微回调接入方 `redirect_uri` 后，接入方服务端 `POST` JSON 到 `/api/v1/wework/self_hosted/callback`（body `{state, code?, error?, error_description?}`，绑定另带当前用户 Bearer），UAIS 直接返回 JSON：
+
+- 登录成功：`data.status="success"`，同时返回 `access_token`/`refresh_token` 等与 `redirect_url`（只带 `exchange_code`，不含 Token）；未绑定返回 `status="need_account_choice"` + `pending_token`/`choice_url`（入口选择完成后仍回跳 `exchange_code`）；
+- 绑定请求：返回 `data.status="need_confirmation"` + `confirm_token` + `confirm_url` + `expires_in:300`，接入方需引导用户打开 `confirm_url` 在 UAIS 确认页显式确认（确认接口返回 `status="bound"` 与 `redirect_url`）；
+- 失败：返回对应 HTTP 状态/`code`，`data.redirect_url` 带 `error_code`/`error_message` 或 `wework_bind=error&wework_bind_code&wework_bind_message`。
 
 ***
 
@@ -405,3 +462,4 @@
 | V\_1.13 | 2026-12-27 | §2.8 统一回调新增 `POST /api/v1/wework/self_hosted/callback` JSON 变体（服务端 POST 转发模式）：JSON 入参 `{state, code?, error?}`，登录成功直接返回 Token 与 `redirect_url`（Token 不落地 URL），未绑定返回 `status=need_account_choice` + `choice_url`；绑定模式改用 `Authorization: Bearer` 校验发起用户（缺失/不一致不消费 state）；原 GET 302 转发保留为默认，两者共用同一路径与 state |
 | V\_1.14 | 2026-12-27 | 文档清理：删除备案限制下不可用及已过时的端点与说明（托管登录、托管绑定页 `/wework/bind*` 与 `bind_tickets`、绑定码托管页、旧签名自托管 `self_hosted/login_sessions`、`token_exchanges`、`bind_sessions`、`bindings` 及 `self_hosted_qr/*` 兼容说明）；现行文档仅保留公开登录物料（§2.1）、公开绑定物料（§2.2）、统一回调 GET/POST（§2.3）及对应错误码、限流、审计；错误码表补齐 `-10001`/`-10002`/`-10102`/`-10103`/`-10501`/`-10805` 等 |
 | V\_1.15 | 2026-12-27 | 安全审计整改：① 公开登录/绑定物料下发随机 HttpOnly Cookie（`uais_wework_login_state`/`uais_wework_bind_state`），数据库仅存哈希，统一回调 GET 校验发起浏览器，绑定 Cookie 不再等于 `sha256(state)`；② 登录回跳改为一次性 60 秒交换码参数 `exchange_code`，新增 §2.4 `POST /api/v1/wework/public/token_exchanges`（请求体 `code`）换取 Token，GET/POST 的 `redirect_url` 均不再携带 Token；③ 自助绑定新增 §2.5 确认页 `/wecom-bind/confirm` 与确认接口 `POST /api/v1/public/wecom-bind/confirm`，统一回调改为创建 300 秒待确认记录（GET 302 确认页、POST JSON 返回 `need_confirmation` + `confirm_token` + `confirm_url`），确认后才落库；④ 未注册手机号短信发送不再提前返回，校验/登录统一返回 `-10301 SMS_CODE_INVALID`；⑤ 历史单人绑定码（`max_uses≠1` 或无有效期）由迁移停用，校验与后台修改接口强制单人码单次使用且必须设置有效期 |
+| V\_1.16 | 2026-12-27 | 接入方文档统一收口：移除对独立接入端文档的引用，接入方统一以 `document/apis/` 为准；新增 §1.4「接入流程指引（接入方必读）」，自包含说明登录/绑定流程、回调端点两次到达区分（企微 `code`+`state` 302 转发 vs UAIS 回跳 `exchange_code`/`wework_bind`/`error_code`）、`token_exchanges` 换取 Token、确认页流程及 POST JSON 变体选择；同步大纲章节 |

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-27 22:56:57",
+  "generated_at": "2026-12-27 23:36:02",
   "migrations": [
     "apps/accounts/migrations/0001_initial.py",
     "apps/accounts/migrations/0002_auto_20260525_2221.py",
