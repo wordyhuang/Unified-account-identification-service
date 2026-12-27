@@ -297,6 +297,10 @@ def resolve_js_sdk_url():
 
 
 def validate_redirect_uri_format(redirect_uri):
+    return _is_valid_redirect_uri(redirect_uri, allowed_schemes=("https",))
+
+
+def _is_valid_redirect_uri(redirect_uri, allowed_schemes):
     if not isinstance(redirect_uri, str) or not redirect_uri:
         return False
     if len(redirect_uri) > MAX_REDIRECT_URI_LENGTH:
@@ -306,9 +310,68 @@ def validate_redirect_uri_format(redirect_uri):
     if "#" in redirect_uri:
         return False
     parsed = urlparse(redirect_uri)
-    if parsed.scheme != "https" or not parsed.netloc:
+    if parsed.scheme not in allowed_schemes or not parsed.netloc:
         return False
     return True
+
+
+WECHAT_WORK_REDIRECT_PURPOSE_LABELS = {
+    "login": "扫码登录 redirect_uri",
+    "bind": "扫码绑定 redirect_uri",
+}
+
+
+def configured_wechat_work_redirect_uri(app, purpose):
+    """读取应用「企业微信设置」中配置的扫码登录/绑定 redirect_uri（未配置返回空串）"""
+    field_name = (
+        "wechat_work_login_redirect_uri"
+        if purpose == "login"
+        else "wechat_work_bind_redirect_uri"
+    )
+    value = getattr(app, field_name, "") or ""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _validate_configured_redirect_uri_format(redirect_uri):
+    # 管理后台配置项允许 http/https（与历史托管回调配置兼容），其余格式要求同公开回调地址
+    return _is_valid_redirect_uri(redirect_uri, allowed_schemes=("http", "https"))
+
+
+def resolve_wechat_work_redirect_uri(app, purpose, provided=None):
+    """解析登录/绑定使用的 redirect_uri。
+
+    返回 (redirect_uri, error_message, from_config)：
+    - 应用已配置对应 redirect_uri：以配置为准，请求可不再传；若传则必须与配置一致；
+    - 应用未配置：兼容旧方式，请求必须传 HTTPS 地址并命中 callback_urls 白名单（由调用方校验）。
+    """
+    configured = configured_wechat_work_redirect_uri(app, purpose)
+    label = WECHAT_WORK_REDIRECT_PURPOSE_LABELS.get(purpose, "redirect_uri")
+    if configured:
+        if not _validate_configured_redirect_uri_format(configured):
+            return None, "企业微信设置中的{}配置不合法".format(label), True
+        if provided is not None and provided != configured:
+            return None, "redirect_uri 必须与企业微信设置中的{}一致".format(label), True
+        return configured, None, True
+    if not provided:
+        return None, "缺少必要参数: redirect_uri", False
+    if not validate_redirect_uri_format(provided):
+        return None, "回调地址必须是合法的 HTTPS 地址", False
+    return provided, None, False
+
+
+def validate_wechat_work_callback_redirect_uri(app, purpose, redirect_uri):
+    """校验 state 中的 redirect_uri 是否仍被当前应用配置允许；返回错误消息或 None"""
+    configured = configured_wechat_work_redirect_uri(app, purpose)
+    label = WECHAT_WORK_REDIRECT_PURPOSE_LABELS.get(purpose, "redirect_uri")
+    if configured:
+        if not _validate_configured_redirect_uri_format(configured):
+            return "企业微信设置中的{}配置不合法".format(label)
+        if redirect_uri != configured:
+            return "回调地址与企业微信设置中的{}不一致".format(label)
+        return None
+    if redirect_uri not in (app.callback_urls or []):
+        return "回调地址不在白名单内"
+    return None
 
 
 def _unique_username_in_tenant(tenant_id, base_username):

@@ -165,6 +165,8 @@ def _app_serialize(a):
         "wechat_work_corpid": a.wechat_work_corpid or "",
         "wechat_work_agentid": a.wechat_work_agentid or "",
         "wechat_work_secret": "***" if a.wechat_work_secret else "",
+        "wechat_work_login_redirect_uri": a.wechat_work_login_redirect_uri or "",
+        "wechat_work_bind_redirect_uri": a.wechat_work_bind_redirect_uri or "",
         "wechat_work_login_enabled": a.wechat_work_login_enabled,
         "wechat_work_force_bind": a.wechat_work_force_bind,
         "unpersisted_user_policy": a.unpersisted_user_policy or "auto_create",

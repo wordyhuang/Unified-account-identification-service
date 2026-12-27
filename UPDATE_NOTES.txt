@@ -52,6 +52,7 @@
   - applications: 0018_rename_auto_group_ids_wechat_work_auto_group_ids.py
   - applications: 0019_alter_application_wechat_work_auto_group_ids.py
   - applications: 0020_application_wechat_work_force_bind.py
+  - applications: 0021_application_wechat_work_redirect_uris.py
   - audit: 0001_initial.py
   - audit: 0002_alter_auditlog_tenant.py
   - invites: 0001_initial.py

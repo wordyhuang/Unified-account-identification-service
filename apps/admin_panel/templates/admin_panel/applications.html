@@ -126,8 +126,8 @@
     :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
     :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
     :submit-method="formMode === 'edit' ? 'put' : 'post'"
-    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,wechat_work_login_enabled,wechat_work_force_bind,unpersisted_user_policy,wechat_work_auto_group_ids' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
-    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create', wechat_work_login_enabled: true, wechat_work_force_bind: false, wechat_work_auto_group_ids: [] }"
+    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,wechat_work_login_redirect_uri,wechat_work_bind_redirect_uri,wechat_work_login_enabled,wechat_work_force_bind,unpersisted_user_policy,wechat_work_auto_group_ids' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
+    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create', wechat_work_login_redirect_uri: '', wechat_work_bind_redirect_uri: '', wechat_work_login_enabled: true, wechat_work_force_bind: false, wechat_work_auto_group_ids: [] }"
     :active="true" :rules="formRules" head-refresh-datagrid
     @submit-success="onFormSuccess" @close="drawerVisible = false">
     <template #default="{ model }">
@@ -145,7 +145,7 @@
               <el-button size="default" @click="onAddCallbackUrl(model)">添加地址</el-button>
             </div>
             <div style="width: 100%; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px">
-              OAuth2 授权码、托管绑定与自托管登录/绑定的 redirect_uri 回跳白名单（精确地址匹配，仅支持 https:// 绝对地址，不支持通配符和前缀匹配）；自托管模式的企业微信回调地址也必须登记在此列表中，且需与企业微信可信域名一致
+              OAuth2 授权码流程的 redirect_uri 回跳白名单（精确地址匹配，仅支持 https:// 绝对地址，不支持通配符和前缀匹配）；企业微信扫码登录/绑定的 redirect_uri 在「微信配置 → 企业微信」中单独配置，无需在此登记（未配置企业微信回调地址时兼容旧方式：请求传 redirect_uri 且需在此白名单）
             </div>
           </el-form-item>
           <el-form-item label="跨域/页面对接域" prop="cors_origins">
@@ -268,6 +268,14 @@
             <el-input v-model="model.wechat_work_secret" placeholder="*** 表示保持不变，清空则不设置" clearable ></el-input>
             <div class="form-hint">自建应用的 Secret，用于企业微信登录与绑定换取身份，仅保存在服务端；回显为 ***，提交 *** 或留空保持原值。</div>
           </el-form-item>
+          <el-form-item label="扫码登录 redirect_uri" prop="wechat_work_login_redirect_uri">
+            <el-input v-model="model.wechat_work_login_redirect_uri" placeholder="https://app.example.com/wework/login/callback" clearable ></el-input>
+            <div class="form-hint">企业微信扫码登录授权链接中使用的 redirect_uri（企业微信授权后回调该地址，再转发至 UAIS 统一回调）。配置后接入方调用登录接口无需再传 redirect_uri，也无需在「授权回调地址」中登记；未配置时兼容旧方式（接口传 redirect_uri 且须在授权回调地址白名单）。须在企业微信后台可信域名/网页授权回调域范围内。</div>
+          </el-form-item>
+          <el-form-item label="扫码绑定 redirect_uri" prop="wechat_work_bind_redirect_uri">
+            <el-input v-model="model.wechat_work_bind_redirect_uri" placeholder="https://app.example.com/wework/bind/callback" clearable ></el-input>
+            <div class="form-hint">企业微信扫码绑定授权链接中使用的 redirect_uri（扫码绑定/登录后引导绑定/托管绑定页均使用本配置）。配置后接入方发起绑定无需再传 redirect_uri，也无需在「授权回调地址」中登记；未配置时兼容旧方式（接口传 redirect_uri 且须在授权回调地址白名单；托管绑定页回退环境变量 WECHAT_WORK_BIND_CALLBACK_URL 或默认 /wework/bind/callback）。须在企业微信后台可信域名/网页授权回调域范围内。</div>
+          </el-form-item>
           <el-form-item label="启用企业微信登录" prop="wechat_work_login_enabled">
             <el-switch v-model="model.wechat_work_login_enabled"></el-switch>
             <div class="form-hint">关闭后保留本应用的企业微信配置、登录信息与绑定关系，阻断本应用全部企业微信登录相关接口调用（自托管令牌交换、网页授权与托管绑定），已绑定企业微信的用户也不可再通过企业微信登录，重新开启后恢复。</div>
@@ -290,7 +298,7 @@
           <div class="form-hint warning" style="margin-top: 8px">
             以上三项须全部填写后才能发起企业微信登录与企业微信绑定，否则相关接口返回 -10801「企业微信应用未配置，请联系管理员」；关闭上方「启用企业微信登录」后相关接口返回 -10805「企业微信登录已关闭，请联系管理员」（已配置的应用信息、登录信息与绑定关系会保留，重新开启后恢复）。
             Secret 加密存储，页面仅显示掩码 ***，不回显明文；编辑其他字段提交 *** 或留空不会覆盖已有密文，仅输入新 Secret 时重新保存。
-            企业微信登录回调默认为 /api/v1/auth/wechat_work/callback（可用 WECHAT_WORK_CALLBACK_URL 覆盖）；托管绑定回调默认为 /wework/bind/callback（可用 WECHAT_WORK_BIND_CALLBACK_URL 覆盖），两者均须在企业微信后台可信域名 / 网页授权回调域范围内。
+            企业微信登录/绑定的 redirect_uri 以本页「扫码登录 redirect_uri」「扫码绑定 redirect_uri」为准（配置后不再依赖「授权回调地址」白名单与请求传参）；未配置时兼容旧方式：自托管/公开接口回退请求传 redirect_uri + 授权回调地址白名单，托管登录默认 /api/v1/auth/wechat_work/callback（可用 WECHAT_WORK_CALLBACK_URL 覆盖），托管绑定页默认 /wework/bind/callback（可用 WECHAT_WORK_BIND_CALLBACK_URL 覆盖）；所有地址均须在企业微信后台可信域名 / 网页授权回调域范围内。
             JS SDK 地址由环境变量 WECHAT_WORK_JS_SDK_URL 配置，仅允许官方 HTTPS 白名单地址，配置非法时后台提示配置错误。
           </div>
         </el-tab-pane>
@@ -431,25 +439,23 @@
         <p class="guide-title">需配置项</p>
         <p class="guide-text">
           · <strong>应用参数</strong>：填写同一自建应用的 CorpID / AgentId / Secret；并开启「系统设置 → 企业微信登录」开关。<br>
-          · <strong>企业微信后台</strong>：在自建应用「网页授权及 JS-SDK」中配置可信域名与网页授权回调域，指向当前统一认证服务域名；登录回调默认为 <code>/api/v1/auth/wechat_work/callback</code>，可用环境变量 <code>WECHAT_WORK_CALLBACK_URL</code> 覆盖。<br>
-          · <strong>回调白名单</strong>：在本应用「基础配置 → 回调地址」登记业务回跳地址（<code>https://</code> 精确匹配）；托管登录、托管绑定与自托管登录/绑定使用均需登记。<br>
+          · <strong>企业微信后台</strong>：在自建应用「网页授权及 JS-SDK」中配置可信域名与网页授权回调域，覆盖本页「扫码登录 redirect_uri」「扫码绑定 redirect_uri」所在域名。<br>
+          · <strong>回调地址配置</strong>：在本应用「微信配置 → 企业微信」分别填写「扫码登录 redirect_uri」「扫码绑定 redirect_uri」；配置后接入方无需再传 <code>redirect_uri</code>，也无需在「基础配置 → 授权回调地址」登记企业微信回调地址（该白名单仅用于 OAuth2 授权码流程）。<br>
           · <strong>多应用支持</strong>：同一租户按「CorpID + AgentId」唯一，可为多个应用分别配置自建应用以绑定多个企微号。
         </p>
 
         <p class="guide-title">按业务选择接入方式</p>
         <p class="guide-text">
-          · <strong>托管登录</strong>：跳转 <code>GET /api/v1/auth/wechat_work/authorize</code> 发起，UAIS 授权后回跳业务 <code>redirect_uri</code>。<br>
-          · <strong>自托管登录</strong>：应用服务端签名调用 <code>POST /api/v1/wework/self_hosted/login_sessions</code> 与 <code>POST /api/v1/wework/self_hosted/token_exchanges</code>。<br>
-          · <strong>托管绑定</strong>：应用服务端（签名 + 用户 Token）调用 <code>POST /api/v1/wework/self_hosted/bind_tickets</code>，浏览器整页跳转 <code>/wework/bind</code> 完成二次验证与授权；绑定回调默认为 <code>/wework/bind/callback</code>，可用 <code>WECHAT_WORK_BIND_CALLBACK_URL</code> 覆盖，回跳不携带 Token。<br>
-          · <strong>自托管绑定</strong>：应用服务端（签名 + 用户 Token）调用 <code>POST /api/v1/wework/self_hosted/bind_sessions</code> 与 <code>POST /api/v1/wework/self_hosted/bindings</code>。<br>
-          · <strong>绑定码</strong>：管理端 <code>/api/v1/admin/wechat-work-bind-codes</code> 支持生成、启停、删除；首版用户侧核销尚未开放，暂不能直接发起绑定。
+          · <strong>推荐接入（统一回调模式）</strong>：前端调用 <code>POST /api/v1/wework/public/login_sessions</code> 获取扫码/授权物料发起登录，已登录用户调用 <code>POST /api/v1/wework/public/bind_sessions</code> 发起绑定；回调到本页配置的「扫码登录/绑定 redirect_uri」后，由接入方转发至 UAIS 统一回调 <code>GET/POST /api/v1/wework/self_hosted/callback</code>，登录回跳 <code>exchange_code</code> 再调用 <code>POST /api/v1/wework/public/token_exchanges</code> 换取 Token。<br>
+          · <strong>登录后引导绑定</strong>：密码/短信/社交/微信登录响应返回 <code>wechat_work_bound</code> / <code>wechat_work_bind_required</code> / <code>wechat_work_bind_url</code>，仅 <code>wechat_work_bind_url</code> 非空时展示绑定入口；点击后推荐带用户 Bearer 调用 <code>public/bind_sessions</code> 发起绑定。<br>
+          · <strong>旧流程兼容</strong>：托管登录 <code>GET /api/v1/auth/wechat_work/authorize</code>、旧签名 <code>/api/v1/wework/self_hosted/*</code> 与托管绑定页 <code>/wework/bind</code> 仍保留兼容，但不再作为现行接入方式。
         </p>
 
         <p class="guide-title">接口文档</p>
         <p class="guide-text">
-          · 企业微信登录、绑定流程、签名算法、回跳参数、错误码与环境变量：<code>document/apis/API_06_WEWORK.md</code>。<br>
-          · 托管登录、社交账号查看 / 解绑：<code>document/apis/API_01_AUTH.md</code>（§2.15、§2.16）。<br>
-          · 用户绑定关系管理与合并：<code>document/apis/API_03_ADMIN.md</code>（§2.14）；绑定码管理：§2.7。
+          · 接入流程、接口定义、回调处理与错误码（唯一权威）：<code>document/apis/API_06_WEWORK.md</code>。<br>
+          · 登录与绑定引导字段、账号/密码/社交认证：<code>document/apis/API_01_AUTH.md</code>。<br>
+          · 应用配置与绑定关系管理：<code>document/apis/API_03_ADMIN.md</code>。
         </p>
       </div>
     </el-tab-pane>

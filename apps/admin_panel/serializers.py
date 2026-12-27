@@ -85,6 +85,8 @@ class AdminUpdateAppSerializer(serializers.Serializer):
     wechat_work_corpid = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
     wechat_work_agentid = serializers.CharField(max_length=64, required=False, allow_null=True, allow_blank=True)
     wechat_work_secret = serializers.CharField(max_length=512, required=False, allow_null=True, allow_blank=True)
+    wechat_work_login_redirect_uri = serializers.URLField(max_length=512, required=False, allow_blank=True, allow_null=True)
+    wechat_work_bind_redirect_uri = serializers.URLField(max_length=512, required=False, allow_blank=True, allow_null=True)
     wechat_work_login_enabled = serializers.BooleanField(required=False)
     wechat_work_force_bind = serializers.BooleanField(required=False)
     unpersisted_user_policy = serializers.ChoiceField(

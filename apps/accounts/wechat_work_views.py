@@ -17,9 +17,11 @@ from .wechat_work_service import (
     WeChatWorkLoginError,
     app_config_complete,
     complete_wechat_work_login,
+    configured_wechat_work_redirect_uri,
     get_identity_with_retry,
     issue_login_exchange_code,
     policy_valid,
+    resolve_wechat_work_redirect_uri,
     write_login_failure_audit,
 )
 from .wechat_work_utils import (
@@ -41,7 +43,7 @@ def _error_response(code, message=None, status=400):
 def authorize(request):
     app_key = request.GET.get("app_key")
     redirect_uri = request.GET.get("redirect_uri")
-    if not app_key or not redirect_uri:
+    if not app_key:
         return _error_response(ErrorCode.PARAM_MISSING, status=400)
 
     app = Application.objects.filter(app_key=app_key).first()
@@ -65,8 +67,18 @@ def authorize(request):
         logger.error("企业微信应用密钥解密失败: app_id=%s", app.id)
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
-    if redirect_uri not in (app.callback_urls or []):
-        return _error_response(ErrorCode.PARAM_INVALID, status=400)
+    configured_login_uri = configured_wechat_work_redirect_uri(app, "login")
+    if configured_login_uri:
+        redirect_uri, redirect_error, _ = resolve_wechat_work_redirect_uri(
+            app, "login", redirect_uri
+        )
+        if redirect_error:
+            return _error_response(ErrorCode.PARAM_INVALID, redirect_error, status=400)
+    else:
+        if not redirect_uri:
+            return _error_response(ErrorCode.PARAM_MISSING, status=400)
+        if redirect_uri not in (app.callback_urls or []):
+            return _error_response(ErrorCode.PARAM_INVALID, status=400)
 
     if not policy_valid(app):
         return _error_response(
@@ -87,7 +99,8 @@ def authorize(request):
     if client_state is not None and len(client_state) > 256:
         return _error_response(ErrorCode.PARAM_INVALID, status=400)
 
-    callback_url = getattr(settings, "WECHAT_WORK_CALLBACK_URL", "") or \
+    callback_url = configured_login_uri or \
+        getattr(settings, "WECHAT_WORK_CALLBACK_URL", "") or \
         request.build_absolute_uri("/api/v1/auth/wechat_work/callback")
 
     state_record = issue_state(

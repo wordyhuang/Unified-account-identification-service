@@ -44,6 +44,13 @@ class Application(models.Model):
     wechat_work_corpid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信CorpID")
     wechat_work_agentid = models.CharField(max_length=64, null=True, blank=True, verbose_name="企业微信AgentId")
     wechat_work_secret = EncryptedCharField(max_length=512, null=True, blank=True, verbose_name="企业微信Secret")
+    # 企业微信扫码登录/绑定授权的 redirect_uri（配置后取代接入方传参与 callback_urls 白名单）
+    wechat_work_login_redirect_uri = models.URLField(
+        max_length=512, blank=True, default="", verbose_name="企业微信扫码登录 redirect_uri"
+    )
+    wechat_work_bind_redirect_uri = models.URLField(
+        max_length=512, blank=True, default="", verbose_name="企业微信扫码绑定 redirect_uri"
+    )
     wechat_work_login_enabled = models.BooleanField(default=True, verbose_name="企业微信登录启用")
     wechat_work_force_bind = models.BooleanField(default=False, verbose_name="企业微信强制绑定")
 

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-28 00:20:26",
+  "generated_at": "2026-12-28 01:20:55",
   "migrations": [
     "apps/accounts/migrations/0001_initial.py",
     "apps/accounts/migrations/0002_auto_20260525_2221.py",
@@ -49,6 +49,7 @@
     "apps/applications/migrations/0018_rename_auto_group_ids_wechat_work_auto_group_ids.py",
     "apps/applications/migrations/0019_alter_application_wechat_work_auto_group_ids.py",
     "apps/applications/migrations/0020_application_wechat_work_force_bind.py",
+    "apps/applications/migrations/0021_application_wechat_work_redirect_uris.py",
     "apps/applications/migrations/__init__.py",
     "apps/audit/migrations/0001_initial.py",
     "apps/audit/migrations/0002_alter_auditlog_tenant.py",

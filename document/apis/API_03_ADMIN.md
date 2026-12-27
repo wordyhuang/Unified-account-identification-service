@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-27 19:52:13
-> **当前版本**: V\_1.21
+> **最后修改时间**: 2026-12-28 01:15:00
+> **当前版本**: V\_1.22
 > **适用对象**: 对接本服务的 AI Agent、Web 管理后台前端开发者、企业管理员
 > **核心目标**: 提供 `/api/v1/admin/*` 全部企业管理后台接口的完整清单与认证要求
-> **文档简略描述**: V\_1.21 按备案限制清理过时/无效说明：删除 §2.7 企业微信绑定码管理接口（`/wechat-work-bind-codes`，依赖不可用的托管绑定页）及入参/审计说明；强制绑定白名单移除 `/api/v1/auth/wechat_work/*`，改为公开绑定与统一回调接口；V\_1.20 §2.7 微信绑定码说明与 `wechat_work_force_bind`（强制绑定企业微信）等更新保留；V\_1.18 §2.9 管理端登录补充强制改密闭环；V\_1.17 应用编辑接口新增 `wechat_work_auto_group_ids`
+> **文档简略描述**: V\_1.22 应用配置新增企业微信「扫码登录 redirect_uri」`wechat_work_login_redirect_uri` 与「扫码绑定 redirect_uri」`wechat_work_bind_redirect_uri`（`PUT /applications/<id>` 可保存，传空字符串 `""` 清空，`null`/不传不修改），登录/绑定流程优先使用配置值且不再要求登记 `callback_urls`，请求 `redirect_uri` 可省略（传入则必须一致）；`callback_urls` 仍仅用于 OAuth2 授权码流程（企微流程仅在两个新字段均为空时回退兼容）。V\_1.21 按备案限制清理过时/无效说明：删除 §2.7 企业微信绑定码管理接口（`/wechat-work-bind-codes`，依赖不可用的托管绑定页）及入参/审计说明；强制绑定白名单移除 `/api/v1/auth/wechat_work/*`，改为公开绑定与统一回调接口；V\_1.20 §2.7 微信绑定码说明与 `wechat_work_force_bind`（强制绑定企业微信）等更新保留；V\_1.18 §2.9 管理端登录补充强制改密闭环；V\_1.17 应用编辑接口新增 `wechat_work_auto_group_ids`
 
 ***
 
@@ -115,10 +115,25 @@
 
 | 字段              | 类型       | 语义                       | 消费方                                                                                     |
 | --------------- | -------- | ------------------------ | --------------------------------------------------------------------------------------- |
-| `callback_urls` | URL 列表   | **授权回调地址**（精确 URL 匹配）    | 仅 OAuth2 授权码流程的 `redirect_uri` 白名单                                                      |
+| `callback_urls` | URL 列表   | **授权回调地址**（精确 URL 匹配）    | OAuth2 授权码流程的 `redirect_uri` 白名单；企业微信流程仅在对应 redirect_uri 配置项为空时回退兼容使用（V\_1.22 起企微登录/绑定不再需要在此登记）                                                      |
 | `cors_origins`  | URL/域 列表 | **跨域/页面对接域**（origin 级匹配） | 动态 CORS 放行；`registration_page_url` / `registration_success_url` / `webhook_url` 的同源信任基准 |
 
 > 存量数据：迁移 0010 已自动把原 `callback_urls` 的 origin 复制到 `cors_origins`，存量应用行为不变。创建/编辑时两个字段均可独立传参，应用序列化同时返回两者。
+
+**企业微信扫码登录/绑定 redirect\_uri ✅ V\_1.22 新增**：应用配置新增以下两个字段（也可在管理后台「应用管理 → 编辑应用 → 微信配置 → 企业微信（选填）」填写），创建/编辑可传，应用详情/列表序列化返回（空值为 `""`）：
+
+| 字段                              | 类型       | 说明 |
+| ------------------------------- | -------- | --- |
+| `wechat_work_login_redirect_uri` | URL(512) | 企业微信扫码登录 `redirect_uri`（企业微信 OAuth 授权回调地址）；非空时登录物料/托管授权均使用该值，请求可省略 `redirect_uri`，不再校验 `callback_urls` |
+| `wechat_work_bind_redirect_uri`  | URL(512) | 企业微信扫码绑定 `redirect_uri`；非空时绑定物料/托管绑定/绑定票据均使用该值，请求可省略 `redirect_uri`，不再校验 `callback_urls` |
+
+校验与生效规则：
+
+- 字段值须为合法 URL（`http`/`https` 均接受，由管理端可信托管配置；未配置时旧请求级 `redirect_uri` 仍强制 HTTPS），最长 512 字符；
+- `PUT /applications/<id>` 传入 `null` 或不传表示不修改；传入空字符串 `""` 表示清空（恢复兼容模式）；
+- 配置后：登录/绑定请求传入的 `redirect_uri` 若与配置值不一致，返回 400 `-10602`「redirect_uri 必须与企业微信设置中的扫码登录/扫码绑定 redirect_uri一致」；统一回调校验 `state.redirect_uri` 与配置值一致，不一致返回 400 `-10602`；
+- 未配置（为空）时保留兼容逻辑：请求 `redirect_uri` 必填（HTTPS 且命中 `callback_urls`），托管流程回退 `WECHAT_WORK_CALLBACK_URL` / `WECHAT_WORK_BIND_CALLBACK_URL` 等旧环境变量；
+- 该配置不影响 OAuth2 授权流程，`callback_urls` 对 OAuth2 的语义保持不变。
 
 **邀请注册页接入（✅ V\_1.2 新增）**：创建/编辑应用可直接传以下三个字段，序列化同样返回：
 
@@ -573,6 +588,7 @@
 | V\_1.16 | 2026-12-23 | 用户社交绑定对象（§2.14）新增 `union_id` 字段（微信 union\_id，无则为空字符串）                                                                                                |
 | V\_1.17 | 2026-12-23 | 应用编辑接口 `PUT /applications/<id>` 新增 `wechat_work_auto_group_ids`（企业微信自动落库用户组），落库用户组按渠道分离；仅企业微信登录自动创建新用户时自动加入所选本租户启用用户组；详情返回该字段，保存校验不存在/禁用/跨租户组        |
 | V\_1.21 | 2026-12-27 | 按备案限制清理过时/无效说明：删除 §2.7 企业微信绑定码管理接口（`/wechat-work-bind-codes`）及创建/修改入参、状态语义与审计说明（依赖不可用的托管绑定页 `/wework/bind*`、`/wecom-bind/*`）；§2.2 强制绑定白名单移除 `/api/v1/auth/wechat_work/*`，改为公开绑定与统一回调接口；保留微信绑定码与 `wechat_work_force_bind` 说明 |
+| V\_1.22 | 2026-12-28 | 应用配置新增 `wechat_work_login_redirect_uri`（扫码登录 redirect\_uri）与 `wechat_work_bind_redirect_uri`（扫码绑定 redirect\_uri）：支持创建/编辑保存、空字符串清空、`null` 不修改；配置后企微登录/绑定流程优先使用配置值，不再依赖 `callback_urls`，请求可省略 `redirect_uri`（传入须一致）；`callback_urls` 说明更新为 OAuth2 专用、企微仅在未配置时回退兼容 |
 | V\_1.20 | 2026-12-27 | 按《系统规则清单》§13.4：§2.7 企业微信绑定码单人码默认 `max_uses=1`、默认 24 小时有效、响应新增 `username_masked`、单人码免登录免二验直接绑定、多人通用码改为先登录 UAIS 再扫码绑定、冲突拒绝提示先解绑；应用配置新增 `wechat_work_force_bind`（强制绑定企业微信）并说明生效范围与白名单        |
 | V\_1.18 | 2026-12-24 | §2.9 管理端登录补充强制改密闭环：登录响应 `must_change_password=true` 时前端经 `/api/v1/admin/me/password/entry` 跳转改密页；改密前管理端接口（除入口外）返回 403 `-10104`，改密后原 Token 恢复访问；同步更新 `API_01_AUTH.md` §4 |
 | V\_1.15 | 2026-12-22 | 移除企业微信绑定码管理接口（`/wechat-work-bind-codes`）、相关入参/审计说明与「企业微信绑定码」描述；§2.7 仅保留微信绑定码                                                                         |
