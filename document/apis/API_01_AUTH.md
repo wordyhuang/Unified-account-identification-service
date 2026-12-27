@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-27 22:30:00
-> **当前版本**: V\_1.16
+> **最后修改时间**: 2026-12-28 10:20:00
+> **当前版本**: V\_1.17
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.16 按实际实现校正登录后企业微信绑定引导说明：登录响应实际仍返回 `wechat_work_bind_url`（未绑定且应用企微登录就绪时的已二验托管绑定票据地址，未就绪为 `null`），登录接口仍接受可选 `return_url`；新增四态判断表，明确接入方如何依据 `wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url` 判断是否引导绑定及下一步处理（推荐 `POST /api/v1/wework/public/bind_sessions` + 统一回调，旧托管票据 URL 在备案限制下仅反代场景可用）；企业微信登录与绑定接入均以 `document/apis/` 下文档为准（API\_06\_WEWORK）。V\_1.15：按备案限制清理过时/无效说明（删除托管登录整节、保留绑定引导字段与 §4.1 强制绑定策略）；V\_1.10 强制改密免原密码
+> **文档简略描述**: V\_1.17 澄清旧托管绑定流程 `redirect_uri` 语义：企微 OAuth `redirect_uri` 固定由 UAIS 生成（`WECHAT_WORK_BIND_CALLBACK_URL` 或 `WECHAT_WORK_CALLBACK_URL` 同域/请求域 `/wework/bind/callback`），接入方不能指定；`return_url` 仅为绑定最终结果回跳地址；只有 `POST /api/v1/wework/public/bind_sessions` 的 `redirect_uri` 由接入方传入。V\_1.16 校正登录后企业微信绑定引导三字段说明与四态判断表（`wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url`），推荐 `public/bind_sessions` + 统一回调；企业微信接入以 `document/apis/` 为准（API\_06\_WEWORK）。V\_1.10 强制改密免原密码
 
 ***
 
@@ -52,7 +52,7 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 
 - `username` 字段实际同时匹配**用户名或手机号**（仅限当前应用所属租户内）
 - 未传应用 `access_token` 直接 401 `-10501`
-- 可选入参 `return_url`：托管绑定票据流程的绑定完成/失败回跳地址，长度 ≤512、须为 `http`/`https` 且 origin 命中当前应用 `cors_origins`，否则 400 `-10602`；不传时回跳 UAIS `/wecom-bind/result`
+- 可选入参 `return_url`：旧托管绑定票据流程的**绑定结果最终回跳地址**（不是企微 OAuth 的 `redirect_uri`），长度 ≤512、须为 `http`/`https` 且 origin 命中当前应用 `cors_origins`，否则 400 `-10602`；不传时最终回跳 UAIS `/wecom-bind/result`
 - 登录响应包含企业微信绑定引导字段 `wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url`，判断与处理见下方「企业微信绑定引导字段」
 
 **出参** `data`:
@@ -99,7 +99,8 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 > 说明：
 > - `wechat_work_bind_url` 为旧托管绑定票据流程的入口，每次登录会签发 900 秒一次性绑定票据并跳转 UAIS 托管绑定页；受备案限制（企微授权回调域须为接入方已备案域名），生产环境除非对 UAIS 域名做整页反代，否则应使用 `POST /api/v1/wework/public/bind_sessions` 统一回调流程（见 [API\_06\_WEWORK.md](./API\_06\_WEWORK.md) §2.2）。
 > - 该字段非空即代表「应用企微登录就绪且账号未绑定」，可作为是否展示绑定入口的判断依据；应用未配置/未开启时字段为 `null`。
-> - 托管绑定票据流程支持入参 `return_url`；不传时绑定完成/失败回跳 `{UAIS}/wecom-bind/result`。
+> - 注意区分两个地址：托管绑定页发起企微授权时，企微 OAuth 的 `redirect_uri` **固定由 UAIS 生成**（`WECHAT_WORK_BIND_CALLBACK_URL`，未配置则取 `WECHAT_WORK_CALLBACK_URL` 同域或当前 UAIS 域 `/wework/bind/callback`），接入方不能指定；登录入参 `return_url` 只是绑定完成/失败后 UAIS 302 的最终结果回跳地址。只有统一回调流程 `POST /api/v1/wework/public/bind_sessions` 的 `redirect_uri` 是由接入方传入（须在应用 `callback_urls` 白名单内）的企微授权回调地址。
+> - 托管绑定票据流程支持入参 `return_url`（仅作为最终结果回跳地址）；不传时绑定完成/失败回跳 `{UAIS}/wecom-bind/result`。
 > - `POST /api/v1/auth/token/refresh` 不返回上述字段，接入方应以登录响应或重新查询用户绑定状态为准。
 
 > `must_change_password` 为 `true` 时（管理员重置密码后首次登录），须立即引导用户改密，详见 §4。企业微信登录未绑定账号时不再自动建号，由用户在账号选择页自设密码新建账号，新建账号 `must_change_password=false`（规则见《系统规则清单》§13.4）。
@@ -491,3 +492,4 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 | V\_1.14 | 2026-12-27 | 登录接口（密码 §2.1 / 短信 §2.4 / 社交 §2.6 / 微信 §2.7）新增可选入参 `return_url`（≤512、`http(s)` 且 origin 命中应用 `cors_origins`，否则 400 `-10602`），引导绑定完成/失败后 302 回跳并附加 `wework_bind` 等结果参数；§2.15 托管回调补充已绑定用户被禁用返回 `-10102`（失败审计 `reason=user_disabled`） |
 | V\_1.13 | 2026-12-27 | §2.1 登录响应新增企业微信绑定引导字段 `wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url`；新增 §4.1 强制绑定企业微信拦截策略（`403 / -10804` 与白名单）；同步企业微信登录未绑定账号改为账号选择流程、新建账号不再默认强制改密                                                                                       |
 | V\_1.16 | 2026-12-27 | 按实际实现校正并明确登录后绑定引导判断：恢复登录响应 `wechat_work_bind_url` 字段说明（应用企微就绪且未绑定时返回已二验托管绑定票据地址，未就绪为 `null`）与登录接口可选 `return_url` 入参说明；新增四态判断与下一步处理表（含未开启/未配置不提示、非强制可选引导、强制绑定 `403/-10804` 与绑定后实时恢复），推荐接入方使用 `public/bind_sessions` + 统一回调；明确接入方以 `document/apis/` 文档为准 |
+| V\_1.17 | 2026-12-28 | 澄清旧托管绑定流程的 `redirect_uri` 语义：登录响应 `wechat_work_bind_url` 打开的托管绑定页发起企微授权时，OAuth `redirect_uri` 固定由 UAIS `resolve_bind_callback_url` 生成（`WECHAT_WORK_BIND_CALLBACK_URL`，否则 `WECHAT_WORK_CALLBACK_URL` 同域或请求域 `/wework/bind/callback`），接入方不能指定；登录入参 `return_url` 只是绑定结果最终回跳地址；只有 `public/bind_sessions` 的 `redirect_uri` 由接入方传入并在应用 `callback_urls` 白名单校验 |
