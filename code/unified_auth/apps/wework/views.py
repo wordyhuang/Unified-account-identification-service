@@ -16,7 +16,7 @@ from apps.accounts.wechat_work_service import (
     hash_browser_token,
     policy_valid,
     resolve_js_sdk_url,
-    validate_redirect_uri_format,
+    resolve_wechat_work_redirect_uri,
     write_login_failure_audit,
 )
 from apps.accounts.wechat_work_utils import (
@@ -161,11 +161,17 @@ def _create_login_session(
     browser_token=None,
 ):
     """构造自托管登录/绑定会话数据；成功返回 (data, None)，失败返回 (None, error_response)"""
-    if "redirect_uri" not in body or body.get("redirect_uri") is None:
-        return None, _error_response(ErrorCode.PARAM_MISSING, "缺少必要参数: redirect_uri", status=400)
-    redirect_uri = body.get("redirect_uri")
-    if not validate_redirect_uri_format(redirect_uri):
-        return None, _error_response(ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400)
+    purpose = "login" if bind_user is None else "bind"
+    redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
+        app, purpose, body.get("redirect_uri")
+    )
+    if redirect_error:
+        error_code = (
+            ErrorCode.PARAM_MISSING
+            if redirect_error.startswith("缺少必要参数")
+            else ErrorCode.PARAM_INVALID
+        )
+        return None, _error_response(error_code, redirect_error, status=400)
 
     scene, error = _resolve_scene(body, forced_scene)
     if error is not None:
@@ -186,7 +192,7 @@ def _create_login_session(
     except WeChatWorkConfigError:
         return None, _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
-    if redirect_uri not in (app.callback_urls or []):
+    if not redirect_from_config and redirect_uri not in (app.callback_urls or []):
         return None, _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     if bind_user is None and not policy_valid(app):
@@ -283,7 +289,7 @@ def _token_exchanges_impl(request):
     except ValueError as exc:
         return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
 
-    for field in ("code", "state", "redirect_uri"):
+    for field in ("code", "state"):
         if field not in body or body.get(field) is None:
             return _error_response(ErrorCode.PARAM_MISSING, "缺少必要参数: {}".format(field), status=400)
         if not isinstance(body.get(field), str) or not body.get(field).strip():
@@ -291,9 +297,16 @@ def _token_exchanges_impl(request):
 
     code = body["code"]
     state = body["state"]
-    redirect_uri = body["redirect_uri"]
-    if not validate_redirect_uri_format(redirect_uri):
-        return _error_response(ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400)
+    redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
+        app, "login", body.get("redirect_uri")
+    )
+    if redirect_error:
+        error_code = (
+            ErrorCode.PARAM_MISSING
+            if redirect_error.startswith("缺少必要参数")
+            else ErrorCode.PARAM_INVALID
+        )
+        return _error_response(error_code, redirect_error, status=400)
 
     try:
         if not app_config_complete(app):
@@ -308,7 +321,7 @@ def _token_exchanges_impl(request):
         write_login_failure_audit(tenant, app, "internal_error", SELF_HOSTED_GENERIC_MODE)
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
-    if redirect_uri not in (app.callback_urls or []):
+    if not redirect_from_config and redirect_uri not in (app.callback_urls or []):
         return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     state_record = consume_state_bound(
@@ -405,7 +418,7 @@ def _bindings_impl(request):
     except ValueError as exc:
         return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
 
-    for field in ("code", "state", "redirect_uri"):
+    for field in ("code", "state"):
         if field not in body or body.get(field) is None:
             return _error_response(ErrorCode.PARAM_MISSING, "缺少必要参数: {}".format(field), status=400)
         if not isinstance(body.get(field), str) or not body.get(field).strip():
@@ -413,9 +426,16 @@ def _bindings_impl(request):
 
     code = body["code"]
     state = body["state"]
-    redirect_uri = body["redirect_uri"]
-    if not validate_redirect_uri_format(redirect_uri):
-        return _error_response(ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400)
+    redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
+        app, "bind", body.get("redirect_uri")
+    )
+    if redirect_error:
+        error_code = (
+            ErrorCode.PARAM_MISSING
+            if redirect_error.startswith("缺少必要参数")
+            else ErrorCode.PARAM_INVALID
+        )
+        return _error_response(error_code, redirect_error, status=400)
 
     try:
         if not app_config_complete(app):
@@ -428,7 +448,7 @@ def _bindings_impl(request):
     except WeChatWorkConfigError:
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
-    if redirect_uri not in (app.callback_urls or []):
+    if not redirect_from_config and redirect_uri not in (app.callback_urls or []):
         return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     state_record = consume_state_bound(
@@ -492,15 +512,16 @@ def _bind_tickets_impl(request):
     except ValueError as exc:
         return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
 
-    if "redirect_uri" not in body or body.get("redirect_uri") is None:
-        return _error_response(
-            ErrorCode.PARAM_MISSING, "缺少必要参数: redirect_uri", status=400
+    redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
+        app, "bind", body.get("redirect_uri")
+    )
+    if redirect_error:
+        error_code = (
+            ErrorCode.PARAM_MISSING
+            if redirect_error.startswith("缺少必要参数")
+            else ErrorCode.PARAM_INVALID
         )
-    redirect_uri = body.get("redirect_uri")
-    if not validate_redirect_uri_format(redirect_uri):
-        return _error_response(
-            ErrorCode.PARAM_INVALID, "回调地址必须是合法的 HTTPS 地址", status=400
-        )
+        return _error_response(error_code, redirect_error, status=400)
 
     scene, error = _resolve_scene(body)
     if error is not None:
@@ -526,7 +547,7 @@ def _bind_tickets_impl(request):
     except WeChatWorkConfigError:
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
-    if redirect_uri not in (app.callback_urls or []):
+    if not redirect_from_config and redirect_uri not in (app.callback_urls or []):
         return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     _ticket, raw_ticket = issue_bind_ticket(

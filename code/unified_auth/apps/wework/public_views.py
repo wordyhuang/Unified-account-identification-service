@@ -31,6 +31,7 @@ from apps.accounts.wechat_work_service import (
     hash_browser_token,
     issue_login_exchange_code,
     policy_valid,
+    validate_wechat_work_callback_redirect_uri,
     write_login_failure_audit,
 )
 from apps.accounts.wechat_work_utils import (
@@ -741,12 +742,15 @@ def _self_hosted_callback_post(request):
         return wework_views._error_response(
             ErrorCode.WECHAT_WORK_LOGIN_DISABLED, status=403
         )
-    if state_record.redirect_uri not in (app.callback_urls or []):
+    is_bind = state_record.mode in SELF_HOSTED_BIND_MODES
+    redirect_error = validate_wechat_work_callback_redirect_uri(
+        app, "bind" if is_bind else "login", state_record.redirect_uri
+    )
+    if redirect_error:
         return wework_views._error_response(
-            ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400
+            ErrorCode.PARAM_INVALID, redirect_error, status=400
         )
 
-    is_bind = state_record.mode in SELF_HOSTED_BIND_MODES
     user = None
     if is_bind:
         user, error = wework_views._authenticate_bearer_user(request, app)
@@ -851,9 +855,12 @@ def _self_hosted_callback_get(request):
         return wework_views._error_response(
             ErrorCode.WECHAT_WORK_LOGIN_DISABLED, status=403
         )
-    if state_record.redirect_uri not in (app.callback_urls or []):
+    redirect_error = validate_wechat_work_callback_redirect_uri(
+        app, "bind" if is_bind else "login", state_record.redirect_uri
+    )
+    if redirect_error:
         return wework_views._error_response(
-            ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400
+            ErrorCode.PARAM_INVALID, redirect_error, status=400
         )
 
     if is_bind:

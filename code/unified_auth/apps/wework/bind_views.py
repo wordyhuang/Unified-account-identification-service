@@ -16,6 +16,7 @@ from apps.accounts.wechat_work_service import (
     WeChatWorkLoginError,
     app_config_complete,
     complete_wechat_work_bind,
+    configured_wechat_work_redirect_uri,
     get_identity_with_retry,
 )
 from apps.accounts.wechat_work_utils import (
@@ -498,9 +499,10 @@ def bind_start(request):
     agentid = (app.wechat_work_agentid or "").strip()
     is_oauth = ticket.scene == "oauth"
     mode = SELF_HOSTED_BIND_OAUTH_MODE if is_oauth else SELF_HOSTED_BIND_QR_MODE
+    configured_bind_uri = configured_wechat_work_redirect_uri(app, "bind")
     state_record = issue_state(
         app_key=app.app_key,
-        redirect_uri=ticket.redirect_uri,
+        redirect_uri=configured_bind_uri or ticket.redirect_uri,
         scope=ticket.scope or "",
         mode=mode,
         client_state=ticket.client_state,
@@ -514,7 +516,7 @@ def bind_start(request):
         mode="oauth" if is_oauth else "qr",
         corpid=corpid,
         agentid=agentid,
-        callback_url=resolve_bind_callback_url(request),
+        callback_url=configured_bind_uri or resolve_bind_callback_url(request),
         scope=ticket.scope or "",
         state=state_record.state,
     )
@@ -630,7 +632,8 @@ def bind_callback(request):
     state_record = consume_state_bound(
         state,
         app.app_key,
-        redirect_uri=ticket.redirect_uri,
+        redirect_uri=configured_wechat_work_redirect_uri(app, "bind")
+        or ticket.redirect_uri,
         modes=SELF_HOSTED_BIND_MODES,
         bind_user_id=ticket.user_id,
     )
