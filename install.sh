@@ -10,6 +10,7 @@
 #   bash install.sh
 #   bash install.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-password '你的密码'
 #   bash install.sh --host auth.example.com --port 8001
+#   bash install.sh --venv /www/wwwroot/unified_auth/venv
 #   bash install.sh --skip-deps --no-service   # 已装过依赖，仅重新初始化
 #
 # 可选参数：
@@ -22,6 +23,7 @@
 #   --db-host <值>        MySQL 地址，默认 127.0.0.1
 #   --db-port <值>        MySQL 端口，默认 3306
 #   --port <端口>         Gunicorn 监听端口，默认 8001
+#   --venv <目录>         指定虚拟环境目录（默认优先检测运行中服务使用的虚拟环境）
 #   --skip-deps           跳过依赖安装
 #   --no-service          完成初始化后不启动服务
 #   --force-env           重新生成 .env（原文件自动备份）
@@ -58,6 +60,7 @@ usage() {
   --db-host <值>        MySQL 地址，默认 127.0.0.1
   --db-port <值>        MySQL 端口，默认 3306
   --port <端口>         Gunicorn 监听端口，默认 8001
+  --venv <目录>         指定虚拟环境目录（默认优先检测运行中服务使用的虚拟环境）
   --skip-deps           跳过依赖安装
   --no-service          完成初始化后不启动服务
   --force-env           重新生成 .env（原文件自动备份）
@@ -77,6 +80,7 @@ APP_PORT="8001"
 SKIP_DEPS=0
 NO_SERVICE=0
 FORCE_ENV=0
+VENV_ARG="${VENV_DIR:-}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -89,6 +93,7 @@ while [ $# -gt 0 ]; do
         --db-host) DB_HOST_ARG="$2"; shift 2 ;;
         --db-port) DB_PORT_ARG="$2"; shift 2 ;;
         --port) APP_PORT="$2"; shift 2 ;;
+        --venv) VENV_ARG="$2"; shift 2 ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --no-service) NO_SERVICE=1; shift ;;
         --force-env) FORCE_ENV=1; shift ;;
@@ -152,11 +157,56 @@ log_ok "Python: $("$PY_BIN" --version 2>&1)"
 
 # --------------------------------------------------
 log_title "[2/8] 准备虚拟环境"
+detect_runtime_venv() {
+    local cmd exe candidate
+    while IFS= read -r cmd; do
+        cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+        case "$cmd" in
+            *gunicorn*config.wsgi:application*) ;;
+            *) continue ;;
+        esac
+        exe="${cmd%% *}"
+        case "$exe" in
+            */bin/gunicorn)
+                candidate="$(cd "$(dirname "$exe")/.." 2>/dev/null && pwd || true)"
+                if [ -n "$candidate" ] && [ -x "$candidate/bin/python" ]; then
+                    printf '%s\n' "$candidate"
+                    return 0
+                fi
+                ;;
+        esac
+    done < <(ps -eo args= 2>/dev/null || true)
+
+    if [ -f /etc/systemd/system/unified_auth.service ]; then
+        exe="$(grep -E '^ExecStart=' /etc/systemd/system/unified_auth.service 2>/dev/null | head -1 | sed -E 's/^ExecStart=([^ ]+).*/\1/')"
+        case "$exe" in
+            */bin/gunicorn)
+                candidate="$(cd "$(dirname "$exe")/.." 2>/dev/null && pwd || true)"
+                if [ -n "$candidate" ] && [ -x "$candidate/bin/python" ]; then
+                    printf '%s\n' "$candidate"
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+    return 1
+}
+
 VENV_DIR=""
-if [ -f "${APP_DIR}/venv/bin/activate" ]; then
-    VENV_DIR="${APP_DIR}/venv"
-elif [ -f "${APP_DIR}/../venv/bin/activate" ]; then
-    VENV_DIR="$(cd "${APP_DIR}/../venv" && pwd)"
+if [ -n "$VENV_ARG" ]; then
+    [ -x "${VENV_ARG}/bin/python" ] || fail "指定的虚拟环境不可用: ${VENV_ARG}"
+    VENV_DIR="$(cd "$VENV_ARG" && pwd)"
+    log_ok "使用指定虚拟环境: ${VENV_DIR}"
+elif VENV_DIR="$(detect_runtime_venv)"; then
+    log_ok "检测到运行中服务使用的虚拟环境: ${VENV_DIR}"
+else
+    VENV_DIR=""
+    for candidate in "${APP_DIR}/venv" "${APP_DIR}/.venv" "${APP_DIR}/../venv"; do
+        if [ -x "${candidate}/bin/python" ]; then
+            VENV_DIR="$(cd "$candidate" && pwd)"
+            break
+        fi
+    done
 fi
 if [ -z "$VENV_DIR" ]; then
     echo "  创建虚拟环境: ${APP_DIR}/venv"
@@ -168,10 +218,38 @@ PYTHON="${VENV_DIR}/bin/python"
 [ -x "$PYTHON" ] || fail "虚拟环境不可用: ${VENV_DIR}"
 log_ok "虚拟环境: ${VENV_DIR}"
 
+verify_requirements() {
+    MISSING_DEPS="$("$PYTHON" - "${APP_DIR}/requirements.txt" <<'PY'
+import importlib.metadata as metadata
+import re
+import sys
+
+missing = []
+with open(sys.argv[1], encoding="utf-8") as handle:
+    for raw in handle:
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        name = re.split(r"[<>=!~;\[\s]", line, 1)[0].strip()
+        if not name:
+            continue
+        try:
+            metadata.version(name)
+        except metadata.PackageNotFoundError:
+            missing.append(name)
+print(", ".join(missing))
+PY
+)"
+    [ -z "$MISSING_DEPS" ]
+}
+
 # --------------------------------------------------
 log_title "[3/8] 安装依赖"
 if [ "$SKIP_DEPS" -eq 1 ]; then
     log_warn "已指定 --skip-deps，跳过依赖安装"
+    if ! verify_requirements; then
+        log_warn "当前虚拟环境缺少依赖: ${MISSING_DEPS}"
+    fi
 else
     "$PYTHON" -m pip install --upgrade pip >/dev/null 2>&1 ||
         log_warn "pip 升级失败，继续使用当前版本"
@@ -183,7 +261,10 @@ else
         "$PYTHON" -m pip install -r "${APP_DIR}/requirements.txt" ||
             fail "依赖安装失败，请检查服务器网络或更换 pip 源"
     fi
-    log_ok "依赖安装完成"
+    if ! verify_requirements; then
+        fail "依赖校验失败，虚拟环境 ${VENV_DIR} 仍缺少: ${MISSING_DEPS}（请检查 pip 源或是否使用了正确的 --venv）"
+    fi
+    log_ok "依赖安装完成并通过校验"
 fi
 
 # --------------------------------------------------
@@ -353,19 +434,75 @@ fi
 
 GUNICORN="${VENV_DIR}/bin/gunicorn"
 
+check_service_http() {
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8; do
+        if "$PYTHON" - "$APP_PORT" <<'PY'
+import sys
+import urllib.error
+import urllib.request
+
+url = "http://127.0.0.1:{}/admin-panel/login/".format(sys.argv[1])
+try:
+    with urllib.request.urlopen(url, timeout=2) as response:
+        sys.exit(0 if response.status < 500 else 1)
+except urllib.error.HTTPError as exc:
+    sys.exit(0 if exc.code < 500 else 1)
+except Exception:
+    sys.exit(1)
+PY
+        then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+show_recent_error_log() {
+    if [ -f "${APP_DIR}/logs/error.log" ]; then
+        echo "  最近服务日志（${APP_DIR}/logs/error.log）："
+        tail -n 30 "${APP_DIR}/logs/error.log" 2>/dev/null | sed 's/^/    /' || true
+    fi
+}
+
+port_is_listening() {
+    if command -v ss >/dev/null 2>&1 &&
+        ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${APP_PORT}$"; then
+        return 0
+    fi
+    if command -v netstat >/dev/null 2>&1 &&
+        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${APP_PORT}$"; then
+        return 0
+    fi
+    return 1
+}
+
 if [ "$NO_SERVICE" -eq 1 ]; then
     log_warn "已指定 --no-service，跳过服务启动"
 elif [ ! -x "$GUNICORN" ]; then
-    log_warn "未找到 gunicorn（${GUNICORN}），跳过服务启动，请手动安装后启动"
+    fail "未找到 gunicorn（${GUNICORN}），请检查虚拟环境 ${VENV_DIR} 的依赖安装"
 else
     SUP_OUT="$(supervisorctl status unified_auth 2>/dev/null || true)"
     if echo "$SUP_OUT" | grep -qE 'RUNNING|STOPPED|FATAL|STARTING|BACKOFF|EXITED'; then
-        supervisorctl restart unified_auth >/dev/null 2>&1 &&
-            log_ok "已通过 Supervisor 重启 unified_auth" ||
-            log_warn "Supervisor 重启失败，请到面板检查"
+        if supervisorctl restart unified_auth >/dev/null 2>&1; then
+            sleep 2
+            if check_service_http; then
+                log_ok "已通过 Supervisor 重启 unified_auth"
+            else
+                show_recent_error_log
+                fail "Supervisor 已执行重启但服务健康检查失败（127.0.0.1:${APP_PORT} 无响应）"
+            fi
+        else
+            show_recent_error_log
+            fail "Supervisor 重启失败，请检查 unified_auth 状态"
+        fi
     elif command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
-        SERVICE_FILE="/etc/systemd/system/unified_auth.service"
-        cat > "$SERVICE_FILE" <<EOF
+        if ! systemctl is-active --quiet unified_auth 2>/dev/null && port_is_listening; then
+            log_warn "端口 ${APP_PORT} 已被其他进程占用（可能由宝塔 Python 项目管理），本次跳过 systemd 启动/重启；依赖已安装到检测到的虚拟环境，请在面板重启服务使新代码生效"
+        else
+            SERVICE_FILE="/etc/systemd/system/unified_auth.service"
+            cat > "$SERVICE_FILE" <<EOF
 [Unit]
 Description=Unified Auth Service
 After=network.target
@@ -380,26 +517,32 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
-        systemctl daemon-reload
-        systemctl enable unified_auth >/dev/null 2>&1 || true
-        systemctl restart unified_auth &&
-            log_ok "已通过 systemd 启动 unified_auth（127.0.0.1:${APP_PORT}）" ||
-            log_warn "systemd 启动失败，请执行 journalctl -u unified_auth -n 50 查看原因"
+            systemctl daemon-reload
+            systemctl enable unified_auth >/dev/null 2>&1 || true
+            if systemctl restart unified_auth; then
+                sleep 2
+                if check_service_http; then
+                    log_ok "已通过 systemd 启动 unified_auth（127.0.0.1:${APP_PORT}）"
+                else
+                    show_recent_error_log
+                    fail "systemd 已启动 unified_auth 但服务健康检查失败（127.0.0.1:${APP_PORT} 无响应），请执行 journalctl -u unified_auth -n 50 查看原因"
+                fi
+            else
+                show_recent_error_log
+                fail "systemd 启动失败，请执行 journalctl -u unified_auth -n 50 查看原因"
+            fi
+        fi
     else
         PID_FILE="${APP_DIR}/logs/gunicorn.pid"
         PORT_CONFLICT=""
         if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
             kill "$(cat "$PID_FILE")" 2>/dev/null || true
             sleep 1
-        elif command -v ss >/dev/null 2>&1 &&
-            ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${APP_PORT}$"; then
-            PORT_CONFLICT=1
-        elif command -v netstat >/dev/null 2>&1 &&
-            netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${APP_PORT}$"; then
+        elif port_is_listening; then
             PORT_CONFLICT=1
         fi
         if [ -n "$PORT_CONFLICT" ]; then
-            log_warn "端口 ${APP_PORT} 已被其他进程占用（可能由宝塔 Python 项目管理），本次跳过启动；请在面板重启服务，或用 --port 指定其他端口"
+            log_warn "端口 ${APP_PORT} 已被其他进程占用（可能由宝塔 Python 项目管理），本次跳过启动；依赖已安装到检测到的虚拟环境，请在面板重启服务使新代码生效"
         else
             GUNICORN_CMD="${GUNICORN} config.wsgi:application --bind 127.0.0.1:${APP_PORT} --workers 4 --daemon --pid ${PID_FILE} --access-logfile ${APP_DIR}/logs/access.log --error-logfile ${APP_DIR}/logs/error.log"
             if [ "$(id -u)" = "0" ] && [ -n "$RUN_USER" ]; then
@@ -412,11 +555,12 @@ EOF
                     --error-logfile "${APP_DIR}/logs/error.log" >/dev/null 2>&1
             fi
             sleep 2
-            if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+            if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null && check_service_http; then
                 log_ok "已后台启动 gunicorn（127.0.0.1:${APP_PORT}，PID $(cat "$PID_FILE")）"
                 log_warn "当前为终端后台进程，服务器重启后不会自动恢复，请用宝塔 Supervisor 或 systemd 托管"
             else
-                log_warn "gunicorn 启动失败，请查看 ${APP_DIR}/logs/error.log"
+                show_recent_error_log
+                fail "gunicorn 启动失败或健康检查未通过，请查看 ${APP_DIR}/logs/error.log"
             fi
         fi
     fi
