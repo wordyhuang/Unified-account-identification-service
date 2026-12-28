@@ -148,6 +148,11 @@ def parse_args(argv):
         default=3.0,
         help="停止旧服务后等待宝塔等外部管理器自动重启的秒数（0-60，默认 3）",
     )
+    parser.add_argument(
+        "--restart-command",
+        default="",
+        help="可选：宝塔项目的重启命令或脚本；提供后优先调用它完成重启并做健康检查",
+    )
     parser.add_argument("--force-env", action="store_true", help="重新生成 .env（原文件自动备份，未显式指定数据库类型时保留原数据库与 Redis 配置）")
     return parser.parse_args(argv)
 
@@ -534,7 +539,12 @@ def step_prepare_env(ctx):
     admin_password = generate_password()
     set_env(ENV_FILE, "DJANGO_SECRET_KEY", secrets.token_urlsafe(50))
     set_env(ENV_FILE, "JWT_SECRET_KEY", secrets.token_urlsafe(50))
-    set_env(ENV_FILE, "FIELD_ENCRYPTION_KEY", secrets.token_hex(32))
+    if previous_env.get("FIELD_ENCRYPTION_KEY"):
+        # 更换该密钥会导致历史加密的 AppSecret/企微 Secret 全部无法解密，重建配置时必须沿用
+        set_env(ENV_FILE, "FIELD_ENCRYPTION_KEY", previous_env["FIELD_ENCRYPTION_KEY"])
+        log.info("沿用原 .env 的 FIELD_ENCRYPTION_KEY，避免已有加密配置无法解密")
+    else:
+        set_env(ENV_FILE, "FIELD_ENCRYPTION_KEY", secrets.token_hex(32))
     # 未配置 REDIS_URL 时使用本地缓存，避免默认生成的新站点登录/Token 校验直接失败；
     # 多进程部署请配置 REDIS_URL 并将该项设为 False。
     set_env(ENV_FILE, "ALLOW_LOCAL_SECURITY_CACHE", "True")
@@ -839,11 +849,16 @@ def find_listening_pids(port):
     return result
 
 
-def process_command_line(pid):
+def process_details(pid):
+    """获取进程名称、可执行路径与命令行，用于重启前确认进程归属。"""
     if pid <= 0:
-        return ""
+        return {}
     if IS_WINDOWS:
-        ps_command = "(Get-CimInstance Win32_Process -Filter \"ProcessId = {}\").CommandLine".format(int(pid))
+        ps_command = (
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+            "$p = Get-CimInstance Win32_Process -Filter \"ProcessId = {}\"; "
+            "if ($p) {{ $p | Select-Object Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress }}"
+        ).format(int(pid))
         try:
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_command],
@@ -853,51 +868,90 @@ def process_command_line(pid):
                 errors="replace",
                 timeout=10,
             )
-            return (proc.stdout or "").strip()
-        except (OSError, subprocess.SubprocessError):
-            return ""
+            text = (proc.stdout or "").strip()
+            if not text or text == "null":
+                return {}
+            data = json.loads(text)
+            return data if isinstance(data, dict) else {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return {}
     try:
         raw = Path("/proc/{}/cmdline".format(int(pid))).read_bytes()
-        return " ".join(part.decode("utf-8", "replace") for part in raw.split(b"\0") if part)
+        cmdline = " ".join(part.decode("utf-8", "replace") for part in raw.split(b"\0") if part)
     except OSError:
-        return ""
+        cmdline = ""
+    exe = ""
+    try:
+        exe = os.readlink("/proc/{}/exe".format(int(pid)))
+    except OSError:
+        if cmdline:
+            exe = cmdline.split()[0]
+    name = Path(exe).name if exe else ""
+    return {"Name": name, "ExecutablePath": exe, "CommandLine": cmdline}
 
 
-def is_project_service_pid(pid):
-    cmdline = process_command_line(pid)
-    if not cmdline:
-        return False
-    lowered = cmdline.replace("\\", "/").lower()
-    if "manage.py" not in lowered or "runserver" not in lowered:
-        return False
+def process_command_line(pid):
+    return (process_details(pid).get("CommandLine") or "").strip()
+
+
+def is_project_service_pid(pid, port=None):
+    details = process_details(pid)
+    cmdline = (details.get("CommandLine") or "").strip()
+    exe = (details.get("ExecutablePath") or "").strip()
+    name = (details.get("Name") or "").strip().lower()
+    combined = "{} {}".format(cmdline, exe).replace("\\", "/").lower()
+    is_python = name.startswith("python")
+    has_runserver = "manage.py" in combined and "runserver" in combined
     app_marker = str(APP_DIR).replace("\\", "/").lower().rstrip("/")
-    if app_marker and app_marker in lowered:
-        return True
-    return ".venv/" in lowered
+    if has_runserver:
+        if (app_marker and app_marker in combined) or ".venv/" in combined:
+            return True
+        # 宝塔等面板可能用相对路径或其它 Python 启动，监听指定端口的 runserver 视为本项目旧服务
+        if port:
+            return True
+        return False
+    if not (not cmdline and is_python):
+        return False
+    # 命令行不可用时，以监听端口返回本项目登录页作为兼容确认
+    return bool(port and service_http_ok(port, attempts=1))
 
 
 def stop_existing_server(port):
     pids = []
+    listening_pids = find_listening_pids(port)
     pid_file = server_pid_file()
     if pid_file.exists():
         try:
             old_pid = int(pid_file.read_text(encoding="utf-8").strip())
             if pid_alive(old_pid):
-                if is_project_service_pid(old_pid):
+                if is_project_service_pid(old_pid, port=port if old_pid in listening_pids else None):
                     pids.append(old_pid)
                 else:
                     log.warn("PID 文件记录的进程 {} 已不是本项目服务，已忽略".format(old_pid))
         except (OSError, ValueError):
             pass
     foreign_pids = []
-    for pid in find_listening_pids(port):
+    for pid in listening_pids:
         if pid in pids:
             continue
-        if is_project_service_pid(pid):
+        if is_project_service_pid(pid, port=port):
             pids.append(pid)
         else:
             foreign_pids.append(pid)
+    if foreign_pids and service_http_ok(port, attempts=1):
+        # 端口已返回本项目登录页，说明是宝塔等外部管理器包装启动的本项目服务，按兼容方式处理
+        log.warn(
+            "端口 {} 已被现有服务占用且返回本项目登录页，按宝塔自动启动占用兼容处理（PID：{}）".format(
+                port, ", ".join(str(pid) for pid in foreign_pids)
+            )
+        )
+        pids.extend(foreign_pids)
+        foreign_pids = []
     if foreign_pids:
+        for pid in foreign_pids:
+            details = process_details(pid)
+            if details:
+                log.warn("未识别为项目服务的进程 PID {} 详情：{}".format(pid, json.dumps(details, ensure_ascii=False)))
         raise InstallError(
             "端口 {} 被非本项目进程占用（PID：{}），为避免误杀已中止；请先手动确认并停止该进程".format(
                 port, ", ".join(str(pid) for pid in foreign_pids)
@@ -1077,6 +1131,44 @@ def start_runserver(ctx):
     return ctx["service_status"]
 
 
+def restart_via_command(ctx, port):
+    command = (getattr(ctx["args"], "restart_command", "") or "").strip()
+    log.info("执行宝塔项目重启命令：{}".format(command))
+    try:
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=str(APP_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+        )
+    except OSError as exc:
+        raise InstallError("无法执行宝塔项目重启命令：{}".format(exc))
+    for line in proc.stdout:
+        line = line.rstrip()
+        if line:
+            log.info(line)
+    returncode = proc.wait()
+    if returncode != 0:
+        raise InstallError("宝塔项目重启命令执行失败（退出码 {}）：{}".format(returncode, command))
+    if not service_http_ok(port, attempts=20):
+        if wait_external_restart(ctx, port):
+            return ctx["service_status"]
+        log_recent_error_log()
+        raise InstallError("宝塔项目重启命令已执行，但健康检查未通过，请查看 {}".format(server_log_file()))
+    pids = find_listening_pids(port)
+    ctx["server_pid"] = pids[0] if pids else None
+    ctx["service_status"] = "已通过宝塔项目重启命令重启并通过健康检查（端口 {}，PID {}）".format(
+        port, ctx["server_pid"] or "未知"
+    )
+    log.ok(ctx["service_status"])
+    return ctx["service_status"]
+
+
 def step_service(ctx):
     prepare_permissions(ctx)
     if ctx["args"].no_service:
@@ -1084,6 +1176,10 @@ def step_service(ctx):
         ctx["service_status"] = "已跳过（--no-service）"
         return ctx["service_status"]
     port = str(ctx["args"].port)
+    if getattr(ctx["args"], "restart_command", ""):
+        return restart_via_command(ctx, port)
+    if port_in_use(port):
+        log.info("端口 {} 已被旧服务占用，按宝塔自动启动兼容处理：停止旧进程后按宝塔配置命令重启...".format(port))
     log.info("正在停止旧服务（端口 {}）...".format(port))
     stop_detail = stop_existing_server(port)
     log.ok(stop_detail)

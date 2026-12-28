@@ -39,6 +39,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `--skip-deps` | 跳过依赖安装（依赖已装好时使用） |
 | `--no-service` | 只初始化，不重启服务（由宝塔等外部面板重启） |
 | `--restart-wait <秒>` | 停止旧服务后等待宝塔等外部管理器自动重启的秒数，0-60，默认 3 |
+| `--restart-command <命令>` | 可选：宝塔项目的重启命令或脚本；提供后优先调用它重启并做健康检查，不传时自动兼容处理 8010 被宝塔旧服务占用 |
 | `--force-env` | 重新生成 `.env`（原文件自动备份；未指定 `--db-mysql/--db-sqlite` 时保留原数据库与 Redis 配置） |
 
 MySQL 部署示例：

@@ -88,8 +88,9 @@
   -> 收集静态文件 -> 停止旧服务并按宝塔配置命令重启服务（runserver 0.0.0.0:8010 --noreload）
   -> 输出每一步结果、步骤汇总和需要管理员手动操作的事项。
 常用参数：--host 域名 --port 8010 --db-mysql --db-name 库名 --db-user 用户 --db-password 密码
-  --skip-deps --no-service --restart-wait 3 --force-env（详见 .venv Python install.py --help）
-  --force-env 未显式指定 --db-mysql/--db-sqlite 时会保留原 .env 的数据库与 Redis 配置
+  --skip-deps --no-service --restart-wait 3 --restart-command "宝塔项目重启命令" --force-env（详见 .venv Python install.py --help）
+  端口 8010 被现有服务占用时按宝塔自动启动占用兼容处理：识别旧服务后停止并按宝塔配置命令重启，或通过 --restart-command 调用宝塔项目重启
+  --force-env 未显式指定 --db-mysql/--db-sqlite 时会保留原 .env 的数据库、Redis 与 FIELD_ENCRYPTION_KEY 配置
 
 【安装升级步骤】
 1. 备份现有数据库和配置文件（.env）
