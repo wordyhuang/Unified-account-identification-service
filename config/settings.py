@@ -65,6 +65,7 @@ MIDDLEWARE = [
     'middlewares.api_exception.ApiExceptionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -148,6 +149,10 @@ STATIC_ROOT = BASE_DIR / 'static'
 STATICFILES_DIRS = [
     BASE_DIR / 'apps/admin_panel/static',
 ]
+
+# 生产环境 DEBUG=False 时由 WhiteNoise 直接提供 /static/ 静态文件，
+# 不依赖 Nginx 静态目录配置；开启 finders 兼容未执行 collectstatic 的部署包。
+WHITENOISE_USE_FINDERS = True
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 

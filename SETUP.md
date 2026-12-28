@@ -121,6 +121,7 @@ redis>=5.0,<6.0
 requests>=2.31,<3.0
 python-dotenv>=1.0,<2.0
 gunicorn>=22.0,<23.0
+whitenoise>=6.6,<7.0
 aliyun-python-sdk-dysmsapi>=2.1.2,<3.0
 ```
 
