@@ -193,33 +193,48 @@ detect_runtime_venv() {
 }
 
 VENV_DIR=""
+VENV_TARGETS=()
 if [ -n "$VENV_ARG" ]; then
     [ -x "${VENV_ARG}/bin/python" ] || fail "指定的虚拟环境不可用: ${VENV_ARG}"
     VENV_DIR="$(cd "$VENV_ARG" && pwd)"
+    VENV_TARGETS=("$VENV_DIR")
     log_ok "使用指定虚拟环境: ${VENV_DIR}"
 elif VENV_DIR="$(detect_runtime_venv)"; then
+    VENV_TARGETS=("$VENV_DIR")
     log_ok "检测到运行中服务使用的虚拟环境: ${VENV_DIR}"
 else
     VENV_DIR=""
-    for candidate in "${APP_DIR}/venv" "${APP_DIR}/.venv" "${APP_DIR}/../venv"; do
+    for candidate in "${APP_DIR}/.venv" "${APP_DIR}/venv" "${APP_DIR}/../venv"; do
         if [ -x "${candidate}/bin/python" ]; then
-            VENV_DIR="$(cd "$candidate" && pwd)"
-            break
+            resolved="$(cd "$candidate" && pwd)"
+            duplicate=0
+            for existing in "${VENV_TARGETS[@]}"; do
+                [ "$existing" = "$resolved" ] && duplicate=1 && break
+            done
+            [ "$duplicate" -eq 1 ] || VENV_TARGETS+=("$resolved")
         fi
     done
+    if [ "${#VENV_TARGETS[@]}" -gt 0 ]; then
+        VENV_DIR="${VENV_TARGETS[0]}"
+        if [ "${#VENV_TARGETS[@]}" -gt 1 ]; then
+            log_warn "检测到多个虚拟环境: ${VENV_TARGETS[*]}，将逐一校验并安装依赖"
+        fi
+    fi
 fi
 if [ -z "$VENV_DIR" ]; then
     echo "  创建虚拟环境: ${APP_DIR}/venv"
     "$PY_BIN" -m venv "${APP_DIR}/venv" ||
         fail "虚拟环境创建失败，请先安装 venv 模块（Ubuntu: apt install -y python3-venv）"
     VENV_DIR="${APP_DIR}/venv"
+    VENV_TARGETS=("$VENV_DIR")
 fi
 PYTHON="${VENV_DIR}/bin/python"
 [ -x "$PYTHON" ] || fail "虚拟环境不可用: ${VENV_DIR}"
 log_ok "虚拟环境: ${VENV_DIR}"
 
 verify_requirements() {
-    MISSING_DEPS="$("$PYTHON" - "${APP_DIR}/requirements.txt" <<'PY'
+    local target_python="$1"
+    MISSING_DEPS="$("$target_python" - "${APP_DIR}/requirements.txt" <<'PY'
 import importlib.metadata as metadata
 import re
 import sys
@@ -247,23 +262,31 @@ PY
 log_title "[3/8] 安装依赖"
 if [ "$SKIP_DEPS" -eq 1 ]; then
     log_warn "已指定 --skip-deps，跳过依赖安装"
-    if ! verify_requirements; then
-        log_warn "当前虚拟环境缺少依赖: ${MISSING_DEPS}"
-    fi
+    for target in "${VENV_TARGETS[@]}"; do
+        if ! verify_requirements "${target}/bin/python"; then
+            log_warn "虚拟环境 ${target} 缺少依赖: ${MISSING_DEPS}"
+        fi
+    done
 else
-    "$PYTHON" -m pip install --upgrade pip >/dev/null 2>&1 ||
-        log_warn "pip 升级失败，继续使用当前版本"
-    if ! "$PYTHON" -m pip install -r "${APP_DIR}/requirements.txt"; then
-        log_warn "依赖安装失败，尝试单独安装 cryptography 后重试"
-        "$PYTHON" -m pip install --upgrade pip >/dev/null 2>&1 || true
-        "$PYTHON" -m pip install cryptography==42.0.5 ||
-            fail "cryptography 安装失败，请先安装编译环境（Ubuntu: apt install -y python3-dev build-essential）"
-        "$PYTHON" -m pip install -r "${APP_DIR}/requirements.txt" ||
-            fail "依赖安装失败，请检查服务器网络或更换 pip 源"
-    fi
-    if ! verify_requirements; then
-        fail "依赖校验失败，虚拟环境 ${VENV_DIR} 仍缺少: ${MISSING_DEPS}（请检查 pip 源或是否使用了正确的 --venv）"
-    fi
+    for target in "${VENV_TARGETS[@]}"; do
+        target_python="${target}/bin/python"
+        if [ "${#VENV_TARGETS[@]}" -gt 1 ]; then
+            log_ok "校验并安装依赖: ${target}"
+        fi
+        "$target_python" -m pip install --upgrade pip >/dev/null 2>&1 ||
+            log_warn "pip 升级失败，继续使用当前版本"
+        if ! "$target_python" -m pip install -r "${APP_DIR}/requirements.txt"; then
+            log_warn "依赖安装失败，尝试单独安装 cryptography 后重试"
+            "$target_python" -m pip install --upgrade pip >/dev/null 2>&1 || true
+            "$target_python" -m pip install cryptography==42.0.5 ||
+                fail "cryptography 安装失败，请先安装编译环境（Ubuntu: apt install -y python3-dev build-essential）"
+            "$target_python" -m pip install -r "${APP_DIR}/requirements.txt" ||
+                fail "依赖安装失败，请检查服务器网络或更换 pip 源"
+        fi
+        if ! verify_requirements "$target_python"; then
+            fail "依赖校验失败，虚拟环境 ${target} 仍缺少: ${MISSING_DEPS}（请检查 pip 源或是否使用了正确的 --venv）"
+        fi
+    done
     log_ok "依赖安装完成并通过校验"
 fi
 

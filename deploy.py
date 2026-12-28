@@ -175,6 +175,34 @@ def venv_python(venv_dir):
 def detect_runtime_venv():
     """优先识别当前实际运行 UAIS 的虚拟环境，避免把依赖装到另一个 venv。"""
     if IS_WINDOWS:
+        ps_command = (
+            "Get-CimInstance Win32_Process | "
+            "Where-Object { $_.CommandLine -match 'manage\\.py\\s+runserver|gunicorn.*config\\.wsgi|waitress' } | "
+            "Select-Object -First 1 -ExpandProperty ExecutablePath"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_command],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            output = proc.stdout or ""
+        except (OSError, subprocess.SubprocessError):
+            output = ""
+        for raw in output.splitlines():
+            exe = raw.strip().strip('"')
+            if not exe:
+                continue
+            python_path = Path(exe)
+            if python_path.name.lower() != "python.exe":
+                continue
+            if python_path.parent.name.lower() == "scripts":
+                candidate = python_path.parent.parent
+                if venv_python(candidate).exists():
+                    return candidate
         return None
     try:
         proc = subprocess.run(
@@ -217,6 +245,23 @@ def detect_runtime_venv():
         except OSError:
             pass
     return None
+
+
+def find_existing_venvs():
+    """返回项目中已存在的虚拟环境，优先使用 .venv。"""
+    candidates = []
+    for path in (
+        APP_DIR / ".venv",
+        APP_DIR / "venv",
+        APP_DIR.parent / ".venv",
+        APP_DIR.parent / "venv",
+    ):
+        if not venv_python(path).exists():
+            continue
+        resolved = path.resolve()
+        if resolved not in candidates:
+            candidates.append(resolved)
+    return candidates
 
 
 def missing_requirements(py):
@@ -319,23 +364,31 @@ def step_check_python(ctx):
 
 def step_prepare_venv(ctx):
     venv_dir = None
+    targets = []
     requested = (getattr(ctx["args"], "venv", "") or "").strip()
     if requested:
         venv_dir = Path(requested).expanduser()
         if not venv_python(venv_dir).exists():
             raise DeployError("指定的虚拟环境不可用：{}".format(venv_dir))
         log.info("使用指定虚拟环境：{}".format(venv_dir))
+        targets = [venv_dir]
     else:
         runtime_venv = detect_runtime_venv()
         if runtime_venv is not None:
             venv_dir = runtime_venv
+            targets = [venv_dir]
             log.info("检测到运行中服务使用的虚拟环境：{}".format(venv_dir))
         else:
-            candidates = [APP_DIR / "venv", APP_DIR / ".venv", APP_DIR.parent / "venv"]
-            for candidate in candidates:
-                if venv_python(candidate).exists():
-                    venv_dir = candidate
-                    break
+            existing = find_existing_venvs()
+            if existing:
+                venv_dir = existing[0]
+                targets = existing
+                if len(existing) > 1:
+                    log.warn(
+                        "检测到多个虚拟环境：{}，将优先使用 {} 并逐一校验/安装全部环境的依赖".format(
+                            ", ".join(str(item) for item in existing), venv_dir
+                        )
+                    )
     if venv_dir is None:
         venv_dir = APP_DIR / "venv"
         log.info("未发现虚拟环境，正在创建：{}".format(venv_dir))
@@ -345,6 +398,7 @@ def step_prepare_venv(ctx):
             raise DeployError(
                 "虚拟环境创建失败：{}。Linux 请先安装 venv 模块（Ubuntu: apt install -y python3-venv）".format(exc)
             )
+        targets = [venv_dir]
     py = venv_python(venv_dir)
     if not py.exists():
         raise DeployError("虚拟环境不可用：{}".format(venv_dir))
@@ -352,57 +406,78 @@ def step_prepare_venv(ctx):
     if proc.returncode != 0:
         raise DeployError("虚拟环境 Python 无法执行：{}".format(py))
     ctx["venv_dir"] = venv_dir
+    ctx["venv_candidates"] = targets
     ctx["python"] = py
     log.ok("虚拟环境：{}（{}）".format(venv_dir, (proc.stdout or "").strip()))
 
 
 def step_install_deps(ctx):
-    py = ctx["python"]
+    targets = ctx.get("venv_candidates") or [ctx["venv_dir"]]
     state = load_state()
     req_hash = sha256_of(REQUIREMENTS_FILE)
-    django_ok = run([str(py), "-c", "import django"], capture=True, check=False).returncode == 0
-    missing = missing_requirements(py)
-    deps_ok = django_ok and not missing
+    deps_changed = False
 
-    if ctx["args"].skip_deps:
-        if deps_ok:
-            log.warn("已指定 --skip-deps，跳过依赖安装")
-        else:
-            log.warn("已指定 --skip-deps，但当前虚拟环境缺少依赖：{}".format(", ".join(missing) or "django"))
-        ctx["deps_changed"] = False
-        return
+    for target in targets:
+        py = venv_python(target)
+        django_ok = run([str(py), "-c", "import django"], capture=True, check=False).returncode == 0
+        missing = missing_requirements(py)
+        deps_ok = django_ok and not missing
 
-    if deps_ok and req_hash and state.get("requirements_sha256") == req_hash:
-        log.ok("requirements.txt 未变化，依赖已就绪，跳过安装")
-        ctx["deps_changed"] = False
-        return
+        if ctx["args"].skip_deps:
+            if deps_ok:
+                log.warn("已指定 --skip-deps，跳过依赖安装：{}".format(target))
+            else:
+                log.warn(
+                    "已指定 --skip-deps，但虚拟环境 {} 缺少依赖：{}".format(
+                        target, ", ".join(missing) or "django"
+                    )
+                )
+            continue
 
-    if not deps_ok and req_hash and state.get("requirements_sha256") == req_hash:
-        log.warn("requirements.txt 未变化，但虚拟环境缺少依赖：{}，重新安装".format(", ".join(missing) or "django"))
+        if deps_ok and req_hash and state.get("requirements_sha256") == req_hash:
+            if len(targets) == 1:
+                log.ok("requirements.txt 未变化，依赖已就绪，跳过安装")
+            else:
+                log.ok("虚拟环境 {} 依赖已就绪，跳过安装".format(target))
+            continue
 
-    log.info("正在安装 Python 依赖（首次安装或依赖有更新，请耐心等待）...")
-    run([str(py), "-m", "pip", "install", "--upgrade", "pip"], capture=True, check=False)
-    try:
-        run([str(py), "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)], capture=True)
-    except DeployError:
-        log.warn("依赖安装失败，尝试先单独安装 cryptography 后重试")
+        if not deps_ok and req_hash and state.get("requirements_sha256") == req_hash:
+            log.warn(
+                "requirements.txt 未变化，但虚拟环境 {} 缺少依赖：{}，重新安装".format(
+                    target, ", ".join(missing) or "django"
+                )
+            )
+
+        log.info("正在为虚拟环境 {} 安装 Python 依赖（首次安装或依赖有更新，请耐心等待）...".format(target))
         run([str(py), "-m", "pip", "install", "--upgrade", "pip"], capture=True, check=False)
         try:
-            run([str(py), "-m", "pip", "install", "cryptography==42.0.5"], capture=True)
             run([str(py), "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)], capture=True)
         except DeployError:
+            log.warn("依赖安装失败，尝试先单独安装 cryptography 后重试")
+            run([str(py), "-m", "pip", "install", "--upgrade", "pip"], capture=True, check=False)
+            try:
+                run([str(py), "-m", "pip", "install", "cryptography==42.0.5"], capture=True)
+                run([str(py), "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)], capture=True)
+            except DeployError:
+                raise DeployError(
+                    "依赖安装失败，请检查服务器网络或更换 pip 源；Linux 若编译失败请安装 python3-dev build-essential"
+                )
+        missing = missing_requirements(py)
+        if missing:
             raise DeployError(
-                "依赖安装失败，请检查服务器网络或更换 pip 源；Linux 若编译失败请安装 python3-dev build-essential"
+                "依赖安装后仍缺少：{}。请检查 pip 源或虚拟环境 {}".format(", ".join(missing), target)
             )
-    missing = missing_requirements(py)
-    if missing:
-        raise DeployError(
-            "依赖安装后仍缺少：{}。请检查 pip 源或虚拟环境 {}".format(", ".join(missing), ctx["venv_dir"])
-        )
-    state["requirements_sha256"] = req_hash
-    save_state(state)
-    ctx["deps_changed"] = True
-    log.ok("依赖安装完成并通过校验")
+        deps_changed = True
+
+    if ctx["args"].skip_deps:
+        ctx["deps_changed"] = False
+        return
+
+    if deps_changed:
+        state["requirements_sha256"] = req_hash
+        save_state(state)
+        log.ok("依赖安装完成并通过校验")
+    ctx["deps_changed"] = deps_changed
 
 
 def generate_password(length=14):
