@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ParseError
 from rest_framework.status import HTTP_400_BAD_REQUEST
 from common.errors import BusinessError, ErrorCode, ERROR_MESSAGES
+from common.token_security import CacheUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,15 @@ def _extract_error_message(detail):
 
 
 def exception_handler(exc, context):
+    if isinstance(exc, CacheUnavailableError):
+        logger.error("安全缓存不可用: %s", exc)
+        return Response(
+            api_response(
+                ErrorCode.INTERNAL_ERROR,
+                message="安全缓存服务不可用，请检查 .env 中的 REDIS_URL 或 ALLOW_LOCAL_SECURITY_CACHE 配置",
+            ),
+            status=503,
+        )
     if isinstance(exc, BusinessError):
         # 配额超限使用 403，其余业务错误沿用 400
         status_code = (

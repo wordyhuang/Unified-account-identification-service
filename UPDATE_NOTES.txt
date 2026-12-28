@@ -78,22 +78,24 @@
   cd dist
   python manage.py migrate
 
-【一键部署脚本】
-部署包已生成跨平台部署脚本（Windows / Linux 通用，幂等，可重复执行）：
-  Linux   : bash deploy.sh
-  Windows : deploy.bat
-  通用    : python deploy.py
-脚本依次完成：检查 Python -> 准备虚拟环境 -> 安装/更新依赖
+【一键安装维护脚本】
+安装包提供 Linux / Windows 两个入口，均固定使用项目根目录 .venv，幂等可重复执行：
+  Linux   : bash install.sh
+  Windows : install.bat（或 powershell -ExecutionPolicy Bypass -File install.ps1）
+  共享核心: install.py（由上面脚本自动调用，无需手工执行）
+脚本依次完成：检查 Python -> 准备本地 .venv -> 安装/校验依赖
   -> 生成或检查 .env -> 数据库迁移 -> 初始化基础数据
-  -> 收集静态文件 -> 启动/重启服务，并在结束时输出结果与手动操作提示。
-常用参数：--host 域名 --db-mysql --db-name 库名 --db-user 用户 --db-password 密码
-  --port 8001 --skip-deps --no-service --force-env（详见 python deploy.py --help）
+  -> 收集静态文件 -> 停止旧服务并按宝塔配置命令重启服务（runserver 0.0.0.0:8010 --noreload）
+  -> 输出每一步结果、步骤汇总和需要管理员手动操作的事项。
+常用参数：--host 域名 --port 8010 --db-mysql --db-name 库名 --db-user 用户 --db-password 密码
+  --skip-deps --no-service --restart-wait 3 --force-env（详见 .venv Python install.py --help）
+  --force-env 未显式指定 --db-mysql/--db-sqlite 时会保留原 .env 的数据库与 Redis 配置
 
-【部署步骤】
+【安装升级步骤】
 1. 备份现有数据库和配置文件（.env）
 2. 停止服务
 3. 替换文件（.env 不在包内，不会被覆盖）
-4. 执行一键部署脚本（自动完成迁移、初始化、静态文件与服务重启）
+4. 执行一键安装维护脚本（自动完成迁移、初始化、静态文件与服务重启）
    或手动执行数据库迁移: python manage.py migrate
 5. 按脚本结束时的「需要管理员手动操作的事项」完成收尾并启动服务
 

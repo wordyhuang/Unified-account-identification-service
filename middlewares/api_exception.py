@@ -6,6 +6,7 @@ from django.utils.deprecation import MiddlewareMixin
 
 from common.errors import BusinessError, ErrorCode
 from common.response import api_response, is_api_path
+from common.token_security import CacheUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,15 @@ class ApiExceptionMiddleware(MiddlewareMixin):
             )
         if isinstance(exception, PermissionDenied):
             return JsonResponse(api_response(ErrorCode.PERMISSION_DENIED), status=403)
+        if isinstance(exception, CacheUnavailableError):
+            logger.error("安全缓存不可用: %s %s", request.method, request.path)
+            return JsonResponse(
+                api_response(
+                    ErrorCode.INTERNAL_ERROR,
+                    message="安全缓存服务不可用，请检查 .env 中的 REDIS_URL 或 ALLOW_LOCAL_SECURITY_CACHE 配置",
+                ),
+                status=503,
+            )
         logger.error(
             "API 未处理异常: %s %s",
             request.method,

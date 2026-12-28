@@ -1,32 +1,32 @@
 # 统一账户认证服务 - 宝塔面板站点初始化指南
 
 > 文档创建时间：2026-07-06 20:37:30
-> 最后修改时间：2026-12-22 21:30:00
-> 当前版本：V_2.4
+> 最后修改时间：2026-12-28 21:05:00
+> 当前版本：V_2.7
 > 适用对象：负责服务器部署的运维 / 实施人员
-> 核心目标：用一条命令完成部署后的全部初始化操作
-> 文档简略描述：说明打包生成的跨平台部署脚本（`deploy.py` / `deploy.sh` / `deploy.bat`）与 `install.sh` 的一键部署用法，并保留手工初始化步骤作为备用方案
+> 核心目标：用一条命令完成本地服务的安装维护与初始化操作
+> 文档简略描述：说明 Linux / Windows 两个安装维护入口脚本及其共享核心 `install.py` 的用法（固定使用本地 `.venv`，按宝塔配置命令重启服务），并保留手工初始化步骤作为备用方案
 
 ## 快速开始（一键部署，推荐）
 
-代码拷贝到服务器后，进入项目目录执行一次即可。部署包中已由打包脚本生成跨平台部署脚本（Windows / Linux 通用，幂等，可重复执行）：
+代码拷贝到服务器后，进入项目目录执行一次即可。部署包中已由打包脚本生成 Linux / Windows 两个入口及共享核心（幂等，可重复执行，所有依赖安装和运行均固定使用项目根目录 `.venv`）：
 
 ```bash
 # Linux
 cd /www/wwwroot/你的站点目录/unified_auth
-bash deploy.sh
+bash install.sh
 
-# Windows
+# Windows（cmd / 双击）
 cd D:\deploy\unified_auth
-deploy.bat
+install.bat
 
-# 通用（任一平台）
-python deploy.py
+# Windows（PowerShell）
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-脚本会依次完成：检查 Python → 准备虚拟环境 → 安装/更新依赖 → 生成或检查 `.env`（随机密钥与管理员密码）→ 数据库迁移 → 初始化基础数据 → 收集静态文件 → 目录授权 → 启动服务（Linux 自动识别 Supervisor / systemd / 后台 gunicorn；Windows 会提示按实际托管方式重启）。每一步都会在命令行显示进度，结束时输出步骤结果、管理员信息与需要管理员手动操作的事项。
+脚本会依次完成：检查 Python → 创建/复用本地 `.venv` → 在 `.venv` 中安装并校验依赖 → 生成或检查 `.env`（随机密钥与管理员密码）→ 数据库迁移 → 初始化基础数据 → 收集静态文件 → 停止旧服务并按宝塔配置的启动命令使用 `.venv` 重启项目服务（`.venv\Scripts\python.exe manage.py runserver 0.0.0.0:8010 --noreload`，Linux 为 `.venv/bin/python`）。每一步都会输出结果，结束时输出步骤汇总、管理员信息与需要管理员手动操作的事项。
 
-> Linux 仍可使用原有 `bash install.sh`，功能与 `deploy.sh` 等价。部署日志保存在 `logs/deploy_<时间戳>.log`。
+> 用户不需要手动执行 `install.py`，它由 `install.sh` / `install.ps1` 自动以 `.venv` Python 调用。安装日志保存在 `logs/install_<时间戳>.log`。
 
 常用参数：
 
@@ -35,22 +35,25 @@ python deploy.py
 | `--host <域名>` | 写入 `ALLOWED_HOSTS`，默认 `*` |
 | `--db-mysql` | 使用 MySQL（交互模式下会提示输入数据库信息） |
 | `--db-name/--db-user/--db-password/--db-host/--db-port` | 非交互式指定 MySQL 连接参数 |
-| `--port <端口>` | Gunicorn 监听端口，默认 `8001` |
+| `--port <端口>` | 服务监听端口，默认 `8010` |
 | `--skip-deps` | 跳过依赖安装（依赖已装好时使用） |
-| `--no-service` | 只初始化，不启动服务 |
-| `--force-env` | 重新生成 `.env`（原文件自动备份） |
+| `--no-service` | 只初始化，不重启服务（由宝塔等外部面板重启） |
+| `--restart-wait <秒>` | 停止旧服务后等待宝塔等外部管理器自动重启的秒数，0-60，默认 3 |
+| `--force-env` | 重新生成 `.env`（原文件自动备份；未指定 `--db-mysql/--db-sqlite` 时保留原数据库与 Redis 配置） |
 
 MySQL 部署示例：
 
 ```bash
-bash deploy.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-password '你的数据库密码' --host auth.example.com
-# 或沿用原脚本
 bash install.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-password '你的数据库密码' --host auth.example.com
 ```
 
-> 脚本可重复执行（幂等）：已存在的 `.env` 不会被覆盖；依赖是否重装按 `requirements.txt` 哈希判断；中途失败后重跑 `bash deploy.sh --skip-deps` 即可继续。Windows 下用 `deploy.bat --skip-deps` 或 `python deploy.py --skip-deps`。
+```bat
+install.bat --db-mysql --db-name unified_auth --db-user unified_auth --db-password "你的数据库密码" --host auth.example.com
+```
+
+> 脚本可重复执行（幂等）：已存在的 `.env` 不会被覆盖；依赖是否重装按 `requirements.txt` 哈希判断；中途失败后重跑并加 `--skip-deps` 即可继续。
 > 执行完成后会输出后台地址、管理员账号与本次生成的管理员密码（同时写入 `.env` 的 `ADMIN_INIT_PASSWORD`）。
-> 部署日志保存在 `logs/deploy_<时间戳>.log`（沿用 `install.sh` 时为 `logs/install_<时间戳>.log`），便于排查。
+> 安装日志保存在 `logs/install_<时间戳>.log`，服务运行日志保存在 `logs/server.log`，服务 PID 保存在 `logs/server.pid`。
 
 安全提示（生产环境务必遵守）：
 
@@ -67,29 +70,28 @@ bash install.sh --db-mysql --db-name unified_auth --db-user unified_auth --db-pa
 同一脚本可直接用于已上线站点的代码更新：覆盖拷贝新版本代码后执行：
 
 ```bash
-bash deploy.sh                 # 推荐：跨平台脚本，按 requirements.txt 变化自动决定是否重装依赖
-bash deploy.sh --skip-deps     # 依赖未变化时更快
-bash install.sh                # Linux 原有脚本：重装依赖 -> 应用新迁移 -> 刷新静态文件 -> 重启服务
-bash install.sh --skip-deps    # 依赖未变化时更快
-# Windows：deploy.bat 或 python deploy.py
+bash install.sh                 # Linux：按 requirements.txt 变化自动决定是否重装依赖，并重启服务
+bash install.sh --skip-deps     # 依赖未变化时更快
+# Windows：install.bat 或 install.ps1
 ```
 
 幂等说明（重复执行不会破坏已有数据）：
 
 | 步骤 | 重复执行行为 |
 | --- | --- |
-| 虚拟环境 / 依赖 | 复用现有 venv，按 `requirements.txt` 增量安装 |
+| 本地虚拟环境 `.venv` | 不存在则创建，已存在则复用，不会使用系统 Python 或其他 venv |
+| 依赖 | 在 `.venv` 中按 `requirements.txt` 增量安装并校验完整性 |
 | `.env` | 已存在则沿用，不覆盖；新版新增配置项只提示，不自动写入 |
 | `migrate` | 只应用尚未执行的迁移 |
 | `init_data` | 只补新增权限与角色；admin 用户已存在则跳过，不重置密码 |
 | `collectstatic` | 覆盖同名静态文件 |
-| 服务启动 | Supervisor / systemd 重启；端口被其他进程占用时跳过并提示 |
+| 服务启动 | 自动停止占用 8010 端口的旧进程；若宝塔等外部管理器自动拉起则直接健康检查，否则按宝塔配置命令 `.venv\\Scripts\\python.exe manage.py runserver 0.0.0.0:8010 --noreload`（Linux 为 `.venv/bin/python`）后台启动并健康检查 |
 
 升级注意：
 
 - 脚本**不自动备份数据库**，涉及表结构变更的版本请先做 `mysqldump` 备份
-- 服务由宝塔面板「Python 项目」托管时使用 `--no-service`，升级后在面板点「重启」
-- 覆盖上传前建议先停止服务，避免旧进程以旧代码读新库造成短暂异常
+- 当前服务通过 `runserver` 后台启动，服务器重启后不会自动恢复；请重新执行安装脚本，或自行配置 Windows 服务/任务计划（Linux 可使用 systemd）
+- 修改 `.env` 后需重新执行安装脚本（或手动重启服务）使配置生效
 
 ***
 
@@ -133,13 +135,8 @@ aliyun-python-sdk-dysmsapi>=2.1.2,<3.0
 # 进入站点目录（路径根据实际情况修改）
 cd /www/wwwroot/unified_auth
 
-# 激活虚拟环境（宝塔面板创建的 Python 项目通常有独立虚拟环境）
-# 方式 1：宝塔自动创建的 venv
-source /www/wwwroot/unified_auth/venv/bin/activate
-
-# 方式 2：宝塔面板的 Python 管理器创建的虚拟环境
-# 路径通常为 ~/.pyenv/versions/x.x.x/envs/站点名/
-source ~/.pyenv/versions/3.10/envs/unified_auth/bin/activate
+# 激活项目本地虚拟环境 .venv
+source /www/wwwroot/unified_auth/.venv/bin/activate
 
 # 升级 pip
 pip install --upgrade pip
@@ -258,7 +255,7 @@ ALLOW_LOCAL_SECURITY_CACHE=False
 > - 生产环境需配置 `REDIS_URL` 并将 `ALLOW_LOCAL_SECURITY_CACHE=False`，否则自托管企业微信登录、Token 撤销等安全校验会按 fail-closed 返回 503
 > - `SUPERADMIN_ACCOUNTS` 中的管理员密码必须符合密码策略要求（长度≥8，需包含大写字母）
 > - 数据库密码使用宝塔面板设置的强密码
-> - 从旧版本升级时，`install.sh` 不会自动改写已有 `.env`，只会提示新增配置项；请参照 `.env.example` 手工补充 `FIELD_ENCRYPTION_KEY`、`REDIS_URL`、`ALLOW_LOCAL_SECURITY_CACHE=False` 后再重启服务，并执行 `python manage.py migrate` 应用新增迁移（`SocialAccount.identity_type`、企业微信 CorpID 唯一约束）
+> - 从旧版本升级时，部署脚本不会自动改写已有 `.env`，只会提示新增配置项；请参照 `.env.example` 手工补充 `FIELD_ENCRYPTION_KEY`、`REDIS_URL`、`ALLOW_LOCAL_SECURITY_CACHE=False` 后再重新执行部署脚本重启服务，并执行 `python manage.py migrate` 应用新增迁移（`SocialAccount.identity_type`、企业微信 CorpID 唯一约束）
 
 ***
 
@@ -268,7 +265,7 @@ ALLOW_LOCAL_SECURITY_CACHE=False
 cd /www/wwwroot/unified_auth
 
 # 激活虚拟环境（路径根据实际情况调整）
-source /www/wwwroot/unified_auth/venv/bin/activate
+source /www/wwwroot/unified_auth/.venv/bin/activate
 
 # 生成数据库迁移文件
 python manage.py makemigrations
@@ -296,7 +293,7 @@ python manage.py collectstatic --noinput
 ### 检查数据库连接
 
 ```bash
-source /www/wwwroot/unified_auth/venv/bin/activate
+source /www/wwwroot/unified_auth/.venv/bin/activate
 cd /www/wwwroot/unified_auth
 python manage.py dbshell
 # 如果连接成功，会进入 MySQL/SQLite 命令行，输入 \q 退出
@@ -340,22 +337,22 @@ curl http://your-domain.com/static/admin_panel/js/admin.js
 
 ### Q1：访问页面显示 502 Bad Gateway
 
-**原因**：Gunicorn 未启动或启动失败
+**原因**：后端服务未启动或端口不一致（Nginx 转发端口 ≠ 实际监听端口）
 
 **排查步骤**：
 
 ```bash
-# 1. 检查 Gunicorn 进程是否运行
-ps aux | grep gunicorn
+# 1. 检查 8010 端口监听与服务进程
+ss -ltnp | grep 8010
+ps aux | grep "manage.py runserver"
 
-# 2. 查看 Gunicorn 错误日志
-cat /www/wwwroot/unified_auth/logs/gunicorn_error.log
+# 2. 查看服务运行日志（Windows 为 logs\\server.log）
+cat /www/wwwroot/unified_auth/logs/server.log
 
-# 3. 手动启动测试
+# 3. 手动启动测试（必须使用本地 .venv Python）
 cd /www/wwwroot/unified_auth
-source venv/bin/activate
-gunicorn config.wsgi:application --bind 0.0.0.0:8000 --log-level debug
-# 观察是否有报错信息
+.venv/bin/python manage.py runserver 0.0.0.0:8010 --noreload
+# 观察是否有报错信息；确认 Nginx proxy_pass 指向 http://127.0.0.1:8010
 ```
 
 ### Q2：数据库连接失败（MySQL）
@@ -410,11 +407,12 @@ pip install cryptography==42.0.5
 - [ ] `python manage.py migrate` 执行成功
 - [ ] `python manage.py init_data` 执行成功
 - [ ] `python manage.py collectstatic --noinput` 执行成功
-- [ ] 宝塔面板 Python 项目配置正确（端口 8000、启动脚本 wsgi.py）
-- [ ] 宝塔面板 Nginx 已配置反向代理到 8000 端口
+- [ ] 本地虚拟环境 `.venv` 已创建，依赖已安装并校验
+- [ ] 服务启动命令为 `.venv\\Scripts\\python.exe manage.py runserver 0.0.0.0:8010 --noreload`（Linux 为 `.venv/bin/python`）
+- [ ] Nginx 已配置反向代理到 `http://127.0.0.1:8010`
 - [ ] 管理后台 <http://your-domain.com/admin-panel/> 可正常访问
 
-> 使用一键安装脚本时，以上自动化项均已由 `install.sh` 完成，只需确认最后的访问检查项。
+> 使用一键部署脚本时，以上自动化项均已由 `install.bat` / `bash install.sh` 完成，只需确认脚本结尾列出的手动操作事项和访问检查项。
 
 ***
 
@@ -432,9 +430,17 @@ pip install cryptography==42.0.5
 
 ## 版本变更记录
 
+### V_2.5（2026-12-28）
+
+- 重新整理部署安装文件：Linux 入口 `install.sh`、Windows 入口 `install.bat` / `install.ps1`、共享核心 `install.py`
+- 固定使用项目根目录本地 `.venv` 安装依赖和运行，移除多虚拟环境探测及其他 venv 兼容逻辑
+- 部署闭环最后一步自动停止旧服务，使用 `.venv` 启动 `manage.py runserver 0.0.0.0:8010 --noreload`，保存 PID 并健康检查
+- 每一步输出步骤结果，结尾汇总步骤、启动命令/服务状态/日志路径以及需要管理员手动操作的事项
+- 移除旧版独立 `install.sh` 及旧入口 `deploy.sh` / `deploy.bat` / `install.ps1` / `install.bat`
+
 ### V_2.4（2026-12-22）
 
-- 打包时自动生成跨平台部署脚本 `deploy.py`（Windows / Linux 通用）及入口 `deploy.sh`、`deploy.bat`、`install.ps1`、`install.bat`
+- 打包时自动生成跨平台部署脚本 `install.py`（Windows / Linux 通用）及入口 `deploy.sh`、`deploy.bat`、`install.ps1`、`install.bat`
 - 部署脚本幂等：复用虚拟环境、按 `requirements.txt` 哈希判断依赖更新、不覆盖已有 `.env`、迁移与初始化可重复执行
 - 命令行分步展示进度，结束时汇总步骤结果、管理员信息与需要管理员手动操作的事项
 - 修复 `CORS_ALLOWED_ORIGINS` 为空字符串时 django-cors-headers 校验失败导致 `migrate` 无法执行的问题

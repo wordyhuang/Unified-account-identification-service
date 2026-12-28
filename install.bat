@@ -1,3 +1,4 @@
 @echo off
-call "%~dp0deploy.bat" %*
+chcp 65001 >nul
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" %*
 exit /b %errorlevel%
