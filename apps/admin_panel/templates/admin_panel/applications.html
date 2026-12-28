@@ -124,7 +124,7 @@
 <el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增应用' : '编辑应用'" size="960px" destroy-on-close>
   <el-alert v-if="formSecretFailedLabels.length" type="warning" show-icon :closable="false" style="margin-bottom: 12px"
     :title="'以下密钥无法用当前 FIELD_ENCRYPTION_KEY 解密：' + formSecretFailedLabels.join('、')"
-    description="可在对应配置项重新填写 Secret 后保存；AppSecret 请关闭本窗口后点击行内「密钥」重新生成。保存新密钥后即可恢复正常，不影响其他配置。" />
+    description="可在对应配置项重新填写 Secret 后保存；AppSecret 请关闭本窗口后点击行内「密钥」重新生成。保存新密钥后即可恢复正常，不影响其他配置。"></el-alert>
   <wd-data-form v-if="drawerVisible" size="default" :mode="formMode"
     :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
     :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
