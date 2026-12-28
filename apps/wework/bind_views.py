@@ -137,6 +137,21 @@ def _subject_active(ticket):
     return True
 
 
+def _subject_error_message(ticket):
+    app = ticket.app
+    tenant = ticket.tenant
+    user = ticket.user
+    if not app.status:
+        return "应用已停用，无法继续绑定"
+    if not tenant.status:
+        return "租户已停用，无法继续绑定"
+    if app.tenant_id != tenant.id or user.tenant_id != tenant.id:
+        return "绑定账号与当前应用租户不匹配，无法继续绑定"
+    if user.status != 1:
+        return "绑定账号已被禁用，无法继续绑定"
+    return "应用、租户或账号状态异常，无法继续绑定"
+
+
 def _login_disabled(ticket):
     """应用关闭企业微信登录后阻断托管绑定流程（保留已有配置与绑定信息）。"""
     return not ticket.app.wechat_work_login_enabled
@@ -232,7 +247,7 @@ def _error_page(request, message, status=400):
 
 def _render_bind_state(request, ticket, error_message="", status=200):
     if not _subject_active(ticket):
-        return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+        return _error_page(request, _subject_error_message(ticket), status=403)
     if _login_disabled(ticket):
         return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     context = _base_context(ticket)
@@ -286,7 +301,7 @@ def _enter_from_ticket(request, raw_ticket):
             return _redirect_page(BIND_PAGE_PATH)
         return _error_page(request, "绑定链接已使用，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
-        return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+        return _error_page(request, _subject_error_message(ticket), status=403)
     if _login_disabled(ticket):
         return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
 
@@ -327,7 +342,7 @@ def bind_verify_password(request):
     if ticket is None:
         return _error_page(request, "绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
-        return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+        return _error_page(request, _subject_error_message(ticket), status=403)
     if _login_disabled(ticket):
         return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     if ticket.verified_at is not None:
@@ -376,7 +391,7 @@ def bind_sms_send(request):
     if ticket is None:
         return _json_error("绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
-        return _json_error("应用、租户或账号状态异常，无法继续绑定", status=403)
+        return _json_error(_subject_error_message(ticket), status=403)
     if _login_disabled(ticket):
         return _json_error(
             "企业微信登录已关闭，无法继续绑定",
@@ -417,7 +432,7 @@ def bind_verify_sms(request):
     if ticket is None:
         return _error_page(request, "绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
-        return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+        return _error_page(request, _subject_error_message(ticket), status=403)
     if _login_disabled(ticket):
         return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     if ticket.verified_at is not None:
@@ -474,7 +489,7 @@ def bind_start(request):
     if ticket is None:
         return _error_page(request, "绑定会话无效或已过期，请返回应用重新发起绑定", status=400)
     if not _subject_active(ticket):
-        return _error_page(request, "应用、租户或账号状态异常，无法继续绑定", status=403)
+        return _error_page(request, _subject_error_message(ticket), status=403)
     if _login_disabled(ticket):
         return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
     if ticket.verified_at is None:
@@ -558,23 +573,28 @@ def _finish_bind_redirect(ticket, params, result_status):
     return response
 
 
-def _finish_bind_error(ticket, code, message, result_status="error", detail=None):
+def _finish_bind_error(
+    request, ticket, code, message, result_status="error", detail=None
+):
+    """托管绑定中断时留在 UAIS 页面提示，不再携带错误参数跳回应用。"""
+    now = timezone.now()
+    updated = WeChatWorkBindTicket.objects.filter(
+        id=ticket.id, completed_at__isnull=True
+    ).update(completed_at=now, result_status=result_status)
+    if not updated:
+        ticket.refresh_from_db()
     debug_log(
         logger,
         "[企微调试] 托管绑定失败 app_key=%s user_id=%s ticket_id=%s mode=%s "
-        "code=%s message=%s",
+        "code=%s message=%s detail=%s result_status=%s",
         ticket.app.app_key, ticket.user_id, ticket.id, ticket.scene,
-        code, message,
+        code, message, detail or {}, result_status,
     )
-    params = {
-        "wework_bind": "error",
-        "wework_bind_code": str(code),
-        "wework_bind_message": message or "绑定失败",
-    }
-    for key, value in (detail or {}).items():
-        if value not in (None, ""):
-            params[key] = value
-    return _finish_bind_redirect(ticket, params, result_status)
+    context = _base_context(ticket)
+    context["error_message"] = message or "绑定失败，请返回应用重新发起绑定"
+    response = _render_page(request, context, status=200)
+    _clear_bind_cookie(response)
+    return response
 
 
 def _record_bind_code_use(ticket, already_bound):
@@ -640,33 +660,41 @@ def bind_callback(request):
         return _error_page(request, "该绑定请求已完成，请返回应用查看结果", status=400)
     if ticket.expires_at <= timezone.now():
         return _finish_bind_error(
-            ticket, ErrorCode.PARAM_INVALID, "绑定请求已过期，请返回应用重新发起", "expired"
+            request, ticket, ErrorCode.PARAM_INVALID,
+            "绑定请求已过期，请返回应用重新发起", "expired",
         )
     if not _subject_active(ticket):
         return _finish_bind_error(
-            ticket, ErrorCode.USER_ACCESS_DENIED, "应用、租户或账号状态异常，无法继续绑定"
+            request, ticket, ErrorCode.USER_ACCESS_DENIED, _subject_error_message(ticket)
         )
     if _login_disabled(ticket):
         return _finish_bind_error(
-            ticket, ErrorCode.WECHAT_WORK_LOGIN_DISABLED, "企业微信登录已关闭，无法继续绑定"
+            request, ticket, ErrorCode.WECHAT_WORK_LOGIN_DISABLED,
+            "企业微信登录已关闭，无法继续绑定",
         )
 
     app = ticket.app
     try:
         if not app_config_complete(app):
             return _finish_bind_error(
-                ticket, ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员"
+                request, ticket, ErrorCode.WECHAT_NOT_CONFIGURED,
+                "企业微信应用未配置，请联系管理员",
             )
     except SecretDecryptionError:
         logger.error("托管绑定回调配置解密失败: app_id=%s", app.id)
-        return _finish_bind_error(ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试")
+        return _finish_bind_error(
+            request, ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        )
     except WeChatWorkConfigError:
-        return _finish_bind_error(ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试")
+        return _finish_bind_error(
+            request, ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        )
 
     code = (request.GET.get("code") or "").strip()
     if request.GET.get("error") or not code:
         return _finish_bind_error(
-            ticket, ErrorCode.PARAM_INVALID, "用户取消授权或授权失败", "cancelled"
+            request, ticket, ErrorCode.PARAM_INVALID,
+            "用户取消授权或授权失败", "cancelled",
         )
 
     state_record = consume_state_bound(
@@ -684,7 +712,10 @@ def bind_callback(request):
             "state_prefix=%s",
             app.app_key, ticket.user_id, ticket.id, state[:12],
         )
-        return _finish_bind_error(ticket, ErrorCode.PARAM_INVALID, "state 无效或已过期")
+        return _finish_bind_error(
+            request, ticket, ErrorCode.PARAM_INVALID,
+            "绑定请求已失效，请返回应用重新发起绑定",
+        )
 
     scope = state_record.scope or ticket.scope or ""
     login_mode = state_record.mode
@@ -701,19 +732,23 @@ def bind_callback(request):
             app, ticket.tenant, ticket.user, identity, scope, login_mode
         )
     except WeChatWorkLoginError as exc:
-        return _finish_bind_error(ticket, exc.code, exc.message)
+        return _finish_bind_error(request, ticket, exc.code, exc.message)
     except WeChatWorkAPIException as exc:
         return _finish_bind_error(
-            ticket, exc.code, exc.message, detail=exc.detail_data()
+            request, ticket, exc.code, exc.message, detail=exc.detail_data()
         )
     except SecretDecryptionError:
         logger.error("托管绑定回调密钥解密失败: app_id=%s", app.id)
-        return _finish_bind_error(ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试")
+        return _finish_bind_error(
+            request, ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        )
     except Exception as exc:
         logger.error(
             "托管绑定回调异常: app_id=%s, exception=%s", app.id, type(exc).__name__
         )
-        return _finish_bind_error(ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试")
+        return _finish_bind_error(
+            request, ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        )
 
     already_bound = bool(result.get("already_bound"))
     debug_log(

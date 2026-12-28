@@ -12,6 +12,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from apps.accounts.models import (
+    SocialAccount,
     Tenant,
     User,
     WeChatWorkAuthState,
@@ -22,15 +23,18 @@ from apps.accounts.wechat_work_service import (
     PENDING_BROWSER_COOKIE_NAME,
     PENDING_LOGIN_TTL_SECONDS,
     PASS_WITHOUT_PERSIST_HINT,
+    SAME_CORPID_BINDING_CONFLICT_MESSAGE,
     WeChatWorkConfigError,
     WeChatWorkLoginError,
     app_config_complete,
     complete_wechat_work_bind,
     consume_login_exchange_code,
+    find_same_corpid_binding_conflict,
     get_identity_with_retry,
     hash_browser_token,
     issue_login_exchange_code,
     policy_valid,
+    resolve_identity,
     validate_wechat_work_callback_redirect_uri,
     write_login_failure_audit,
 )
@@ -355,16 +359,48 @@ def _bind_redirect(state_record, params):
     return response
 
 
-def _bind_error_redirect(state_record, code, message, detail=None):
+def _bind_error_page(request, state_record, code, message, detail=None):
+    """绑定中断时留在 UAIS 页面直接提示，不再带错误参数跳回接入端。"""
     debug_log(
         logger,
         "[企微调试] 统一绑定回调错误 app_key=%s bind_user_id=%s mode=%s code=%s message=%s",
-        state_record.app_key, state_record.bind_user_id,
-        state_record.mode, code, message,
+        state_record.app_key if state_record else None,
+        state_record.bind_user_id if state_record else None,
+        state_record.mode if state_record else None, code, message,
     )
-    return _bind_redirect(
-        state_record, _bind_error_params(code, message, detail)
+    response = _render_pending_bind_page(
+        request,
+        {
+            "error_message": message or "绑定失败，请返回应用重新发起绑定",
+            "token": "",
+        },
+        status=200,
     )
+    return _clear_bind_cookie(response)
+
+
+def _bind_account_conflict(app, tenant, user, identity):
+    """校验待绑定企微身份与目标账号的既有绑定冲突，返回 (code, message) 或 None。"""
+    _identity_type, identity_value = resolve_identity(identity)
+    corpid = (app.wechat_work_corpid or "").strip()
+    social_open_id = f"{corpid}:{identity_value}"
+    existing_identity = SocialAccount.objects.filter(
+        tenant_id=tenant.id, provider="wechat_work", open_id=social_open_id
+    ).first()
+    if existing_identity is not None and existing_identity.user_id != user.id:
+        return (
+            ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+            "该企业微信身份已绑定其他账号，请先解绑后再绑定",
+        )
+    conflict_account = find_same_corpid_binding_conflict(
+        tenant.id, user.id, corpid, social_open_id
+    )
+    if conflict_account is not None:
+        return (
+            ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+            SAME_CORPID_BINDING_CONFLICT_MESSAGE,
+        )
+    return None
 
 
 def _create_pending_bind(app, tenant, user, state_record, identity):
@@ -518,57 +554,73 @@ def _handle_bind_callback(request, app, tenant, state_record):
         app.app_key, state_record.bind_user_id, state_record.mode,
         state_record.redirect_uri,
     )
-    user = User.objects.filter(
-        id=state_record.bind_user_id, tenant_id=app.tenant_id, status=1
-    ).first()
+    user = User.objects.filter(id=state_record.bind_user_id).first()
     if user is None:
-        return _bind_error_redirect(state_record, ErrorCode.USER_DISABLED, "账号已被禁用")
+        return _bind_error_page(
+            request, state_record, ErrorCode.USER_ACCESS_DENIED,
+            "绑定账号不存在，请返回应用重新发起绑定",
+        )
+    if user.tenant_id != app.tenant_id:
+        return _bind_error_page(
+            request, state_record, ErrorCode.USER_ACCESS_DENIED,
+            "绑定账号不属于当前应用租户，无法完成绑定",
+        )
+    if user.status != 1:
+        return _bind_error_page(
+            request, state_record, ErrorCode.USER_DISABLED, "账号已被禁用"
+        )
 
     try:
         if not app_config_complete(app):
-            return _bind_error_redirect(
-                state_record, ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员"
+            return _bind_error_page(
+                request, state_record, ErrorCode.WECHAT_NOT_CONFIGURED,
+                "企业微信应用未配置，请联系管理员",
             )
     except SecretDecryptionError:
         logger.error("统一回调企业微信绑定配置解密失败: app_id=%s", app.id)
-        return _bind_error_redirect(
-            state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        return _bind_error_page(
+            request, state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
         )
     except WeChatWorkConfigError:
-        return _bind_error_redirect(
-            state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        return _bind_error_page(
+            request, state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
         )
 
     if request.GET.get("error"):
         message = request.GET.get("error_description") or "用户已拒绝授权"
-        return _bind_error_redirect(state_record, ErrorCode.PARAM_INVALID, message)
+        return _bind_error_page(request, state_record, ErrorCode.PARAM_INVALID, message)
     code = (request.GET.get("code") or "").strip()
     if not code:
-        return _bind_error_redirect(state_record, ErrorCode.PARAM_INVALID, "缺少授权码")
+        return _bind_error_page(
+            request, state_record, ErrorCode.PARAM_INVALID, "缺少授权码"
+        )
 
     try:
         identity, _access_token = get_identity_with_retry(app, code)
+        conflict = _bind_account_conflict(app, tenant, user, identity)
+        if conflict is not None:
+            return _bind_error_page(request, state_record, conflict[0], conflict[1])
         _pending_bind, raw_token = _create_pending_bind(
             app, tenant, user, state_record, identity
         )
     except WeChatWorkLoginError as exc:
-        return _bind_error_redirect(state_record, exc.code, exc.message)
+        return _bind_error_page(request, state_record, exc.code, exc.message)
     except WeChatWorkAPIException as exc:
-        return _bind_error_redirect(
-            state_record, exc.code, exc.message, detail=exc.detail_data()
+        return _bind_error_page(
+            request, state_record, exc.code, exc.message, detail=exc.detail_data()
         )
     except SecretDecryptionError:
         logger.error("统一回调企业微信绑定密钥解密失败: app_id=%s", app.id)
-        return _bind_error_redirect(
-            state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        return _bind_error_page(
+            request, state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
         )
     except Exception as exc:
         logger.error(
             "统一回调企业微信绑定异常: app_id=%s, exception=%s",
             app.id, type(exc).__name__,
         )
-        return _bind_error_redirect(
-            state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
+        return _bind_error_page(
+            request, state_record, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试"
         )
     debug_log(
         logger,
@@ -766,6 +818,9 @@ def _handle_bind_callback_json(request, app, tenant, state_record, user, body):
 
     try:
         identity, _access_token = get_identity_with_retry(app, code)
+        conflict = _bind_account_conflict(app, tenant, user, identity)
+        if conflict is not None:
+            return _error(conflict[0], conflict[1], 409)
         _pending_bind, raw_token = _create_pending_bind(
             app, tenant, user, state_record, identity
         )
@@ -977,6 +1032,11 @@ def _self_hosted_callback_get(request):
             "[企微调试] GET 统一回调 state 无效或已过期 state_prefix=%s",
             state_value[:12] if state_value else "",
         )
+        if state_record is not None and state_record.mode in SELF_HOSTED_BIND_MODES:
+            return _bind_error_page(
+                request, state_record, ErrorCode.PARAM_INVALID,
+                "绑定请求已失效，请返回应用重新发起绑定",
+            )
         return wework_views._error_response(
             ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
         )
@@ -1006,6 +1066,10 @@ def _self_hosted_callback_get(request):
                 if is_bind
                 else "请在发起登录的同一浏览器中完成登录，或重新发起登录"
             )
+            if is_bind:
+                return _bind_error_page(
+                    request, state_record, ErrorCode.PARAM_INVALID, message
+                )
             return wework_views._error_response(
                 ErrorCode.PARAM_INVALID, message, status=403
             )
@@ -1022,19 +1086,44 @@ def _self_hosted_callback_get(request):
             "[企微调试] GET 统一回调 state 消费失败 is_bind=%s",
             is_bind,
         )
+        if is_bind:
+            return _bind_error_page(
+                request, None, ErrorCode.PARAM_INVALID,
+                "绑定请求已失效，请返回应用重新发起绑定",
+            )
         return wework_views._error_response(
             ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
         )
 
     app = Application.objects.filter(app_key=state_record.app_key).first()
     if app is None:
+        if is_bind:
+            return _bind_error_page(
+                request, state_record, ErrorCode.APP_KEY_INVALID,
+                "应用不存在或已失效，请返回应用重新发起绑定",
+            )
         return wework_views._error_response(ErrorCode.APP_KEY_INVALID, status=400)
     if not app.status:
+        if is_bind:
+            return _bind_error_page(
+                request, state_record, ErrorCode.APP_DISABLED,
+                "应用已被禁用，无法完成绑定，请联系管理员",
+            )
         return wework_views._error_response(ErrorCode.APP_DISABLED, status=403)
     tenant = Tenant.objects.filter(id=app.tenant_id).first()
     if tenant is None or not tenant.status:
+        if is_bind:
+            return _bind_error_page(
+                request, state_record, ErrorCode.TENANT_DISABLED,
+                "租户不可用，无法完成绑定，请联系管理员",
+            )
         return wework_views._error_response(ErrorCode.TENANT_DISABLED, status=403)
     if not app.wechat_work_login_enabled:
+        if is_bind:
+            return _bind_error_page(
+                request, state_record, ErrorCode.WECHAT_WORK_LOGIN_DISABLED,
+                "企业微信登录/绑定未启用，请联系管理员",
+            )
         return wework_views._error_response(
             ErrorCode.WECHAT_WORK_LOGIN_DISABLED, status=403
         )
@@ -1047,6 +1136,11 @@ def _self_hosted_callback_get(request):
             "[企微调试] GET 统一回调 redirect_uri 校验失败 app_key=%s purpose=%s error=%s",
             app.app_key, "bind" if is_bind else "login", redirect_error,
         )
+        if is_bind:
+            return _bind_error_page(
+                request, state_record, ErrorCode.PARAM_INVALID,
+                "绑定回调地址配置异常，请联系管理员",
+            )
         return wework_views._error_response(
             ErrorCode.PARAM_INVALID, redirect_error, status=400
         )
@@ -1120,7 +1214,29 @@ def _pending_bind_active(record):
         and record.tenant.status
         and record.user
         and record.user.status == 1
+        and record.user.tenant_id == record.tenant_id
+        and record.app.tenant_id == record.tenant_id
     )
+
+
+def _pending_bind_inactive_error(record):
+    """确认阶段记录失效的具体原因，返回 (code, message)。"""
+    if record.app is None or not record.app.status:
+        return ErrorCode.APP_DISABLED, "应用已被禁用，无法完成绑定"
+    if not record.app.wechat_work_login_enabled:
+        return ErrorCode.WECHAT_WORK_LOGIN_DISABLED, "企业微信登录已关闭，无法完成绑定"
+    if record.tenant is None or not record.tenant.status:
+        return ErrorCode.TENANT_DISABLED, "租户已停用，无法完成绑定"
+    if record.user is None:
+        return ErrorCode.USER_ACCESS_DENIED, "绑定账号不存在，请返回应用重新发起绑定"
+    if (
+        record.user.tenant_id != record.tenant_id
+        or record.app.tenant_id != record.tenant_id
+    ):
+        return ErrorCode.USER_ACCESS_DENIED, "绑定账号不属于当前应用租户，无法完成绑定"
+    if record.user.status != 1:
+        return ErrorCode.USER_DISABLED, "账号已被禁用，无法完成绑定"
+    return ErrorCode.USER_DISABLED, "账号或应用状态异常，无法完成绑定"
 
 
 def _render_pending_bind_page(request, context, status=200):
@@ -1145,12 +1261,11 @@ def bind_confirm_page(request):
         request.path, request.GET.dict(),
     )
     record = _get_valid_pending_bind(token)
-    if record is None or not _pending_bind_active(record):
+    if record is None:
         debug_log(
             logger,
             "[企微调试] 绑定确认页记录无效或已过期 app_key=%s user_id=%s",
-            record.app.app_key if record else None,
-            record.user_id if record else None,
+            None, None,
         )
         return _render_pending_bind_page(
             request,
@@ -1159,6 +1274,19 @@ def bind_confirm_page(request):
                 "token": "",
             },
             status=400,
+        )
+    if not _pending_bind_active(record):
+        _inactive_code, inactive_message = _pending_bind_inactive_error(record)
+        debug_log(
+            logger,
+            "[企微调试] 绑定确认页记录状态异常 app_key=%s user_id=%s reason=%s",
+            record.app.app_key if record.app else None,
+            record.user_id, inactive_message,
+        )
+        return _render_pending_bind_page(
+            request,
+            {"error_message": inactive_message, "token": ""},
+            status=403,
         )
     debug_log(
         logger,
@@ -1232,29 +1360,20 @@ def public_bind_confirm(request):
         )
         return wework_views._success_response({
             "status": "cancelled",
-            "redirect_url": _bind_result_url(
-                record, _bind_error_params(ErrorCode.PARAM_INVALID, "用户已取消绑定")
-            ),
+            "message": "已取消绑定，请返回应用重新发起绑定",
         })
     if not _pending_bind_active(record):
+        inactive_code, inactive_message = _pending_bind_inactive_error(record)
         debug_log(
             logger,
             "[企微调试] 绑定确认被拒绝 app_key=%s user_id=%s pending_bind_id=%s "
-            "reason=account_or_app_inactive",
-            record.app.app_key, record.user_id, record.id,
+            "reason=%s",
+            record.app.app_key, record.user_id, record.id, inactive_message,
         )
         return wework_views._error_response(
-            ErrorCode.USER_DISABLED,
-            "账号或应用状态异常，无法完成绑定",
+            inactive_code,
+            inactive_message,
             status=403,
-            data={
-                "redirect_url": _bind_result_url(
-                    record,
-                    _bind_error_params(
-                        ErrorCode.USER_DISABLED, "账号或应用状态异常，无法完成绑定"
-                    ),
-                )
-            },
         )
     try:
         result = complete_wechat_work_bind(
@@ -1270,11 +1389,6 @@ def public_bind_confirm(request):
         )
         return wework_views._error_response(
             exc.code, exc.message, exc.http_status,
-            data={
-                "redirect_url": _bind_result_url(
-                    record, _bind_error_params(exc.code, exc.message)
-                )
-            },
         )
     except WeChatWorkAPIException as exc:
         debug_log(
@@ -1285,23 +1399,13 @@ def public_bind_confirm(request):
         )
         return wework_views._error_response(
             exc.code, exc.message, exc.http_status,
-            data={
-                "redirect_url": _bind_result_url(
-                    record,
-                    _bind_error_params(exc.code, exc.message, exc.detail_data()),
-                )
-            },
+            data=exc.detail_data(),
         )
     except SecretDecryptionError:
         logger.error("自助绑定确认密钥解密失败: app_id=%s", record.app_id)
         message = "绑定失败，请稍后重试"
         return wework_views._error_response(
             ErrorCode.INTERNAL_ERROR, message, 500,
-            data={
-                "redirect_url": _bind_result_url(
-                    record, _bind_error_params(ErrorCode.INTERNAL_ERROR, message)
-                )
-            },
         )
     except Exception as exc:
         logger.error(
@@ -1311,11 +1415,6 @@ def public_bind_confirm(request):
         message = "绑定失败，请稍后重试"
         return wework_views._error_response(
             ErrorCode.INTERNAL_ERROR, message, 500,
-            data={
-                "redirect_url": _bind_result_url(
-                    record, _bind_error_params(ErrorCode.INTERNAL_ERROR, message)
-                )
-            },
         )
     data = dict(result)
     data["status"] = "bound"

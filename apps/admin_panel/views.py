@@ -33,6 +33,7 @@ from common.token_security import (
 from apps.accounts.models import Tenant, User, Department, UserProfile, SocialAccount
 from apps.accounts.wechat_work_service import (
     serialize_social_account,
+    wechat_work_open_id_corpid,
     write_social_binding_audit,
 )
 from apps.applications.models import Application
@@ -3536,6 +3537,7 @@ def user_social_account_detail_view(request, user_id, social_id):
                 "provider": snapshot["provider"],
                 "open_id": snapshot["open_id"],
                 "identity_type": snapshot["identity_type"],
+                "corpid": snapshot["corpid"],
             },
         )
     return apply_no_store(Response(success({
@@ -3564,11 +3566,35 @@ def user_merge_social_accounts_view(request, user_id):
     source = _get_tenant_user(source_user_id, request.tenant_id)
     if source is None:
         return Response(error(ErrorCode.USER_NOT_FOUND, message="来源用户不存在"), status=404)
-    moved_ids = list(
+    source_socials = list(
         SocialAccount.objects.filter(
             user_id=source.id, tenant_id=request.tenant_id
-        ).order_by("id").values_list("id", flat=True)
+        ).order_by("id")
     )
+    moved_ids = [item.id for item in source_socials]
+    target_corpids = {
+        wechat_work_open_id_corpid(item.open_id)
+        for item in SocialAccount.objects.filter(
+            user_id=target.id, tenant_id=request.tenant_id, provider="wechat_work"
+        )
+    }
+    source_corpids = set()
+    for item in source_socials:
+        if item.provider != "wechat_work":
+            continue
+        corpid = wechat_work_open_id_corpid(item.open_id)
+        if corpid in target_corpids or corpid in source_corpids:
+            return Response(
+                error(
+                    ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+                    message=(
+                        "合并后目标用户在同一个企业微信企业（CorpID）下将存在多个绑定，"
+                        "请先解绑后再合并"
+                    ),
+                ),
+                status=409,
+            )
+        source_corpids.add(corpid)
     with transaction.atomic():
         if moved_ids:
             SocialAccount.objects.filter(id__in=moved_ids).update(user_id=target.id)

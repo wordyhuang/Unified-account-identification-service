@@ -97,6 +97,32 @@ def get_wechat_work_binding(tenant_id, user_id, corpid):
     ).first()
 
 
+SAME_CORPID_BINDING_CONFLICT_MESSAGE = (
+    "该账号在当前企业（CorpID 相同）下已绑定其他企业微信身份，请先解绑后再绑定"
+)
+
+
+def wechat_work_open_id_corpid(open_id):
+    """从 open_id（格式 corpid:identity_value）中提取 CorpID"""
+    value = (open_id or "").strip()
+    return value.split(":", 1)[0] if ":" in value else ""
+
+
+def find_same_corpid_binding_conflict(tenant_id, user_id, corpid, social_open_id):
+    """同一 UAIS 账号在同一 CorpID 下已绑定其他企微身份时返回冲突记录"""
+    corpid = (corpid or "").strip()
+    records = SocialAccount.objects.filter(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        provider="wechat_work",
+    ).exclude(open_id=social_open_id)
+    for record in records:
+        record_corpid = wechat_work_open_id_corpid(record.open_id)
+        if not record_corpid or record_corpid == corpid:
+            return record
+    return None
+
+
 def is_wechat_work_force_bind_required(app, tenant_id, user_id):
     """应用开启强制绑定且企业微信登录可用时，未绑定本应用 CorpID 的账号需先绑定"""
     if app is None or not getattr(app, "wechat_work_force_bind", False):
@@ -689,7 +715,7 @@ def _issue_user_login_result(
         )
 
     user.last_login_at = timezone.now()
-    user.save(update_fields=["last_login_at"])
+    User.objects.filter(pk=user.pk).update(last_login_at=user.last_login_at)
 
     sid = new_session_id()
     claims = {
@@ -933,7 +959,7 @@ def serialize_social_account(social):
         "open_id": social.open_id,
         "union_id": social.union_id or "",
         "identity_type": social.identity_type or "",
-        "corpid": extra.get("corpid") or "",
+        "corpid": extra.get("corpid") or wechat_work_open_id_corpid(social.open_id),
         "userid": extra.get("userid") or "",
         "openid": extra.get("openid") or "",
         "scope": extra.get("scope") or "",
@@ -994,17 +1020,19 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
         social = existing
         already_bound = True
     else:
-        if SocialAccount.objects.filter(
-            tenant_id=tenant.id, user=user, provider="wechat_work",
-        ).exclude(open_id=social_open_id).exists():
+        conflict_account = find_same_corpid_binding_conflict(
+            tenant.id, user.id, corpid, social_open_id
+        )
+        if conflict_account is not None:
             debug_log(
                 logger,
-                "[企微调试] 绑定被拒绝 app_key=%s user_id=%s reason=该账号已绑定其他企微身份",
-                app.app_key, user.id,
+                "[企微调试] 绑定被拒绝 app_key=%s user_id=%s "
+                "reason=该账号在当前企业下已绑定其他企微身份 corpid=%s",
+                app.app_key, user.id, corpid,
             )
             raise WeChatWorkLoginError(
                 ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
-                "该账号已绑定其他企业微信，请先解绑后再绑定",
+                SAME_CORPID_BINDING_CONFLICT_MESSAGE,
                 http_status=409,
             )
         try:

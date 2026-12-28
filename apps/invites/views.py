@@ -683,6 +683,9 @@ def _check_wecom_bind_code_valid(code_obj):
     """校验企业微信绑定码可用性；返回 (ErrorCode, message) 或 None。"""
     if code_obj is None or code_obj.status != 1:
         return ErrorCode.INVITE_CODE_INVALID, "绑定码无效或已停用"
+    tenant = getattr(code_obj, "tenant", None)
+    if tenant is None or not tenant.status:
+        return ErrorCode.TENANT_DISABLED, "所属租户已停用，无法完成绑定"
     if code_obj.expires_at and timezone.now() > code_obj.expires_at:
         return ErrorCode.INVITE_CODE_EXPIRED, "绑定码已过期"
     if code_obj.max_uses is not None and code_obj.used_count >= code_obj.max_uses:
@@ -692,6 +695,8 @@ def _check_wecom_bind_code_valid(code_obj):
             return ErrorCode.INVITE_CODE_INVALID, "单人绑定码已失效，请联系管理员重新生成"
         if code_obj.user_id is None:
             return ErrorCode.INVITE_CODE_INVALID, "绑定码配置错误：未绑定用户"
+        if code_obj.user.tenant_id != code_obj.tenant_id:
+            return ErrorCode.USER_ACCESS_DENIED, "绑定账号不属于绑定码所属租户，无法完成绑定"
         if code_obj.user.status != 1:
             return ErrorCode.USER_DISABLED, "绑定用户已被禁用，无法完成绑定"
     return None
@@ -705,6 +710,8 @@ def _resolve_wecom_bind_app(code_obj):
     app = code_obj.app
     if app is None or not app.status:
         return None, "绑定码未关联可用的企业微信应用，请联系管理员"
+    if app.tenant_id != code_obj.tenant_id:
+        return None, "企业微信应用与绑定码所属租户不匹配，请联系管理员"
     if not app.wechat_work_login_enabled:
         return None, "企业微信登录已关闭，请联系管理员"
     try:

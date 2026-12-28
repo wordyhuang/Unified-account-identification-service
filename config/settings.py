@@ -133,6 +133,9 @@ REST_FRAMEWORK = {
 }
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
+# 允许跨域请求携带 Cookie/凭据：DEBUG 下 CORS_ALLOW_ALL_ORIGINS 会输出 "*"，
+# 若同时缺少 Access-Control-Allow-Credentials，浏览器会拦截带 credentials 的跨域请求（表现为 request:fail）
+CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOWED_ORIGINS = (
     [origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if origin.strip()]
     if not DEBUG else []
