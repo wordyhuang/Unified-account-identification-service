@@ -9,6 +9,7 @@ from django.http import HttpResponseRedirect
 from django.utils import timezone
 
 from common.errors import ErrorCode, ERROR_MESSAGES
+from common.logging_filters import debug_log
 from common.redaction import redact_text
 from .models import WeChatWorkAuthState
 
@@ -297,6 +298,11 @@ def build_login_redirect_url(redirect_uri, client_state, exchange_code):
 
 
 def redirect_with_login_code(state_record, exchange_code):
+    debug_log(
+        logger,
+        "[企微调试] 登录回调重定向成功 app_key=%s mode=%s redirect_uri=%s",
+        state_record.app_key, state_record.mode, state_record.redirect_uri,
+    )
     return _redirect(
         build_login_redirect_url(
             state_record.redirect_uri, state_record.client_state, exchange_code
@@ -305,6 +311,11 @@ def redirect_with_login_code(state_record, exchange_code):
 
 
 def redirect_with_error(state_record, error_code, error_message, detail=None):
+    debug_log(
+        logger,
+        "[企微调试] 登录回调重定向错误 app_key=%s mode=%s error_code=%s message=%s",
+        state_record.app_key, state_record.mode, error_code, error_message,
+    )
     params = {
         "error_code": error_code,
         "error_message": error_message,

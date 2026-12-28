@@ -216,6 +216,12 @@ LOGGING = {
         'handlers': ['console'],
         'level': os.getenv('LOG_LEVEL', 'INFO'),
     },
+    'loggers': {
+        'apps': {
+            'level': 'DEBUG' if DEBUG else os.getenv('LOG_LEVEL', 'INFO'),
+            'propagate': True,
+        },
+    },
 }
 
 # ==================== 短信限频策略 ====================

@@ -32,7 +32,7 @@
 
 {% block content %}
 <div class="page-flex">
-<wd-tips type="box" class="page-tips">应用管理用于接入第三方应用，维护授权回调地址（OAuth2）与跨域/页面对接域白名单；密钥、权限与调用统计在行内操作中查看。</wd-tips>
+<wd-tips type="box" class="page-tips">应用管理用于接入第三方应用，维护跨域/页面对接域白名单与企业微信配置；密钥、权限与调用统计在行内操作中查看。</wd-tips>
 <wd-panel shadow="never" class="page-card">
   <wd-search-panel head-refresh-datagrid="apps" :default-expand="true" label-width="70px">
     <template #default="{ model }">
@@ -126,8 +126,8 @@
     :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
     :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
     :submit-method="formMode === 'edit' ? 'put' : 'post'"
-    :submit-keys="formMode === 'edit' ? 'name,callback_urls,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,wechat_work_login_redirect_uri,wechat_work_bind_redirect_uri,wechat_work_login_enabled,wechat_work_force_bind,unpersisted_user_policy,wechat_work_auto_group_ids' : 'name,callback_urls,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
-    :data="{ callback_urls: [], cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create', wechat_work_login_redirect_uri: '', wechat_work_bind_redirect_uri: '', wechat_work_login_enabled: true, wechat_work_force_bind: false, wechat_work_auto_group_ids: [] }"
+    :submit-keys="formMode === 'edit' ? 'name,cors_origins,default_access_user_types,group_ids,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url,role_ids,wechat_mp_app_id,wechat_mp_app_secret,wechat_web_app_id,wechat_web_app_secret,wechat_work_corpid,wechat_work_agentid,wechat_work_secret,wechat_work_login_redirect_uri,wechat_work_bind_redirect_uri,wechat_work_login_enabled,wechat_work_force_bind,unpersisted_user_policy,wechat_work_auto_group_ids' : 'name,cors_origins,default_access_user_types,registration_page_url,registration_success_url,webhook_url,password_change_mode,password_change_page_url'"
+    :data="{ cors_origins: [], default_access_user_types: [], group_ids: [], registration_page_url: '', registration_success_url: '', webhook_url: '', password_change_mode: 'builtin', password_change_page_url: '', unpersisted_user_policy: 'auto_create', wechat_work_login_redirect_uri: '', wechat_work_bind_redirect_uri: '', wechat_work_login_enabled: true, wechat_work_force_bind: false, wechat_work_auto_group_ids: [] }"
     :active="true" :rules="formRules" head-refresh-datagrid
     @submit-success="onFormSuccess" @close="drawerVisible = false">
     <template #default="{ model }">
@@ -135,18 +135,6 @@
         <el-tab-pane label="基础配置" name="basic">
           <el-form-item label="应用名称" prop="name">
             <el-input v-model="model.name" clearable ></el-input>
-          </el-form-item>
-          <el-form-item label="授权回调地址" prop="callback_urls">
-            <div style="width: 100%">
-              <div v-for="(url, idx) in (model.callback_urls || [])" :key="idx" class="url-row">
-                <el-input v-model="model.callback_urls[idx]" placeholder="https://example.com/callback" clearable ></el-input>
-                <el-button size="default" type="danger" plain @click="model.callback_urls.splice(idx, 1)">删除</el-button>
-              </div>
-              <el-button size="default" @click="onAddCallbackUrl(model)">添加地址</el-button>
-            </div>
-            <div style="width: 100%; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px">
-              OAuth2 授权码流程的 redirect_uri 回跳白名单（精确地址匹配，仅支持 https:// 绝对地址，不支持通配符和前缀匹配）；企业微信扫码登录/绑定的 redirect_uri 在「微信配置 → 企业微信」中单独配置，无需在此登记（未配置企业微信回调地址时兼容旧方式：请求传 redirect_uri 且需在此白名单）
-            </div>
           </el-form-item>
           <el-form-item label="跨域/页面对接域" prop="cors_origins">
             <div style="width: 100%">
@@ -270,11 +258,11 @@
           </el-form-item>
           <el-form-item label="扫码登录 redirect_uri" prop="wechat_work_login_redirect_uri">
             <el-input v-model="model.wechat_work_login_redirect_uri" placeholder="https://app.example.com/wework/login/callback" clearable ></el-input>
-            <div class="form-hint">企业微信扫码登录授权链接中使用的 redirect_uri（企业微信授权后回调该地址，再转发至 UAIS 统一回调）。配置后接入方调用登录接口无需再传 redirect_uri，也无需在「授权回调地址」中登记；未配置时兼容旧方式（接口传 redirect_uri 且须在授权回调地址白名单）。须在企业微信后台可信域名/网页授权回调域范围内。</div>
+            <div class="form-hint">企业微信扫码登录授权链接中使用的 redirect_uri（企业微信授权后回调该地址，再转发至 UAIS 统一回调）。配置后接入方调用登录接口无需再传 redirect_uri，也无需再配置回调地址白名单；未配置时兼容旧方式（接口传 redirect_uri 且须命中历史回调地址白名单）。须在企业微信后台可信域名/网页授权回调域范围内。</div>
           </el-form-item>
           <el-form-item label="扫码绑定 redirect_uri" prop="wechat_work_bind_redirect_uri">
             <el-input v-model="model.wechat_work_bind_redirect_uri" placeholder="https://app.example.com/wework/bind/callback" clearable ></el-input>
-            <div class="form-hint">企业微信扫码绑定授权链接中使用的 redirect_uri（扫码绑定/登录后引导绑定/托管绑定页均使用本配置）。配置后接入方发起绑定无需再传 redirect_uri，也无需在「授权回调地址」中登记；未配置时兼容旧方式（接口传 redirect_uri 且须在授权回调地址白名单；托管绑定页回退环境变量 WECHAT_WORK_BIND_CALLBACK_URL 或默认 /wework/bind/callback）。须在企业微信后台可信域名/网页授权回调域范围内。</div>
+            <div class="form-hint">企业微信扫码绑定授权链接中使用的 redirect_uri（扫码绑定/登录后引导绑定/托管绑定页均使用本配置）。配置后接入方发起绑定无需再传 redirect_uri，也无需再配置回调地址白名单；未配置时兼容旧方式（接口传 redirect_uri 且须命中历史回调地址白名单；托管绑定页回退环境变量 WECHAT_WORK_BIND_CALLBACK_URL 或默认 /wework/bind/callback）。须在企业微信后台可信域名/网页授权回调域范围内。</div>
           </el-form-item>
           <el-form-item label="启用企业微信登录" prop="wechat_work_login_enabled">
             <el-switch v-model="model.wechat_work_login_enabled"></el-switch>
@@ -298,7 +286,7 @@
           <div class="form-hint warning" style="margin-top: 8px">
             以上三项须全部填写后才能发起企业微信登录与企业微信绑定，否则相关接口返回 -10801「企业微信应用未配置，请联系管理员」；关闭上方「启用企业微信登录」后相关接口返回 -10805「企业微信登录已关闭，请联系管理员」（已配置的应用信息、登录信息与绑定关系会保留，重新开启后恢复）。
             Secret 加密存储，页面仅显示掩码 ***，不回显明文；编辑其他字段提交 *** 或留空不会覆盖已有密文，仅输入新 Secret 时重新保存。
-            企业微信登录/绑定的 redirect_uri 以本页「扫码登录 redirect_uri」「扫码绑定 redirect_uri」为准（配置后不再依赖「授权回调地址」白名单与请求传参）；未配置时兼容旧方式：自托管/公开接口回退请求传 redirect_uri + 授权回调地址白名单，托管登录默认 /api/v1/auth/wechat_work/callback（可用 WECHAT_WORK_CALLBACK_URL 覆盖），托管绑定页默认 /wework/bind/callback（可用 WECHAT_WORK_BIND_CALLBACK_URL 覆盖）；所有地址均须在企业微信后台可信域名 / 网页授权回调域范围内。
+            企业微信登录/绑定的 redirect_uri 以本页「扫码登录 redirect_uri」「扫码绑定 redirect_uri」为准（配置后不再依赖回调地址白名单与请求传参）；未配置时兼容旧方式：自托管/公开接口回退请求传 redirect_uri + 历史回调地址白名单，托管登录默认 /api/v1/auth/wechat_work/callback（可用 WECHAT_WORK_CALLBACK_URL 覆盖），托管绑定页默认 /wework/bind/callback（可用 WECHAT_WORK_BIND_CALLBACK_URL 覆盖）；所有地址均须在企业微信后台可信域名 / 网页授权回调域范围内。
             JS SDK 地址由环境变量 WECHAT_WORK_JS_SDK_URL 配置，仅允许官方 HTTPS 白名单地址，配置非法时后台提示配置错误。
           </div>
         </el-tab-pane>
@@ -440,7 +428,7 @@
         <p class="guide-text">
           · <strong>应用参数</strong>：填写同一自建应用的 CorpID / AgentId / Secret；并开启「系统设置 → 企业微信登录」开关。<br>
           · <strong>企业微信后台</strong>：在自建应用「网页授权及 JS-SDK」中配置可信域名与网页授权回调域，覆盖本页「扫码登录 redirect_uri」「扫码绑定 redirect_uri」所在域名。<br>
-          · <strong>回调地址配置</strong>：在本应用「微信配置 → 企业微信」分别填写「扫码登录 redirect_uri」「扫码绑定 redirect_uri」；配置后接入方无需再传 <code>redirect_uri</code>，也无需在「基础配置 → 授权回调地址」登记企业微信回调地址（该白名单仅用于 OAuth2 授权码流程）。<br>
+          · <strong>回调地址配置</strong>：在本应用「微信配置 → 企业微信」分别填写「扫码登录 redirect_uri」「扫码绑定 redirect_uri」；配置后接入方无需再传 <code>redirect_uri</code>，也不再依赖基础配置的授权回调地址白名单（该白名单仅用于 OAuth2 授权码流程）。<br>
           · <strong>多应用支持</strong>：同一租户按「CorpID + AgentId」唯一，可为多个应用分别配置自建应用以绑定多个企微号。
         </p>
 
@@ -585,15 +573,6 @@ AdminUI.start('/admin-panel/applications/', {
       formTab: 'basic',
       formRules: {
         name: [{ required: true, message: '请输入应用名称', trigger: 'blur' }],
-        callback_urls: [{
-          validator: function (rule, value, cb) {
-            if (value && value.some(function (u) { return !u || !u.trim(); })) {
-              cb(new Error('存在空的回调地址，请填写完整或删除该行'));
-            } else {
-              cb();
-            }
-          }, trigger: 'blur'
-        }],
         cors_origins: [{
           validator: function (rule, value, cb) {
             if (value && value.some(function (u) { return !u || !u.trim(); })) {
@@ -703,11 +682,6 @@ AdminUI.start('/admin-panel/applications/', {
       this.formTab = 'basic';
       this.pendingGroupIds = null;
       this.drawerVisible = true;
-    },
-    /** 回调地址数组兜底：历史数据 callback_urls 可能为 null */
-    onAddCallbackUrl: function (model) {
-      if (!Array.isArray(model.callback_urls)) model.callback_urls = [];
-      model.callback_urls.push('');
     },
     /** 跨域/页面对接域数组兜底：历史数据 cors_origins 可能为 null */
     onAddCorsOrigin: function (model) {

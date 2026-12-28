@@ -33,6 +33,7 @@ from apps.accounts.wechat_work_utils import (
 )
 from common.errors import ErrorCode
 from common.field_crypto import SecretDecryptionError
+from common.logging_filters import debug_log
 from common.response import api_response, apply_no_store
 from common.token_security import CacheUnavailableError, is_token_revoked
 from common.utils import decode_access_token
@@ -162,10 +163,23 @@ def _create_login_session(
 ):
     """构造自托管登录/绑定会话数据；成功返回 (data, None)，失败返回 (None, error_response)"""
     purpose = "login" if bind_user is None else "bind"
+    debug_log(
+        logger,
+        "[企微调试] 创建%s会话 app_key=%s bind_user_id=%s params=%s",
+        "绑定" if purpose == "bind" else "登录",
+        app.app_key,
+        bind_user.id if bind_user is not None else None,
+        body,
+    )
     redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
         app, purpose, body.get("redirect_uri")
     )
     if redirect_error:
+        debug_log(
+            logger,
+            "[企微调试] redirect_uri 解析失败 purpose=%s app_key=%s error=%s",
+            purpose, app.app_key, redirect_error,
+        )
         error_code = (
             ErrorCode.PARAM_MISSING
             if redirect_error.startswith("缺少必要参数")
@@ -175,13 +189,28 @@ def _create_login_session(
 
     scene, error = _resolve_scene(body, forced_scene)
     if error is not None:
+        debug_log(
+            logger,
+            "[企微调试] scene 校验失败 purpose=%s app_key=%s scene_input=%s",
+            purpose, app.app_key, body.get("scene"),
+        )
         return None, error
     scope, error = _resolve_scope(body, scene)
     if error is not None:
+        debug_log(
+            logger,
+            "[企微调试] scope 校验失败 purpose=%s app_key=%s scene=%s scope_input=%s",
+            purpose, app.app_key, scene, body.get("scope"),
+        )
         return None, error
 
     try:
         if not app_config_complete(app):
+            debug_log(
+                logger,
+                "[企微调试] 企业微信应用配置不完整 purpose=%s app_id=%s app_key=%s",
+                purpose, app.id, app.app_key,
+            )
             return None, _error_response(
                 ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员", status=400
             )
@@ -193,9 +222,19 @@ def _create_login_session(
         return None, _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
     if not redirect_from_config and redirect_uri not in (app.callback_urls or []):
+        debug_log(
+            logger,
+            "[企微调试] redirect_uri 不在白名单 purpose=%s app_key=%s redirect_uri=%s",
+            purpose, app.app_key, redirect_uri,
+        )
         return None, _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     if bind_user is None and not policy_valid(app):
+        debug_log(
+            logger,
+            "[企微调试] 未绑定策略不允许通过 purpose=%s app_key=%s policy=%s",
+            purpose, app.app_key, app.unpersisted_user_policy,
+        )
         return None, _error_response(ErrorCode.PARAM_INVALID, PASS_WITHOUT_PERSIST_HINT, status=400)
 
     corpid = (app.wechat_work_corpid or "").strip()
@@ -216,6 +255,15 @@ def _create_login_session(
         browser_token_hash=(
             hash_browser_token(browser_token) if browser_token else None
         ),
+    )
+    debug_log(
+        logger,
+        "[企微调试] %s会话已创建 app_key=%s mode=%s redirect_uri=%s redirect_source=%s "
+        "state_prefix=%s bind_user_id=%s",
+        "绑定" if purpose == "bind" else "登录",
+        app.app_key, mode, redirect_uri,
+        "config" if redirect_from_config else "request",
+        state_record.state[:12], bind_user_id,
     )
     data = {
         "scene": scene,
@@ -297,10 +345,20 @@ def _token_exchanges_impl(request):
 
     code = body["code"]
     state = body["state"]
+    debug_log(
+        logger,
+        "[企微调试] 自托管登录换取收到参数 app_key=%s params=%s",
+        app.app_key, body,
+    )
     redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
         app, "login", body.get("redirect_uri")
     )
     if redirect_error:
+        debug_log(
+            logger,
+            "[企微调试] 自托管登录换取 redirect_uri 解析失败 app_key=%s error=%s",
+            app.app_key, redirect_error,
+        )
         error_code = (
             ErrorCode.PARAM_MISSING
             if redirect_error.startswith("缺少必要参数")
@@ -322,6 +380,11 @@ def _token_exchanges_impl(request):
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
     if not redirect_from_config and redirect_uri not in (app.callback_urls or []):
+        debug_log(
+            logger,
+            "[企微调试] 自托管登录换取 redirect_uri 不在白名单 app_key=%s redirect_uri=%s",
+            app.app_key, redirect_uri,
+        )
         return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     state_record = consume_state_bound(
@@ -331,21 +394,41 @@ def _token_exchanges_impl(request):
         modes=SELF_HOSTED_MODES,
     )
     if state_record is None:
+        debug_log(
+            logger,
+            "[企微调试] 自托管登录换取 state 无效或已过期 app_key=%s state_prefix=%s",
+            app.app_key, state[:12],
+        )
         write_login_failure_audit(tenant, app, "state_invalid", SELF_HOSTED_GENERIC_MODE)
         return _error_response(
             ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
         )
 
     login_mode = state_record.mode
+    debug_log(
+        logger,
+        "[企微调试] 自托管登录换取 state 已消费 app_key=%s mode=%s redirect_uri=%s",
+        app.app_key, login_mode, state_record.redirect_uri,
+    )
     try:
         result = _complete_self_hosted_login(
             app, tenant, code, state_record,
             browser_token_hash=state_record.browser_token_hash,
         )
     except WeChatWorkLoginError as exc:
+        debug_log(
+            logger,
+            "[企微调试] 自托管登录换取失败 app_key=%s code=%s message=%s",
+            app.app_key, exc.code, exc.message,
+        )
         write_login_failure_audit(tenant, app, _failure_reason(exc.code), login_mode)
         return _error_response(exc.code, exc.message, status=exc.http_status)
     except WeChatWorkAPIException as exc:
+        debug_log(
+            logger,
+            "[企微调试] 自托管登录换取企业微信接口失败 app_key=%s code=%s message=%s",
+            app.app_key, exc.code, exc.message,
+        )
         write_login_failure_audit(tenant, app, _failure_reason(exc.code), login_mode)
         return _error_response(
             exc.code, exc.message, status=exc.http_status, data=exc.detail_data()
@@ -363,6 +446,11 @@ def _token_exchanges_impl(request):
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
     if result.get("needs_account_choice"):
+        debug_log(
+            logger,
+            "[企微调试] 自托管登录换取结果 app_key=%s outcome=need_account_choice",
+            app.app_key,
+        )
         token = result["pending_token"]
         return _success_response({
             "status": "need_account_choice",
@@ -372,6 +460,11 @@ def _token_exchanges_impl(request):
             ),
             "expires_in": result.get("expires_in", 600),
         })
+    debug_log(
+        logger,
+        "[企微调试] 自托管登录换取结果 app_key=%s outcome=success",
+        app.app_key,
+    )
     return _success_response(result)
 
 
@@ -426,10 +519,20 @@ def _bindings_impl(request):
 
     code = body["code"]
     state = body["state"]
+    debug_log(
+        logger,
+        "[企微调试] 自托管绑定换取收到参数 app_key=%s user_id=%s params=%s",
+        app.app_key, user.id, body,
+    )
     redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
         app, "bind", body.get("redirect_uri")
     )
     if redirect_error:
+        debug_log(
+            logger,
+            "[企微调试] 自托管绑定 redirect_uri 解析失败 app_key=%s user_id=%s error=%s",
+            app.app_key, user.id, redirect_error,
+        )
         error_code = (
             ErrorCode.PARAM_MISSING
             if redirect_error.startswith("缺少必要参数")
@@ -439,6 +542,11 @@ def _bindings_impl(request):
 
     try:
         if not app_config_complete(app):
+            debug_log(
+                logger,
+                "[企微调试] 自托管绑定配置不完整 app_key=%s user_id=%s",
+                app.app_key, user.id,
+            )
             return _error_response(
                 ErrorCode.WECHAT_NOT_CONFIGURED, "企业微信应用未配置，请联系管理员", status=400
             )
@@ -449,6 +557,11 @@ def _bindings_impl(request):
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
     if not redirect_from_config and redirect_uri not in (app.callback_urls or []):
+        debug_log(
+            logger,
+            "[企微调试] 自托管绑定 redirect_uri 不在白名单 app_key=%s redirect_uri=%s",
+            app.app_key, redirect_uri,
+        )
         return _error_response(ErrorCode.PARAM_INVALID, "回调地址不在白名单内", status=400)
 
     state_record = consume_state_bound(
@@ -459,20 +572,40 @@ def _bindings_impl(request):
         bind_user_id=user.id,
     )
     if state_record is None or state_record.bind_user_id != user.id:
+        debug_log(
+            logger,
+            "[企微调试] 自托管绑定 state 无效或用户不匹配 app_key=%s user_id=%s state_prefix=%s",
+            app.app_key, user.id, state[:12],
+        )
         return _error_response(
             ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
         )
 
     login_mode = state_record.mode
     scope = state_record.scope or ""
+    debug_log(
+        logger,
+        "[企微调试] 自托管绑定 state 已消费 app_key=%s user_id=%s mode=%s redirect_uri=%s",
+        app.app_key, user.id, login_mode, state_record.redirect_uri,
+    )
     try:
         identity, _access_token = get_identity_with_retry(app, code)
         result = complete_wechat_work_bind(
             app, tenant, user, identity, scope, login_mode
         )
     except WeChatWorkLoginError as exc:
+        debug_log(
+            logger,
+            "[企微调试] 自托管绑定失败 app_key=%s user_id=%s code=%s message=%s",
+            app.app_key, user.id, exc.code, exc.message,
+        )
         return _error_response(exc.code, exc.message, status=exc.http_status)
     except WeChatWorkAPIException as exc:
+        debug_log(
+            logger,
+            "[企微调试] 自托管绑定企业微信接口失败 app_key=%s user_id=%s code=%s message=%s",
+            app.app_key, user.id, exc.code, exc.message,
+        )
         return _error_response(
             exc.code, exc.message, status=exc.http_status, data=exc.detail_data()
         )
@@ -486,6 +619,11 @@ def _bindings_impl(request):
         )
         return _error_response(ErrorCode.INTERNAL_ERROR, status=500)
 
+    debug_log(
+        logger,
+        "[企微调试] 自托管绑定完成 app_key=%s user_id=%s already_bound=%s",
+        app.app_key, user.id, bool(result.get("already_bound")),
+    )
     return _success_response(result)
 
 
@@ -512,10 +650,20 @@ def _bind_tickets_impl(request):
     except ValueError as exc:
         return _error_response(ErrorCode.PARAM_INVALID, str(exc), status=400)
 
+    debug_log(
+        logger,
+        "[企微调试] 创建托管绑定票据收到参数 app_key=%s user_id=%s params=%s",
+        app.app_key, user.id, body,
+    )
     redirect_uri, redirect_error, redirect_from_config = resolve_wechat_work_redirect_uri(
         app, "bind", body.get("redirect_uri")
     )
     if redirect_error:
+        debug_log(
+            logger,
+            "[企微调试] 托管绑定票据 redirect_uri 解析失败 app_key=%s user_id=%s error=%s",
+            app.app_key, user.id, redirect_error,
+        )
         error_code = (
             ErrorCode.PARAM_MISSING
             if redirect_error.startswith("缺少必要参数")
@@ -558,6 +706,13 @@ def _bind_tickets_impl(request):
         scene=scene,
         scope=scope,
         client_state=client_state,
+    )
+    debug_log(
+        logger,
+        "[企微调试] 托管绑定票据已创建 app_key=%s user_id=%s scene=%s redirect_uri=%s "
+        "redirect_source=%s",
+        app.app_key, user.id, scene, redirect_uri,
+        "config" if redirect_from_config else "request",
     )
     return _success_response(
         {
