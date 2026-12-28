@@ -8,7 +8,7 @@ import secrets
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Count, Q, Sum
 from django.http import HttpResponse
 from django.utils import timezone as tz
@@ -23,6 +23,7 @@ from services.quota_service import (
 )
 from services.sms_service import is_platform_sms_configured
 from services.email_service import is_email_configured
+from common.field_crypto import SecretDecryptionError, decrypt_value
 from common.utils import create_access_token, generate_refresh_token, new_session_id
 from common.token_security import (
     CacheUnavailableError,
@@ -52,6 +53,66 @@ from .serializers import (
     AdminUserGroupSerializer, AdminUserGroupUpdateSerializer,
     AdminUserGroupMembersSerializer, AdminAppGroupsSerializer,
 )
+
+
+APP_ENCRYPTED_SECRET_FIELDS = (
+    "app_secret",
+    "wechat_mp_app_secret",
+    "wechat_web_app_secret",
+    "wechat_work_secret",
+)
+APP_SECRET_LABELS = {
+    "app_secret": "AppSecret",
+    "wechat_mp_app_secret": "微信公众号 AppSecret",
+    "wechat_web_app_secret": "微信开放平台 AppSecret",
+    "wechat_work_secret": "企业微信 Secret",
+}
+
+
+def _admin_app_queryset(qs=None):
+    """管理后台加载应用时延迟加密字段，避免个别历史密文无法解密导致页面不可用。"""
+    qs = Application.objects.all() if qs is None else qs
+    return qs.defer(*APP_ENCRYPTED_SECRET_FIELDS)
+
+
+def _get_admin_app(app_id, tenant_id):
+    return _admin_app_queryset(Application.objects.filter(id=app_id, tenant_id=tenant_id)).first()
+
+
+def _app_secret_metadata(app_ids):
+    """读取原始密文，返回各应用密钥是否存在及是否能被当前密钥解密。"""
+    ids = [int(app_id) for app_id in app_ids if app_id is not None]
+    result = {app_id: {"flags": {}, "failed": []} for app_id in ids}
+    if not ids:
+        return result
+    table = connection.ops.quote_name(Application._meta.db_table)
+    pk_column = connection.ops.quote_name(Application._meta.pk.column)
+    select_columns = [pk_column]
+    field_columns = []
+    for field_name in APP_ENCRYPTED_SECRET_FIELDS:
+        column = connection.ops.quote_name(Application._meta.get_field(field_name).column)
+        field_columns.append((field_name, column))
+        select_columns.append(column)
+    placeholders = ", ".join(["%s"] * len(ids))
+    sql = "SELECT {} FROM {} WHERE {} IN ({})".format(
+        ", ".join(select_columns), table, pk_column, placeholders
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(sql, ids)
+        rows = cursor.fetchall()
+    for row in rows:
+        app_id = row[0]
+        entry = result.setdefault(app_id, {"flags": {}, "failed": []})
+        for index, (field_name, _) in enumerate(field_columns, start=1):
+            raw_value = row[index]
+            present = bool(raw_value)
+            entry["flags"][field_name] = present
+            if present:
+                try:
+                    decrypt_value(raw_value)
+                except SecretDecryptionError:
+                    entry["failed"].append(field_name)
+    return result
 
 
 def _user_serialize(u):
@@ -132,8 +193,12 @@ def _check_password_change_page(mode, url, cors_origins):
     return None
 
 
-def _app_serialize(a):
+def _app_serialize(a, secret_meta=None):
     from apps.rbac.models import AppRoleBinding
+    if secret_meta is None:
+        secret_meta = _app_secret_metadata([a.id]).get(a.id, {"flags": {}, "failed": []})
+    secret_flags = secret_meta.get("flags", {})
+    failed_secret_fields = secret_meta.get("failed", [])
     bindings = AppRoleBinding.objects.filter(app=a).select_related("role")
     role_ids = [b.role_id for b in bindings]
     roles = [{"id": b.role_id, "name": b.role.name, "code": b.role.code} for b in bindings]
@@ -159,12 +224,14 @@ def _app_serialize(a):
             "external" not in (a.default_access_user_types or [])
         ) and bool(group_ids),
         "wechat_mp_app_id": a.wechat_mp_app_id or "",
-        "wechat_mp_app_secret": "***" if a.wechat_mp_app_secret else "",
+        "wechat_mp_app_secret": "***" if secret_flags.get("wechat_mp_app_secret") else "",
         "wechat_web_app_id": a.wechat_web_app_id or "",
-        "wechat_web_app_secret": "***" if a.wechat_web_app_secret else "",
+        "wechat_web_app_secret": "***" if secret_flags.get("wechat_web_app_secret") else "",
         "wechat_work_corpid": a.wechat_work_corpid or "",
         "wechat_work_agentid": a.wechat_work_agentid or "",
-        "wechat_work_secret": "***" if a.wechat_work_secret else "",
+        "wechat_work_secret": "***" if secret_flags.get("wechat_work_secret") else "",
+        "secret_decrypt_failed": failed_secret_fields,
+        "secret_decrypt_failed_labels": [APP_SECRET_LABELS.get(name, name) for name in failed_secret_fields],
         "wechat_work_login_redirect_uri": a.wechat_work_login_redirect_uri or "",
         "wechat_work_bind_redirect_uri": a.wechat_work_bind_redirect_uri or "",
         "wechat_work_login_enabled": a.wechat_work_login_enabled,
@@ -694,16 +761,21 @@ def apps_view(request):
         page = int(request.GET.get("page", 1))
         page_size = int(request.GET.get("page_size", 20))
 
-        qs = Application.objects.filter(tenant_id=request.tenant_id)
+        qs = _admin_app_queryset(Application.objects.filter(tenant_id=request.tenant_id))
         if search:
             qs = qs.filter(name__icontains=search)
         if status_filter in ("true", "false"):
             qs = qs.filter(status=(status_filter == "true"))
 
         total = qs.count()
-        apps = qs.prefetch_related("group_bindings__group").order_by("-created_at")[(page - 1) * page_size:page * page_size]
+        apps = list(
+            qs.prefetch_related("group_bindings__group").order_by("-created_at")[
+                (page - 1) * page_size:page * page_size
+            ]
+        )
+        secret_meta = _app_secret_metadata([a.id for a in apps])
         return Response(success({
-            "apps": [_app_serialize(a) for a in apps],
+            "apps": [_app_serialize(a, secret_meta.get(a.id)) for a in apps],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -761,9 +833,8 @@ def apps_view(request):
 
 @api_view(["GET", "PUT"])
 def app_detail_view(request, app_id):
-    try:
-        app = Application.objects.get(id=app_id, tenant_id=request.tenant_id)
-    except Application.DoesNotExist:
+    app = _get_admin_app(app_id, request.tenant_id)
+    if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
     if request.method == "GET":
@@ -889,9 +960,8 @@ def app_detail_view(request, app_id):
 
 @api_view(["PATCH", "POST"])
 def app_status_view(request, app_id):
-    try:
-        app = Application.objects.get(id=app_id, tenant_id=request.tenant_id)
-    except Application.DoesNotExist:
+    app = _get_admin_app(app_id, request.tenant_id)
+    if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
     ser = AdminAppStatusSerializer(data=request.data)
@@ -914,20 +984,28 @@ def app_status_view(request, app_id):
 
 @api_view(["GET"])
 def app_secret_view(request, app_id):
-    """查看应用密钥（只读，不重新生成）"""
-    try:
-        app = Application.objects.get(id=app_id, tenant_id=request.tenant_id)
-    except Application.DoesNotExist:
+    """查看应用密钥（只读，不重新生成）；旧密钥无法解密时提示重新生成"""
+    app = _get_admin_app(app_id, request.tenant_id)
+    if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
-    return apply_no_store(Response(success({"app_id": app.id, "app_secret": app.app_secret})))
+    decrypt_failed = False
+    try:
+        secret_value = app.app_secret
+    except SecretDecryptionError:
+        secret_value = ""
+        decrypt_failed = True
+    return apply_no_store(Response(success({
+        "app_id": app.id,
+        "app_secret": secret_value,
+        "decrypt_failed": decrypt_failed,
+    })))
 
 
 @api_view(["POST"])
 def app_regenerate_secret_view(request, app_id):
-    try:
-        app = Application.objects.get(id=app_id, tenant_id=request.tenant_id)
-    except Application.DoesNotExist:
+    app = _get_admin_app(app_id, request.tenant_id)
+    if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
     app_secret = secrets.token_hex(32)
@@ -1186,7 +1264,7 @@ def app_groups_view(request, app_id):
     from apps.users.access import is_open_app
     from apps.users.models import AppGroupBinding, UserGroup
 
-    app = Application.objects.filter(id=app_id, tenant_id=request.tenant_id).first()
+    app = _get_admin_app(app_id, request.tenant_id)
     if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
@@ -1255,7 +1333,7 @@ def app_access_diagnosis_view(request, app_id):
     from apps.users.access import evaluate_app_access, is_group_mode
     from apps.users.models import UserGroupMember
 
-    app = Application.objects.filter(id=app_id, tenant_id=request.tenant_id).first()
+    app = _get_admin_app(app_id, request.tenant_id)
     if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
@@ -2290,9 +2368,8 @@ def users_import_view(request):
 
 @api_view(["GET", "PUT"])
 def app_roles_view(request, app_id):
-    try:
-        app = Application.objects.get(id=app_id, tenant_id=request.tenant_id)
-    except Application.DoesNotExist:
+    app = _get_admin_app(app_id, request.tenant_id)
+    if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
     if request.method == "GET":
@@ -2347,9 +2424,8 @@ def app_roles_view(request, app_id):
 @api_view(["GET"])
 def app_permissions_view(request, app_id):
     """查看应用的所有权限（通过角色间接获得，只读）"""
-    try:
-        app = Application.objects.get(id=app_id, tenant_id=request.tenant_id)
-    except Application.DoesNotExist:
+    app = _get_admin_app(app_id, request.tenant_id)
+    if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
     permissions = ApiPermission.objects.filter(
@@ -2381,9 +2457,8 @@ def app_permissions_view(request, app_id):
 def app_api_stats_view(request, app_id):
     from apps.applications.models import AppApiCallStat
 
-    try:
-        app = Application.objects.get(id=app_id, tenant_id=request.tenant_id)
-    except Application.DoesNotExist:
+    app = _get_admin_app(app_id, request.tenant_id)
+    if app is None:
         return Response(error(ErrorCode.APP_KEY_INVALID), status=404)
 
     days = request.GET.get("days", "7")
@@ -2575,7 +2650,7 @@ def superadmin_report_apps(request):
     )
     call_stats_map = {s["app_id"]: s["total_calls"] for s in call_stats_qs}
 
-    qs = Application.objects.select_related("tenant").all()
+    qs = _admin_app_queryset(Application.objects.select_related("tenant").all())
     if search:
         qs = qs.filter(Q(name__icontains=search) | Q(app_key__icontains=search))
     if tenant_id:

@@ -252,7 +252,7 @@ ALLOW_LOCAL_SECURITY_CACHE=False
 > **安全提醒**：
 >
 > - `DJANGO_SECRET_KEY`、`JWT_SECRET_KEY`、`FIELD_ENCRYPTION_KEY` 必须修改为随机字符串，切勿使用默认值
-> - `FIELD_ENCRYPTION_KEY` 用于加密应用 Secret 与企业微信 Secret；生产环境未配置会启动失败，且更换后旧密文无法解密（需重新保存应用 Secret）
+> - `FIELD_ENCRYPTION_KEY` 用于加密应用 Secret 与企业微信 Secret；生产环境未配置会启动失败，且更换后旧密文无法解密。管理后台应用列表仍可打开并标出无法解密的密钥：微信/企微 Secret 可在应用编辑中重新填写保存，AppSecret 可在应用行内「密钥」中重新生成；也可以从 `.env.bak.*` 恢复原密钥
 > - 生产环境需配置 `REDIS_URL` 并将 `ALLOW_LOCAL_SECURITY_CACHE=False`，否则自托管企业微信登录、Token 撤销等安全校验会按 fail-closed 返回 503
 > - `SUPERADMIN_ACCOUNTS` 中的管理员密码必须符合密码策略要求（长度≥8，需包含大写字母）
 > - 数据库密码使用宝塔面板设置的强密码
