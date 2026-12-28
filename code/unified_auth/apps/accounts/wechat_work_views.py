@@ -6,6 +6,7 @@ from django.http import HttpResponseRedirect, JsonResponse
 from apps.applications.models import Application
 from common.errors import ErrorCode, ERROR_MESSAGES
 from common.field_crypto import SecretDecryptionError
+from common.logging_filters import debug_log
 from common.response import api_response
 from .models import Tenant
 from .wechat_work_service import (
@@ -41,6 +42,11 @@ def _error_response(code, message=None, status=400):
 
 
 def authorize(request):
+    debug_log(
+        logger,
+        "[企微调试] 托管登录授权收到参数 path=%s params=%s",
+        request.path, request.GET.dict(),
+    )
     app_key = request.GET.get("app_key")
     redirect_uri = request.GET.get("redirect_uri")
     if not app_key:
@@ -58,6 +64,11 @@ def authorize(request):
     if not app.wechat_work_login_enabled:
         return _error_response(ErrorCode.WECHAT_WORK_LOGIN_DISABLED, status=403)
 
+    debug_log(
+        logger,
+        "[企微调试] 托管登录授权请求 app_key=%s mode=%s redirect_uri_input=%s",
+        app.app_key, request.GET.get("mode"), redirect_uri,
+    )
     try:
         if not app_config_complete(app):
             return _error_response(
@@ -109,6 +120,13 @@ def authorize(request):
         scope=scope,
         mode=mode,
         client_state=client_state,
+    )
+    debug_log(
+        logger,
+        "[企微调试] 托管登录会话已创建 app_key=%s mode=%s redirect_uri=%s "
+        "callback_url=%s state_prefix=%s",
+        app.app_key, mode, redirect_uri, callback_url,
+        state_record.state[:12],
     )
     authorize_url = build_authorize_url(
         mode=mode,
@@ -166,6 +184,11 @@ def _handle_callback(request, state_record):
         write_login_failure_audit(tenant, app, "internal_error", state_record.mode)
         raise _CallbackError(ErrorCode.INTERNAL_ERROR)
 
+    debug_log(
+        logger,
+        "[企微调试] 托管登录身份获取成功 app_key=%s mode=%s redirect_uri=%s",
+        app.app_key, state_record.mode, state_record.redirect_uri,
+    )
     try:
         result = complete_wechat_work_login(
             app, tenant, identity, None, access_token,
@@ -187,6 +210,11 @@ def _handle_callback(request, state_record):
         raise _CallbackError(exc.code, exc.message, detail=exc.detail_data())
 
     if result.get("needs_account_choice"):
+        debug_log(
+            logger,
+            "[企微调试] 托管登录结果 app_key=%s outcome=need_account_choice",
+            app.app_key,
+        )
         response = HttpResponseRedirect(
             request.build_absolute_uri(
                 "/wecom-login/choice?token={}".format(result["pending_token"])
@@ -234,8 +262,18 @@ def _failure_reason(code):
 
 def callback(request):
     state_value = request.GET.get("state")
+    debug_log(
+        logger,
+        "[企微调试] 托管登录回调收到参数 path=%s params=%s",
+        request.path, request.GET.dict(),
+    )
     state_record = consume_state(state_value)
     if state_record is None:
+        debug_log(
+            logger,
+            "[企微调试] 托管登录回调 state 无效或已过期 state_prefix=%s",
+            (state_value or "")[:12],
+        )
         return _error_response(
             ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
         )
@@ -243,6 +281,11 @@ def callback(request):
     try:
         return _handle_callback(request, state_record)
     except _CallbackError as exc:
+        debug_log(
+            logger,
+            "[企微调试] 托管登录回调失败 app_key=%s mode=%s code=%s message=%s",
+            state_record.app_key, state_record.mode, exc.code, exc.message,
+        )
         return redirect_with_error(
             state_record, exc.code, exc.message, detail=exc.detail
         )

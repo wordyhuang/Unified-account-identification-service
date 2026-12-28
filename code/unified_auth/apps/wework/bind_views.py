@@ -30,6 +30,7 @@ from apps.accounts.wechat_work_utils import (
 )
 from common.errors import ErrorCode
 from common.field_crypto import SecretDecryptionError
+from common.logging_filters import debug_log
 from common.response import api_response, apply_no_store
 from services.sms_service import is_sms_configured
 from .bind_channel import (
@@ -500,9 +501,11 @@ def bind_start(request):
     is_oauth = ticket.scene == "oauth"
     mode = SELF_HOSTED_BIND_OAUTH_MODE if is_oauth else SELF_HOSTED_BIND_QR_MODE
     configured_bind_uri = configured_wechat_work_redirect_uri(app, "bind")
+    state_redirect_uri = configured_bind_uri or ticket.redirect_uri
+    callback_url = configured_bind_uri or resolve_bind_callback_url(request)
     state_record = issue_state(
         app_key=app.app_key,
-        redirect_uri=configured_bind_uri or ticket.redirect_uri,
+        redirect_uri=state_redirect_uri,
         scope=ticket.scope or "",
         mode=mode,
         client_state=ticket.client_state,
@@ -511,12 +514,20 @@ def bind_start(request):
     WeChatWorkBindTicket.objects.filter(
         id=ticket.id, completed_at__isnull=True
     ).update(auth_state=state_record.state)
+    debug_log(
+        logger,
+        "[企微调试] 托管绑定发起授权 app_key=%s user_id=%s ticket_id=%s mode=%s "
+        "state_redirect_uri=%s callback_url=%s redirect_source=%s state_prefix=%s",
+        app.app_key, ticket.user_id, ticket.id, mode, state_redirect_uri,
+        callback_url, "config" if configured_bind_uri else "ticket",
+        state_record.state[:12],
+    )
 
     authorize_url = build_authorize_url(
         mode="oauth" if is_oauth else "qr",
         corpid=corpid,
         agentid=agentid,
-        callback_url=configured_bind_uri or resolve_bind_callback_url(request),
+        callback_url=callback_url,
         scope=ticket.scope or "",
         state=state_record.state,
     )
@@ -531,6 +542,13 @@ def _finish_bind_redirect(ticket, params, result_status):
     WeChatWorkBindTicket.objects.filter(id=ticket.id, completed_at__isnull=True).update(
         completed_at=now, result_status=result_status
     )
+    debug_log(
+        logger,
+        "[企微调试] 托管绑定结束并回跳 app_key=%s user_id=%s ticket_id=%s "
+        "result_status=%s wework_bind=%s",
+        ticket.app.app_key, ticket.user_id, ticket.id, result_status,
+        params.get("wework_bind"),
+    )
     if ticket.client_state:
         params["state"] = ticket.client_state
     response = HttpResponseRedirect(_append_query(ticket.redirect_uri, params))
@@ -541,6 +559,13 @@ def _finish_bind_redirect(ticket, params, result_status):
 
 
 def _finish_bind_error(ticket, code, message, result_status="error", detail=None):
+    debug_log(
+        logger,
+        "[企微调试] 托管绑定失败 app_key=%s user_id=%s ticket_id=%s mode=%s "
+        "code=%s message=%s",
+        ticket.app.app_key, ticket.user_id, ticket.id, ticket.scene,
+        code, message,
+    )
     params = {
         "wework_bind": "error",
         "wework_bind_code": str(code),
@@ -586,6 +611,11 @@ def bind_callback(request):
     if request.method != "GET":
         return _error_page(request, "请求方式不支持", status=405)
     state = (request.GET.get("state") or "").strip()
+    debug_log(
+        logger,
+        "[企微调试] 托管绑定回调收到参数 path=%s params=%s",
+        request.path, request.GET.dict(),
+    )
     ticket = None
     if state and len(state) <= 128:
         ticket = (
@@ -595,8 +625,18 @@ def bind_callback(request):
             .first()
         )
     if ticket is None:
+        debug_log(
+            logger,
+            "[企微调试] 托管绑定回调票据无效或已过期 state_prefix=%s",
+            state[:12],
+        )
         return _error_page(request, "授权回调无效或已过期，请返回应用重新发起绑定", status=400)
     if ticket.completed_at is not None:
+        debug_log(
+            logger,
+            "[企微调试] 托管绑定回调票据已完成 app_key=%s user_id=%s ticket_id=%s",
+            ticket.app.app_key, ticket.user_id, ticket.id,
+        )
         return _error_page(request, "该绑定请求已完成，请返回应用查看结果", status=400)
     if ticket.expires_at <= timezone.now():
         return _finish_bind_error(
@@ -638,10 +678,23 @@ def bind_callback(request):
         bind_user_id=ticket.user_id,
     )
     if state_record is None:
+        debug_log(
+            logger,
+            "[企微调试] 托管绑定回调 state 消费失败 app_key=%s user_id=%s ticket_id=%s "
+            "state_prefix=%s",
+            app.app_key, ticket.user_id, ticket.id, state[:12],
+        )
         return _finish_bind_error(ticket, ErrorCode.PARAM_INVALID, "state 无效或已过期")
 
     scope = state_record.scope or ticket.scope or ""
     login_mode = state_record.mode
+    debug_log(
+        logger,
+        "[企微调试] 托管绑定回调 state 已消费 app_key=%s user_id=%s ticket_id=%s "
+        "mode=%s state_redirect_uri=%s result_redirect_uri=%s",
+        app.app_key, ticket.user_id, ticket.id, login_mode,
+        state_record.redirect_uri, ticket.redirect_uri,
+    )
     try:
         identity, _access_token = get_identity_with_retry(app, code)
         result = complete_wechat_work_bind(
@@ -663,6 +716,11 @@ def bind_callback(request):
         return _finish_bind_error(ticket, ErrorCode.INTERNAL_ERROR, "绑定失败，请稍后重试")
 
     already_bound = bool(result.get("already_bound"))
+    debug_log(
+        logger,
+        "[企微调试] 托管绑定完成 app_key=%s user_id=%s ticket_id=%s already_bound=%s",
+        app.app_key, ticket.user_id, ticket.id, already_bound,
+    )
     try:
         _record_bind_code_use(ticket, already_bound)
     except Exception as exc:

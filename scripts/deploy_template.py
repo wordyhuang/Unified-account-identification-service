@@ -108,6 +108,11 @@ def parse_args(argv):
     parser.add_argument("--db-host", default="", help="MySQL 地址，默认 127.0.0.1")
     parser.add_argument("--db-port", default="", help="MySQL 端口，默认 3306")
     parser.add_argument("--port", default="8001", help="Gunicorn 监听端口，默认 8001")
+    parser.add_argument(
+        "--venv",
+        default=os.getenv("VENV_DIR", ""),
+        help="指定虚拟环境目录（默认优先检测运行中服务使用的虚拟环境）",
+    )
     parser.add_argument("--skip-deps", action="store_true", help="跳过依赖安装")
     parser.add_argument("--no-service", action="store_true", help="完成初始化后不启动/重启服务")
     parser.add_argument("--force-env", action="store_true", help="重新生成 .env（原文件自动备份）")
@@ -165,6 +170,137 @@ def venv_python(venv_dir):
     if IS_WINDOWS:
         return Path(venv_dir) / "Scripts" / "python.exe"
     return Path(venv_dir) / "bin" / "python"
+
+
+def detect_runtime_venv():
+    """优先识别当前实际运行 UAIS 的虚拟环境，避免把依赖装到另一个 venv。"""
+    if IS_WINDOWS:
+        ps_command = (
+            "Get-CimInstance Win32_Process | "
+            "Where-Object { $_.CommandLine -match 'manage\\.py\\s+runserver|gunicorn.*config\\.wsgi|waitress' } | "
+            "Select-Object -First 1 -ExpandProperty ExecutablePath"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_command],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            output = proc.stdout or ""
+        except (OSError, subprocess.SubprocessError):
+            output = ""
+        for raw in output.splitlines():
+            exe = raw.strip().strip('"')
+            if not exe:
+                continue
+            python_path = Path(exe)
+            if python_path.name.lower() != "python.exe":
+                continue
+            if python_path.parent.name.lower() == "scripts":
+                candidate = python_path.parent.parent
+                if venv_python(candidate).exists():
+                    return candidate
+        return None
+    try:
+        proc = subprocess.run(
+            ["ps", "-eo", "args="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        output = proc.stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        output = ""
+    for raw in output.splitlines():
+        line = raw.strip()
+        if "gunicorn" not in line or "config.wsgi:application" not in line:
+            continue
+        parts = line.split()
+        if not parts:
+            continue
+        exe = parts[0]
+        if exe.endswith("/bin/gunicorn"):
+            candidate = Path(exe).parent.parent
+            if venv_python(candidate).exists():
+                return candidate
+
+    service_file = Path("/etc/systemd/system/unified_auth.service")
+    if service_file.exists():
+        try:
+            for raw in service_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not raw.startswith("ExecStart="):
+                    continue
+                value = raw.split("=", 1)[1].strip()
+                parts = value.split()
+                if parts and parts[0].endswith("/bin/gunicorn"):
+                    candidate = Path(parts[0]).parent.parent
+                    if venv_python(candidate).exists():
+                        return candidate
+                break
+        except OSError:
+            pass
+    return None
+
+
+def find_existing_venvs():
+    """返回项目中已存在的虚拟环境，优先使用 .venv。"""
+    candidates = []
+    for path in (
+        APP_DIR / ".venv",
+        APP_DIR / "venv",
+        APP_DIR.parent / ".venv",
+        APP_DIR.parent / "venv",
+    ):
+        if not venv_python(path).exists():
+            continue
+        resolved = path.resolve()
+        if resolved not in candidates:
+            candidates.append(resolved)
+    return candidates
+
+
+def missing_requirements(py):
+    """检查 requirements.txt 中的包是否都实际安装在该 Python 环境中。"""
+    if not REQUIREMENTS_FILE.exists():
+        return []
+    script = (
+        "import importlib.metadata as metadata\n"
+        "import re\n"
+        "import sys\n"
+        "missing = []\n"
+        "with open(sys.argv[1], encoding='utf-8') as handle:\n"
+        "    for raw in handle:\n"
+        "        line = raw.split('#', 1)[0].strip()\n"
+        "        if not line or line.startswith('-'):\n"
+        "            continue\n"
+        "        name = re.split(r'[<>=!~;\\[\\s]', line, 1)[0].strip()\n"
+        "        if not name:\n"
+        "            continue\n"
+        "        try:\n"
+        "            metadata.version(name)\n"
+        "        except metadata.PackageNotFoundError:\n"
+        "            missing.append(name)\n"
+        "print(','.join(missing))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [str(py), "-c", script, str(REQUIREMENTS_FILE)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ["<依赖检测失败>"]
+    if proc.returncode != 0:
+        return ["<依赖检测失败>"]
+    return [item for item in (proc.stdout or "").strip().split(",") if item]
 
 
 def load_state():
@@ -227,12 +363,32 @@ def step_check_python(ctx):
 
 
 def step_prepare_venv(ctx):
-    candidates = [APP_DIR / "venv", APP_DIR.parent / "venv"]
     venv_dir = None
-    for candidate in candidates:
-        if venv_python(candidate).exists():
-            venv_dir = candidate
-            break
+    targets = []
+    requested = (getattr(ctx["args"], "venv", "") or "").strip()
+    if requested:
+        venv_dir = Path(requested).expanduser()
+        if not venv_python(venv_dir).exists():
+            raise DeployError("指定的虚拟环境不可用：{}".format(venv_dir))
+        log.info("使用指定虚拟环境：{}".format(venv_dir))
+        targets = [venv_dir]
+    else:
+        runtime_venv = detect_runtime_venv()
+        if runtime_venv is not None:
+            venv_dir = runtime_venv
+            targets = [venv_dir]
+            log.info("检测到运行中服务使用的虚拟环境：{}".format(venv_dir))
+        else:
+            existing = find_existing_venvs()
+            if existing:
+                venv_dir = existing[0]
+                targets = existing
+                if len(existing) > 1:
+                    log.warn(
+                        "检测到多个虚拟环境：{}，将优先使用 {} 并逐一校验/安装全部环境的依赖".format(
+                            ", ".join(str(item) for item in existing), venv_dir
+                        )
+                    )
     if venv_dir is None:
         venv_dir = APP_DIR / "venv"
         log.info("未发现虚拟环境，正在创建：{}".format(venv_dir))
@@ -242,6 +398,7 @@ def step_prepare_venv(ctx):
             raise DeployError(
                 "虚拟环境创建失败：{}。Linux 请先安装 venv 模块（Ubuntu: apt install -y python3-venv）".format(exc)
             )
+        targets = [venv_dir]
     py = venv_python(venv_dir)
     if not py.exists():
         raise DeployError("虚拟环境不可用：{}".format(venv_dir))
@@ -249,47 +406,78 @@ def step_prepare_venv(ctx):
     if proc.returncode != 0:
         raise DeployError("虚拟环境 Python 无法执行：{}".format(py))
     ctx["venv_dir"] = venv_dir
+    ctx["venv_candidates"] = targets
     ctx["python"] = py
     log.ok("虚拟环境：{}（{}）".format(venv_dir, (proc.stdout or "").strip()))
 
 
 def step_install_deps(ctx):
-    py = ctx["python"]
+    targets = ctx.get("venv_candidates") or [ctx["venv_dir"]]
     state = load_state()
     req_hash = sha256_of(REQUIREMENTS_FILE)
-    django_ok = run([str(py), "-c", "import django"], capture=True, check=False).returncode == 0
+    deps_changed = False
 
-    if ctx["args"].skip_deps:
-        if django_ok:
-            log.warn("已指定 --skip-deps，跳过依赖安装")
-        else:
-            log.warn("已指定 --skip-deps，但当前虚拟环境未检测到 Django，后续步骤可能失败")
-        ctx["deps_changed"] = False
-        return
+    for target in targets:
+        py = venv_python(target)
+        django_ok = run([str(py), "-c", "import django"], capture=True, check=False).returncode == 0
+        missing = missing_requirements(py)
+        deps_ok = django_ok and not missing
 
-    if django_ok and req_hash and state.get("requirements_sha256") == req_hash:
-        log.ok("requirements.txt 未变化，依赖已就绪，跳过安装")
-        ctx["deps_changed"] = False
-        return
+        if ctx["args"].skip_deps:
+            if deps_ok:
+                log.warn("已指定 --skip-deps，跳过依赖安装：{}".format(target))
+            else:
+                log.warn(
+                    "已指定 --skip-deps，但虚拟环境 {} 缺少依赖：{}".format(
+                        target, ", ".join(missing) or "django"
+                    )
+                )
+            continue
 
-    log.info("正在安装 Python 依赖（首次安装或依赖有更新，请耐心等待）...")
-    run([str(py), "-m", "pip", "install", "--upgrade", "pip"], capture=True, check=False)
-    try:
-        run([str(py), "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)], capture=True)
-    except DeployError:
-        log.warn("依赖安装失败，尝试先单独安装 cryptography 后重试")
+        if deps_ok and req_hash and state.get("requirements_sha256") == req_hash:
+            if len(targets) == 1:
+                log.ok("requirements.txt 未变化，依赖已就绪，跳过安装")
+            else:
+                log.ok("虚拟环境 {} 依赖已就绪，跳过安装".format(target))
+            continue
+
+        if not deps_ok and req_hash and state.get("requirements_sha256") == req_hash:
+            log.warn(
+                "requirements.txt 未变化，但虚拟环境 {} 缺少依赖：{}，重新安装".format(
+                    target, ", ".join(missing) or "django"
+                )
+            )
+
+        log.info("正在为虚拟环境 {} 安装 Python 依赖（首次安装或依赖有更新，请耐心等待）...".format(target))
         run([str(py), "-m", "pip", "install", "--upgrade", "pip"], capture=True, check=False)
         try:
-            run([str(py), "-m", "pip", "install", "cryptography==42.0.5"], capture=True)
             run([str(py), "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)], capture=True)
         except DeployError:
+            log.warn("依赖安装失败，尝试先单独安装 cryptography 后重试")
+            run([str(py), "-m", "pip", "install", "--upgrade", "pip"], capture=True, check=False)
+            try:
+                run([str(py), "-m", "pip", "install", "cryptography==42.0.5"], capture=True)
+                run([str(py), "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)], capture=True)
+            except DeployError:
+                raise DeployError(
+                    "依赖安装失败，请检查服务器网络或更换 pip 源；Linux 若编译失败请安装 python3-dev build-essential"
+                )
+        missing = missing_requirements(py)
+        if missing:
             raise DeployError(
-                "依赖安装失败，请检查服务器网络或更换 pip 源；Linux 若编译失败请安装 python3-dev build-essential"
+                "依赖安装后仍缺少：{}。请检查 pip 源或虚拟环境 {}".format(", ".join(missing), target)
             )
-    state["requirements_sha256"] = req_hash
-    save_state(state)
-    ctx["deps_changed"] = True
-    log.ok("依赖安装完成")
+        deps_changed = True
+
+    if ctx["args"].skip_deps:
+        ctx["deps_changed"] = False
+        return
+
+    if deps_changed:
+        state["requirements_sha256"] = req_hash
+        save_state(state)
+        log.ok("依赖安装完成并通过校验")
+    ctx["deps_changed"] = deps_changed
 
 
 def generate_password(length=14):
@@ -556,6 +744,40 @@ def port_in_use(port):
         return False
 
 
+def service_http_ok(port, attempts=8):
+    import time
+    import urllib.error
+    import urllib.request
+
+    url = "http://127.0.0.1:{}/admin-panel/login/".format(port)
+    for _ in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                if response.status < 500:
+                    return True
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:
+                return True
+        except Exception:
+            pass
+        time.sleep(1)
+    return False
+
+
+def log_recent_error_log():
+    error_log = APP_DIR / "logs" / "error.log"
+    if not error_log.exists():
+        return
+    try:
+        lines = error_log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]
+    except OSError:
+        return
+    if lines:
+        log.warn("最近的服务错误日志（{}）：".format(error_log))
+        for line in lines:
+            log.info(line)
+
+
 def prepare_permissions(ctx):
     if IS_WINDOWS:
         return
@@ -588,24 +810,38 @@ def restart_service_linux(ctx):
     port = ctx["args"].port
     gunicorn = ctx["venv_dir"] / "bin" / "gunicorn"
     if not gunicorn.exists():
-        log.warn("未找到 gunicorn（{}），跳过服务启动，请手动安装后启动".format(gunicorn))
-        ctx["manual_actions"].append("安装 gunicorn 或改用宝塔 Python 项目托管，并手动启动服务（监听 127.0.0.1:{}）".format(port))
-        ctx["service_status"] = "跳过（未找到 gunicorn）"
-        return
+        raise DeployError("未找到 gunicorn（{}），请检查虚拟环境 {} 的依赖安装".format(gunicorn, ctx["venv_dir"]))
 
     sup = run(["supervisorctl", "status", "unified_auth"], capture=True, check=False) if shutil.which("supervisorctl") else None
     if sup is not None and any(word in (sup.stdout or "") for word in ("RUNNING", "STOPPED", "FATAL", "STARTING", "BACKOFF", "EXITED")):
         restarted = run(["supervisorctl", "restart", "unified_auth"], capture=True, check=False).returncode == 0
-        if restarted:
-            log.ok("已通过 Supervisor 重启 unified_auth")
-            ctx["service_status"] = "已重启（Supervisor）"
-        else:
-            log.warn("Supervisor 重启失败，请到面板检查")
-            ctx["service_status"] = "重启失败（Supervisor）"
-            ctx["manual_actions"].append("在宝塔/服务器面板手动重启 unified_auth（Supervisor）")
+        if not restarted:
+            log_recent_error_log()
+            raise DeployError("Supervisor 重启失败，请检查 unified_auth 状态")
+        import time
+        time.sleep(2)
+        if not service_http_ok(port):
+            log_recent_error_log()
+            raise DeployError(
+                "Supervisor 已执行重启但服务健康检查失败（127.0.0.1:{} 无响应）".format(port)
+            )
+        log.ok("已通过 Supervisor 重启 unified_auth")
+        ctx["service_status"] = "已重启（Supervisor）"
         return
 
     if shutil.which("systemctl") and os.geteuid() == 0:
+        unit_active = run(
+            ["systemctl", "is-active", "--quiet", "unified_auth"], capture=True, check=False
+        ).returncode == 0
+        if not unit_active and port_in_use(port):
+            log.warn(
+                "端口 {} 已被其他进程占用（可能由宝塔 Python 项目管理），本次跳过 systemd 启动/重启；依赖已安装到检测到的虚拟环境，请在面板重启服务使新代码生效".format(port)
+            )
+            ctx["service_status"] = "跳过（端口被占用）"
+            ctx["manual_actions"].append(
+                "端口 {} 已被占用：请在宝塔 Python 项目/Supervisor 面板重启服务，或改用 --port 指定其他端口".format(port)
+            )
+            return
         run_user = ctx.get("run_user") or "root"
         service_file = Path("/etc/systemd/system/unified_auth.service")
         content = (
@@ -628,13 +864,18 @@ def restart_service_linux(ctx):
             log.warn("写入 systemd 服务文件失败：{}".format(exc))
         run(["systemctl", "daemon-reload"], capture=True, check=False)
         run(["systemctl", "enable", "unified_auth"], capture=True, check=False)
-        if run(["systemctl", "restart", "unified_auth"], capture=True, check=False).returncode == 0:
-            log.ok("已通过 systemd 启动 unified_auth（127.0.0.1:{}）".format(port))
-            ctx["service_status"] = "已重启（systemd）"
-        else:
-            log.warn("systemd 启动失败，请执行 journalctl -u unified_auth -n 50 查看原因")
-            ctx["service_status"] = "启动失败（systemd）"
-            ctx["manual_actions"].append("执行 journalctl -u unified_auth -n 50 排查并重启服务")
+        if run(["systemctl", "restart", "unified_auth"], capture=True, check=False).returncode != 0:
+            log_recent_error_log()
+            raise DeployError("systemd 启动失败，请执行 journalctl -u unified_auth -n 50 查看原因")
+        import time
+        time.sleep(2)
+        if not service_http_ok(port):
+            log_recent_error_log()
+            raise DeployError(
+                "systemd 已启动 unified_auth 但服务健康检查失败（127.0.0.1:{} 无响应），请执行 journalctl -u unified_auth -n 50 查看原因".format(port)
+            )
+        log.ok("已通过 systemd 启动 unified_auth（127.0.0.1:{}）".format(port))
+        ctx["service_status"] = "已重启（systemd）"
         return
 
     pid_file = APP_DIR / "logs" / "gunicorn.pid"
@@ -647,7 +888,7 @@ def restart_service_linux(ctx):
         except (OSError, ValueError):
             pass
     elif port_in_use(port):
-        log.warn("端口 {} 已被其他进程占用（可能由宝塔 Python 项目管理），本次跳过启动；请在面板重启服务，或用 --port 指定其他端口".format(port))
+        log.warn("端口 {} 已被其他进程占用（可能由宝塔 Python 项目管理），本次跳过启动；依赖已安装到检测到的虚拟环境，请在面板重启服务使新代码生效".format(port))
         ctx["service_status"] = "跳过（端口被占用）"
         ctx["manual_actions"].append("端口 {} 已被占用：请在宝塔 Python 项目/Supervisor 面板重启服务，或改用 --port 指定其他端口".format(port))
         return
@@ -661,7 +902,7 @@ def restart_service_linux(ctx):
         "--access-logfile", str(APP_DIR / "logs" / "access.log"),
         "--error-logfile", str(APP_DIR / "logs" / "error.log"),
     ]
-    result = run(cmd, capture=True, check=False)
+    run(cmd, capture=True, check=False)
     import time
     time.sleep(2)
     running = False
@@ -671,15 +912,14 @@ def restart_service_linux(ctx):
             running = True
         except (OSError, ValueError):
             running = False
-    if running:
+    if running and service_http_ok(port):
         log.ok("已后台启动 gunicorn（127.0.0.1:{}，PID {}）".format(port, pid_file.read_text(encoding="utf-8").strip()))
         log.warn("当前为终端后台进程，服务器重启后不会自动恢复，请用 Supervisor 或 systemd 托管")
         ctx["service_status"] = "已启动（后台 gunicorn）"
         ctx["manual_actions"].append("当前 gunicorn 为后台进程，服务器重启后不会自动恢复，建议改用 Supervisor/systemd 托管")
     else:
-        log.warn("gunicorn 启动失败，请查看 {}".format(APP_DIR / "logs" / "error.log"))
-        ctx["service_status"] = "启动失败（后台 gunicorn）"
-        ctx["manual_actions"].append("查看 logs/error.log 排查服务启动失败原因并手动启动服务")
+        log_recent_error_log()
+        raise DeployError("gunicorn 启动失败或健康检查未通过，请查看 {}".format(APP_DIR / "logs" / "error.log"))
 
 
 def step_service(ctx):

@@ -1,6 +1,14 @@
 import logging
 
+from django.conf import settings
+
 from common.redaction import redact_text
+
+
+def debug_log(logger, message, *args):
+    """仅在 DEBUG 模式输出调试日志，非 DEBUG 模式不记录"""
+    if settings.DEBUG:
+        logger.debug(message, *args)
 
 
 class RedactionFilter(logging.Filter):

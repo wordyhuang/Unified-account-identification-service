@@ -2,12 +2,13 @@
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from django.test import Client
+from django.test import Client, override_settings
 
 from apps.accounts import wechat_work_utils as wtu
 from apps.accounts.models import SocialAccount, WeChatWorkAuthState, WeChatWorkBindTicket
@@ -580,3 +581,105 @@ class TestHostedAuthorizeConfiguredRedirect:
         assert resp.status_code == 400
         assert body["code"] == ErrorCode.PARAM_INVALID
         assert "扫码登录 redirect_uri" in body["message"]
+
+
+# ==================== 调试日志开关 ====================
+
+
+class TestWeChatWorkDebugLogging:
+    @override_settings(DEBUG=True)
+    def test_debug_logs_recorded_for_login_and_bind_when_debug_enabled(
+        self, api_client, ww_app, normal_user, external_user, monkeypatch, caplog
+    ):
+        caplog.set_level(logging.DEBUG, logger="apps")
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", identity_type="internal",
+        )
+        session_resp = post_json(
+            api_client, PUBLIC_LOGIN_PATH, {"app_key": ww_app.app_key}
+        )
+        state = _json(session_resp)["data"]["state"]
+        callback_resp = api_client.get(
+            PUBLIC_CALLBACK_PATH, {
+                "state": state,
+                "code": "CODE_DEBUG_LOGIN",
+                "extra_debug": "login-extra",
+            }
+        )
+        assert callback_resp.status_code == 302, callback_resp.content
+        login_messages = [r.getMessage() for r in caplog.records]
+        assert any(
+            "[企微调试]" in m and "创建登录会话" in m and ww_app.app_key in m
+            for m in login_messages
+        )
+        callback_params_log = next(
+            m for m in login_messages
+            if "[企微调试]" in m and "GET 统一回调收到参数" in m
+        )
+        assert "CODE_DEBUG_LOGIN" in callback_params_log
+        assert state in callback_params_log
+        assert "login-extra" in callback_params_log
+        assert any("[企微调试]" in m and "登录身份核验完成" in m for m in login_messages)
+        assert any("[企微调试]" in m and "登录回调重定向成功" in m for m in login_messages)
+
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        bind_token = user_token(external_user, ww_app)
+        bind_session_resp = post_json(
+            api_client, PUBLIC_BIND_PATH,
+            {"app_key": ww_app.app_key, "scene": "qr"},
+            token=bind_token,
+        )
+        bind_state = _json(bind_session_resp)["data"]["state"]
+        bind_cb = api_client.get(
+            PUBLIC_CALLBACK_PATH, {
+                "state": bind_state,
+                "code": "CODE_DEBUG_BIND",
+                "extra_debug": "bind-extra",
+            }
+        )
+        assert bind_cb.status_code == 302, bind_cb.content
+        pending_token = parse_qs(urlparse(bind_cb["Location"]).query)["token"][0]
+        confirm_resp = post_json(
+            api_client, "/api/v1/public/wecom-bind/confirm",
+            {"token": pending_token, "action": "confirm"},
+        )
+        assert confirm_resp.status_code == 200, confirm_resp.content
+        bind_messages = [r.getMessage() for r in caplog.records]
+        assert any(
+            "[企微调试]" in m and "创建绑定会话" in m and ww_app.app_key in m
+            for m in bind_messages
+        )
+        bind_params_log = next(
+            m for m in bind_messages
+            if "[企微调试]" in m and "GET 统一回调收到参数" in m
+            and "bind-extra" in m
+        )
+        assert "CODE_DEBUG_BIND" in bind_params_log
+        assert bind_state in bind_params_log
+        assert any("[企微调试]" in m and "已创建待确认绑定" in m for m in bind_messages)
+        assert any("[企微调试]" in m and "绑定确认成功" in m for m in bind_messages)
+        assert any("[企微调试]" in m and "绑定完成" in m for m in bind_messages)
+
+    @override_settings(DEBUG=False)
+    def test_debug_logs_not_recorded_when_debug_disabled(
+        self, api_client, ww_app, normal_user, monkeypatch, caplog
+    ):
+        caplog.set_level(logging.DEBUG, logger="apps")
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", identity_type="internal",
+        )
+        session_resp = post_json(
+            api_client, PUBLIC_LOGIN_PATH, {"app_key": ww_app.app_key}
+        )
+        state = _json(session_resp)["data"]["state"]
+        callback_resp = api_client.get(
+            PUBLIC_CALLBACK_PATH, {"state": state, "code": "CODE_NON_DEBUG"}
+        )
+        assert callback_resp.status_code == 302, callback_resp.content
+        assert not [
+            r for r in caplog.records if "[企微调试]" in r.getMessage()
+        ], caplog.text

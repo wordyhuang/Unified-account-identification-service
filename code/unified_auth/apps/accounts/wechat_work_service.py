@@ -18,6 +18,7 @@ from apps.applications.models import Application
 from apps.users.models import UserGroup, UserGroupMember
 from common.errors import ErrorCode, ERROR_MESSAGES
 from common.field_crypto import SecretDecryptionError, decrypt_value, encrypt_value
+from common.logging_filters import debug_log
 from common.utils import create_access_token, generate_refresh_token, new_session_id
 from common.token_security import register_tenant_session
 from services.quota_service import check_quota
@@ -736,6 +737,11 @@ def complete_wechat_work_login(
     """自托管与托管模式共享的登录完成逻辑：已有绑定直接登录；未绑定进入账号选择流程"""
     corpid = (app.wechat_work_corpid or "").strip()
     identity_type, identity_value = resolve_identity(identity)
+    debug_log(
+        logger,
+        "[企微调试] 登录身份核验完成 app_key=%s flow=%s mode=%s identity_type=%s",
+        app.app_key, flow, login_mode, identity_type,
+    )
     if identity_type == "internal" and detail is None:
         detail = get_user_detail(
             access_token, identity_value, identity.get("user_ticket")
@@ -757,11 +763,21 @@ def complete_wechat_work_login(
                 ErrorCode.USER_DISABLED, "账号已被禁用", http_status=403
             )
         _save_social_identity_type(social, identity_type)
+        debug_log(
+            logger,
+            "[企微调试] 已存在绑定，直接登录 app_key=%s flow=%s user_id=%s",
+            app.app_key, flow, user.id,
+        )
         return _issue_user_login_result(
             app, tenant, user, identity_type, identity_value, detail, mobile,
             False, login_mode,
         )
     if app.unpersisted_user_policy == "pass_without_persist":
+        debug_log(
+            logger,
+            "[企微调试] 未绑定身份按策略免持久化登录 app_key=%s flow=%s",
+            app.app_key, flow,
+        )
         _write_login_audit(
             tenant, None, identity_type, False,
             result="success", reason="", login_mode=login_mode,
@@ -777,6 +793,11 @@ def complete_wechat_work_login(
         scope, login_mode, redirect_uri, client_state, flow,
         browser_token=raw_browser_token,
         browser_token_hash=browser_token_hash,
+    )
+    debug_log(
+        logger,
+        "[企微调试] 未绑定企微身份，进入账号选择 app_key=%s flow=%s pending_login_id=%s",
+        app.app_key, flow, _pending.id,
     )
     result = {
         "needs_account_choice": True,
@@ -948,12 +969,22 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
     """将企业微信身份显式绑定到当前已登录用户，不创建用户、不签发 Token"""
     corpid = (app.wechat_work_corpid or "").strip()
     identity_type, identity_value = resolve_identity(identity)
+    debug_log(
+        logger,
+        "[企微调试] 完成绑定开始 app_key=%s user_id=%s mode=%s identity_type=%s",
+        app.app_key, user.id, login_mode, identity_type,
+    )
     social_open_id = f"{corpid}:{identity_value}"
     existing = SocialAccount.objects.filter(
         tenant_id=tenant.id, provider="wechat_work", open_id=social_open_id
     ).first()
     if existing is not None:
         if existing.user_id != user.id:
+            debug_log(
+                logger,
+                "[企微调试] 绑定被拒绝 app_key=%s user_id=%s reason=该企微身份已绑定其他账号",
+                app.app_key, user.id,
+            )
             raise WeChatWorkLoginError(
                 ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
                 "该企业微信身份已绑定其他账号，请先解绑后再绑定",
@@ -966,6 +997,11 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
         if SocialAccount.objects.filter(
             tenant_id=tenant.id, user=user, provider="wechat_work",
         ).exclude(open_id=social_open_id).exists():
+            debug_log(
+                logger,
+                "[企微调试] 绑定被拒绝 app_key=%s user_id=%s reason=该账号已绑定其他企微身份",
+                app.app_key, user.id,
+            )
             raise WeChatWorkLoginError(
                 ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
                 "该账号已绑定其他企业微信，请先解绑后再绑定",
@@ -1004,6 +1040,11 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
         else:
             already_bound = False
 
+    debug_log(
+        logger,
+        "[企微调试] 绑定完成 app_key=%s user_id=%s already_bound=%s",
+        app.app_key, user.id, already_bound,
+    )
     write_social_binding_audit(
         tenant.id, user.id, user.nickname or user.username,
         "wechat_work.bind", social=social,
