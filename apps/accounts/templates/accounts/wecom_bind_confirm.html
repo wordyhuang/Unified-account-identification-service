@@ -27,14 +27,18 @@
       <h1>{% if error_message %}绑定未完成{% else %}确认绑定企业微信{% endif %}</h1>
       {% if error_message %}
       <div class="error" id="error-box">{{ error_message }}</div>
-      <p class="desc" style="margin-top:16px;margin-bottom:0;">请返回发起绑定的应用，重新发起绑定流程。</p>
+      <p class="desc" style="margin-top:16px;margin-bottom:0;">如需解绑企业微信，请联系管理员；处理后请返回原页面重新发起绑定。</p>
       {% else %}
       <p class="desc">请确认以下企业微信身份确为您本人，并确认要绑定到该账号。若非您本人操作，请立即取消。</p>
       <div class="row"><span class="label">应用</span><span class="value">{{ app_name }}</span></div>
+      {% if corp_name %}
+      <div class="row"><span class="label">所属企业</span><span class="value">{{ corp_name }}</span></div>
+      {% endif %}
       <div class="row"><span class="label">{{ identity_label }}</span><span class="value">{{ identity_display }}</span></div>
       <div class="row"><span class="label">绑定账号</span><span class="value">{{ account_display }}</span></div>
       <div class="notice">确认后，该企业微信身份将绑定到上述账号，并可用于登录该账号。请勿在他人引导下确认。</div>
       <div class="error" id="error-box" style="display:none;"></div>
+      <p class="desc" id="error-hint" style="display:none;margin-top:12px;margin-bottom:0;">如需解绑企业微信，请联系管理员；处理后请返回原页面重新发起绑定。</p>
       <div class="actions">
         <button type="button" id="cancel-btn">取消</button>
         <button type="button" class="primary" id="confirm-btn">确认绑定</button>
@@ -47,11 +51,15 @@
     (function () {
       var TOKEN = "{{ token|escapejs }}";
       var errorBox = document.getElementById("error-box");
+      var errorHint = document.getElementById("error-hint");
       var confirmBtn = document.getElementById("confirm-btn");
       var cancelBtn = document.getElementById("cancel-btn");
-      function showError(message) {
+      function showError(message, showHint) {
         errorBox.textContent = message || "操作失败，请稍后重试";
         errorBox.style.display = "block";
+        if (errorHint) {
+          errorHint.style.display = showHint === false ? "none" : "block";
+        }
       }
       function submit(action) {
         confirmBtn.disabled = true;
@@ -67,7 +75,7 @@
           var data = (body && body.data) || {};
           if (body && body.code === 0) {
             if (data.status === "cancelled") {
-              showError(data.message || "已取消绑定，请返回应用重新发起绑定");
+              showError(data.message || "已取消绑定，请返回原页面重新发起绑定", false);
               return;
             }
             if (data.redirect_url) {
@@ -76,9 +84,9 @@
             }
           }
           // 绑定失败或中断时留在 UAIS 页面提示；确认令牌已消费，不再允许重复提交
-          showError((body && body.message) || "操作失败，请返回应用重新发起绑定");
+          showError((body && body.message) || "操作失败，请返回原页面重新发起绑定");
         }).catch(function () {
-          showError("网络异常，请稍后重试");
+          showError("网络异常，请稍后重试", false);
           confirmBtn.disabled = false;
           cancelBtn.disabled = false;
         });

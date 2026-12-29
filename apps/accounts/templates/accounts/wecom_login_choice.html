@@ -13,7 +13,7 @@
         }
         .card { background: #fff; border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.08); width: 100%; max-width: 430px; padding: 30px 26px; }
         h1 { font-size: 20px; color: #1f2937; text-align: center; margin-bottom: 8px; }
-        .meta { text-align: center; color: #6b7280; font-size: 13px; margin-bottom: 20px; }
+        .desc { text-align: center; color: #4b5563; font-size: 13px; line-height: 1.6; margin-bottom: 18px; }
         .msg { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; display: none; background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
         .msg.show { display: block; }
         .msg.ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
@@ -46,7 +46,7 @@
 <body>
 <div class="card">
     <h1>企业微信登录</h1>
-    <div class="meta" id="meta">正在加载…</div>
+    <p class="desc" id="desc">当前企业微信身份尚未绑定账号，请选择以下方式继续：</p>
     <div class="msg" id="msg"></div>
     <div class="identity" id="identityBox" style="display:none">
         <div class="identity-label">待绑定的企业微信身份</div>
@@ -143,17 +143,16 @@ function handleResult(res, btn) {
 fetch(BASE).then(function (r) { return r.json(); }).then(function (res) {
     if (res.code !== 0) {
         showMsg(res.message || "登录凭证无效或已过期，请重新使用企业微信登录");
-        document.getElementById("meta").textContent = "";
+        document.getElementById("desc").style.display = "none";
         document.getElementById("choiceView").style.display = "none";
         return;
     }
     const data = res.data || {};
-    document.getElementById("meta").textContent = (data.app_name || "企业微信应用") + " · " + (data.tenant_name || "");
     document.getElementById("suggestedUsername").value = data.suggested_username || "";
     const identity = data.wechat_work_identity || {};
     const parts = [identity.name || ""];
     if (identity.department) parts.push(identity.department);
-    if (identity.corpid) parts.push(identity.corpid);
+    if (identity.corp_name) parts.push(identity.corp_name);
     document.getElementById("wwIdentity").textContent = parts.filter(Boolean).join(" · ");
     document.getElementById("identityBox").style.display = "block";
     document.getElementById("confirmBox").style.display = "flex";

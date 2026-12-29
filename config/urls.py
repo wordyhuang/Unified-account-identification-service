@@ -78,6 +78,7 @@ urlpatterns = [
     path('wecom-login/choice', wechat_work_pending_views.pending_login_choice_page, name="wecom-login-choice-page"),
     path('wecom-bind/result', invites_views.wecom_bind_result_page, name="wecom-bind-result"),
     path('wecom-bind/confirm', wework_public_views.bind_confirm_page, name="wecom-bind-confirm"),
+    path('wecom-bind/error', wework_public_views.bind_error_page, name="wecom-bind-error"),
     path('wecom-bind/<str:code>', invites_views.wecom_bind_page, name="wecom-bind-page"),
     path('s/<str:short_code>', invites_views.short_link, name="invite-short-link"),
     path('appearance-preview/<str:token>', invites_views.appearance_preview_page, name="appearance-preview"),

@@ -3588,7 +3588,7 @@ def user_merge_social_accounts_view(request, user_id):
                 error(
                     ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
                     message=(
-                        "合并后目标用户在同一个企业微信企业（CorpID）下将存在多个绑定，"
+                        "合并后目标用户在同一个企业下将存在多个企业微信绑定，"
                         "请先解绑后再合并"
                     ),
                 ),

@@ -4,8 +4,10 @@ import logging
 import secrets
 from datetime import timedelta
 from functools import wraps
+from urllib.parse import quote
 
 from django.conf import settings
+from django.core import signing
 from django.http import HttpResponseRedirect
 from django.shortcuts import render
 from django.utils import timezone
@@ -23,6 +25,7 @@ from apps.accounts.wechat_work_service import (
     PENDING_BROWSER_COOKIE_NAME,
     PENDING_LOGIN_TTL_SECONDS,
     PASS_WITHOUT_PERSIST_HINT,
+    IDENTITY_BOUND_OTHER_ACCOUNT_MESSAGE,
     SAME_CORPID_BINDING_CONFLICT_MESSAGE,
     WeChatWorkConfigError,
     WeChatWorkLoginError,
@@ -31,6 +34,7 @@ from apps.accounts.wechat_work_service import (
     consume_login_exchange_code,
     find_same_corpid_binding_conflict,
     get_identity_with_retry,
+    get_wechat_work_corp_name,
     hash_browser_token,
     issue_login_exchange_code,
     policy_valid,
@@ -66,6 +70,8 @@ PUBLIC_LOGIN_ENDPOINT = "login_sessions"
 PUBLIC_BIND_ENDPOINT = "bind_sessions"
 PUBLIC_TOKEN_EXCHANGE_ENDPOINT = "token_exchanges"
 PENDING_BIND_TTL_SECONDS = 300
+BIND_ERROR_PAGE_SALT = "uais.wecom.bind.error"
+BIND_ERROR_PAGE_TTL_SECONDS = 600
 
 
 def _public_json_view(view_func):
@@ -335,21 +341,15 @@ def _bind_result_url(state_record, params):
     return _append_query(state_record.redirect_uri, params)
 
 
-def _bind_error_params(code, message, detail=None):
-    params = {
-        "wework_bind": "error",
-        "wework_bind_code": str(code),
-        "wework_bind_message": message or "绑定失败",
-    }
-    for key, value in (detail or {}).items():
-        if value not in (None, ""):
-            params[key] = value
-    return params
-
-
-def _bind_error_url(state_record, code, message, detail=None):
-    return _bind_result_url(
-        state_record, _bind_error_params(code, message, detail)
+def _bind_error_page_url(request, message):
+    """生成 UAIS 侧绑定错误提示页地址，避免服务端回调错误跳回接入端。"""
+    token = signing.dumps(
+        {"message": message or "绑定失败"},
+        salt=BIND_ERROR_PAGE_SALT,
+        compress=True,
+    )
+    return request.build_absolute_uri(
+        "/wecom-bind/error?token={}".format(quote(token, safe=""))
     )
 
 
@@ -390,7 +390,7 @@ def _bind_account_conflict(app, tenant, user, identity):
     if existing_identity is not None and existing_identity.user_id != user.id:
         return (
             ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
-            "该企业微信身份已绑定其他账号，请先解绑后再绑定",
+            IDENTITY_BOUND_OTHER_ACCOUNT_MESSAGE,
         )
     conflict_account = find_same_corpid_binding_conflict(
         tenant.id, user.id, corpid, social_open_id
@@ -596,10 +596,14 @@ def _handle_bind_callback(request, app, tenant, state_record):
         )
 
     try:
-        identity, _access_token = get_identity_with_retry(app, code)
+        identity, access_token = get_identity_with_retry(app, code)
         conflict = _bind_account_conflict(app, tenant, user, identity)
         if conflict is not None:
             return _bind_error_page(request, state_record, conflict[0], conflict[1])
+        corp_name = get_wechat_work_corp_name(app, access_token)
+        if corp_name:
+            identity = dict(identity)
+            identity["corp_name"] = corp_name
         _pending_bind, raw_token = _create_pending_bind(
             app, tenant, user, state_record, identity
         )
@@ -794,7 +798,7 @@ def _handle_bind_callback_json(request, app, tenant, state_record, user, body):
         )
         return _clear_bind_cookie(_callback_error_with_redirect(
             code, message, status,
-            _bind_error_url(state_record, code, message, detail=detail),
+            _bind_error_page_url(request, message),
             detail=detail,
         ))
 
@@ -817,10 +821,14 @@ def _handle_bind_callback_json(request, app, tenant, state_record, user, body):
         return _error(ErrorCode.PARAM_INVALID, "缺少授权码", 400)
 
     try:
-        identity, _access_token = get_identity_with_retry(app, code)
+        identity, access_token = get_identity_with_retry(app, code)
         conflict = _bind_account_conflict(app, tenant, user, identity)
         if conflict is not None:
             return _error(conflict[0], conflict[1], 409)
+        corp_name = get_wechat_work_corp_name(app, access_token)
+        if corp_name:
+            identity = dict(identity)
+            identity["corp_name"] = corp_name
         _pending_bind, raw_token = _create_pending_bind(
             app, tenant, user, state_record, identity
         )
@@ -1304,9 +1312,38 @@ def bind_confirm_page(request):
         "tenant_name": record.tenant.name or "",
         "identity_label": identity_label,
         "identity_display": identity_display or "（未知身份）",
+        "corp_name": (record.identity or {}).get("corp_name") or "",
         "account_display": account_display,
     }
     return _render_pending_bind_page(request, context)
+
+
+def bind_error_page(request):
+    """自助/服务端绑定回调中断后的 UAIS 错误提示页"""
+    if request.method != "GET":
+        return _render_pending_bind_page(
+            request, {"error_message": "仅支持 GET 请求", "token": ""}, status=405
+        )
+    token = (request.GET.get("token") or "").strip()
+    message = "绑定请求已失效，请返回原页面重新发起绑定"
+    status = 400
+    if token:
+        try:
+            payload = signing.loads(
+                token,
+                salt=BIND_ERROR_PAGE_SALT,
+                max_age=BIND_ERROR_PAGE_TTL_SECONDS,
+            )
+        except signing.BadSignature:
+            payload = None
+        if isinstance(payload, dict) and payload.get("message"):
+            message = str(payload["message"])
+            status = 200
+    response = _render_pending_bind_page(
+        request, {"error_message": message, "token": ""}, status=status
+    )
+    response.delete_cookie(SELF_HOSTED_BIND_COOKIE_NAME, path="/")
+    return response
 
 
 @_public_json_view

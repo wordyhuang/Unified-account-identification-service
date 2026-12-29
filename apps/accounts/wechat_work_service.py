@@ -31,6 +31,7 @@ from .models import (
 )
 from .wechat_work_utils import (
     WeChatWorkAPIException,
+    get_corp_name,
     get_user_detail,
     get_user_identity,
     get_wechat_work_token,
@@ -50,6 +51,7 @@ PENDING_LOGIN_TTL_SECONDS = 600
 PENDING_BROWSER_COOKIE_NAME = "uais_wecom_pending"
 LOGIN_STATE_COOKIE_NAME = "uais_wework_login_state"
 TOKEN_EXCHANGE_TTL_SECONDS = 60
+CORP_NAME_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 
 class WeChatWorkConfigError(Exception):
@@ -98,8 +100,24 @@ def get_wechat_work_binding(tenant_id, user_id, corpid):
 
 
 SAME_CORPID_BINDING_CONFLICT_MESSAGE = (
-    "该账号在当前企业（CorpID 相同）下已绑定其他企业微信身份，请先解绑后再绑定"
+    "该账号在当前企业已绑定其他企业微信身份，请联系管理员解绑后再绑定"
 )
+IDENTITY_BOUND_OTHER_ACCOUNT_MESSAGE = (
+    "该企业微信身份已绑定其他账号，请联系管理员解绑后再绑定"
+)
+
+
+def get_wechat_work_corp_name(app, access_token):
+    """获取并缓存当前企业微信应用所属企业名称，失败时返回空字符串"""
+    corpid = (app.wechat_work_corpid or "").strip()
+    cache_key = f"wechat_work:corp_name:{app.id}:{corpid}"
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+    name = get_corp_name(access_token)
+    if name:
+        cache.set(cache_key, name, CORP_NAME_CACHE_TTL_SECONDS)
+    return name
 
 
 def wechat_work_open_id_corpid(open_id):
@@ -272,6 +290,7 @@ def pending_login_preview(pending):
             "name": detail.get("name") or pending.identity_value,
             "avatar": detail.get("avatar") or "",
             "department": detail.get("department_name") or "",
+            "corp_name": detail.get("corp_name") or "",
             "corpid": pending.corpid or (pending.app.wechat_work_corpid or ""),
         },
         "wechat_work_force_bind": bool(pending.app.wechat_work_force_bind),
@@ -814,6 +833,10 @@ def complete_wechat_work_login(
         )
 
     raw_browser_token = secrets.token_urlsafe(32) if bind_browser else None
+    corp_name = get_wechat_work_corp_name(app, access_token)
+    if corp_name:
+        detail = dict(detail or {})
+        detail["corp_name"] = corp_name
     _pending, raw_token = create_pending_wechat_login(
         app, tenant, identity_type, identity_value, corpid, detail, mobile,
         scope, login_mode, redirect_uri, client_state, flow,
@@ -910,7 +933,7 @@ def complete_pending_wechat_login_with_new_account(pending, password):
     if existing is not None:
         raise WeChatWorkLoginError(
             ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
-            "该企业微信身份已绑定其他账号，请先解绑后再绑定",
+            IDENTITY_BOUND_OTHER_ACCOUNT_MESSAGE,
             http_status=409,
         )
     _consume_pending_login(pending)
@@ -1013,7 +1036,7 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
             )
             raise WeChatWorkLoginError(
                 ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
-                "该企业微信身份已绑定其他账号，请先解绑后再绑定",
+                IDENTITY_BOUND_OTHER_ACCOUNT_MESSAGE,
                 http_status=409,
             )
         _save_social_identity_type(existing, identity_type)
@@ -1060,7 +1083,7 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
             if social.user_id != user.id:
                 raise WeChatWorkLoginError(
                     ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
-                    "该企业微信身份已绑定其他账号，请先解绑后再绑定",
+                    IDENTITY_BOUND_OTHER_ACCOUNT_MESSAGE,
                     http_status=409,
                 )
             _save_social_identity_type(social, identity_type)
