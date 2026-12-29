@@ -295,7 +295,7 @@ def pending_login_preview(pending):
             pending.tenant_id, pending.identity_value
         ),
         "wechat_work_identity": {
-            "name": detail.get("name") or pending.identity_value,
+            "name": detail.get("name") or "",
             "avatar": detail.get("avatar") or "",
             "department": detail.get("department_name") or "",
             "corp_name": detail.get("corp_name") or "",

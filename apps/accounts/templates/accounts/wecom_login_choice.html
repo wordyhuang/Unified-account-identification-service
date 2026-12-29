@@ -18,14 +18,21 @@
         .msg.show { display: block; }
         .msg.ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
         .choices { display: flex; flex-direction: column; gap: 12px; }
-        .choice { width: 100%; padding: 14px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; cursor: pointer; text-align: left; }
+        .choices.hidden { display: none; }
+        .choice {
+            width: 100%; padding: 14px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff;
+            cursor: pointer; text-align: left; transition: border-color .15s, background .15s, box-shadow .15s;
+        }
+        .choice:hover, .choice:active { border-color: #93c5fd; background: #f8fbff; }
         .choice strong { display: block; font-size: 15px; color: #1f2937; margin-bottom: 4px; }
         .choice span { font-size: 12.5px; color: #6b7280; }
-        .choice.primary { border-color: #2563eb; background: #eff6ff; }
         .panel { display: none; }
-        .panel.show { display: block; }
+        .panel.show { display: block; animation: panelIn .18s ease; }
+        @keyframes panelIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+        .panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+        .panel-title { font-size: 15px; font-weight: 600; color: #1f2937; }
         .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
-        .tab { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; font-size: 13px; }
+        .tab { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; font-size: 13px; color: #374151; }
         .tab.active { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
         .field { margin-bottom: 12px; }
         .field label { display: block; font-size: 13px; color: #374151; margin-bottom: 5px; }
@@ -35,10 +42,11 @@
         .btn:disabled { background: #93c5fd; cursor: not-allowed; }
         .btn-light { background: #fff; color: #374151; border: 1px solid #d1d5db; margin-top: 10px; }
         .hint { font-size: 12px; color: #6b7280; margin-top: 8px; line-height: 1.5; }
-        .back { background: none; border: none; color: #2563eb; cursor: pointer; font-size: 13px; margin-bottom: 12px; padding: 0; }
+        .back { background: none; border: none; color: #2563eb; cursor: pointer; font-size: 13px; padding: 0; }
         .identity { background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
         .identity-label { font-size: 12px; color: #0369a1; margin-bottom: 4px; }
         .identity-value { font-size: 14px; color: #0f172a; font-weight: 600; word-break: break-all; }
+        .identity-corp { font-size: 12px; color: #475569; margin-top: 3px; word-break: break-all; }
         .confirm { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: #374151; margin-bottom: 14px; line-height: 1.5; cursor: pointer; }
         .confirm input { margin-top: 2px; }
     </style>
@@ -51,6 +59,7 @@
     <div class="identity" id="identityBox" style="display:none">
         <div class="identity-label">待绑定的企业微信身份</div>
         <div class="identity-value" id="wwIdentity"></div>
+        <div class="identity-corp" id="wwCorp" style="display:none"></div>
     </div>
     <label class="confirm" id="confirmBox" style="display:none">
         <input type="checkbox" id="confirmBind">
@@ -58,7 +67,7 @@
     </label>
 
     <div class="choices" id="choiceView">
-        <button class="choice primary" onclick="showPanel('loginPanel')">
+        <button class="choice" onclick="showPanel('loginPanel')">
             <strong>我有账号</strong>
             <span>登录已有账号后，绑定当前企业微信身份</span>
         </button>
@@ -69,7 +78,10 @@
     </div>
 
     <div class="panel" id="loginPanel">
-        <button class="back" onclick="showPanel('choiceView')">← 返回</button>
+        <div class="panel-head">
+            <button class="back" onclick="showPanel('choiceView')">← 返回</button>
+            <span class="panel-title">登录已有账号</span>
+        </div>
         <div class="tabs">
             <button class="tab active" id="tabPassword" onclick="switchLoginTab('password')">账号密码登录</button>
             <button class="tab" id="tabSms" onclick="switchLoginTab('sms')">短信验证码登录</button>
@@ -88,7 +100,10 @@
     </div>
 
     <div class="panel" id="newPanel">
-        <button class="back" onclick="showPanel('choiceView')">← 返回</button>
+        <div class="panel-head">
+            <button class="back" onclick="showPanel('choiceView')">← 返回</button>
+            <span class="panel-title">创建新账号</span>
+        </div>
         <div class="field">
             <label>用户名</label>
             <input id="suggestedUsername" readonly>
@@ -109,7 +124,9 @@ function showMsg(text, ok) {
     el.className = "msg" + (text ? " show" : "") + (ok ? " ok" : "");
 }
 function showPanel(id) {
-    ["choiceView", "loginPanel", "newPanel"].forEach(function (pid) {
+    const isChoice = id === "choiceView";
+    document.getElementById("choiceView").classList.toggle("hidden", !isChoice);
+    ["loginPanel", "newPanel"].forEach(function (pid) {
         document.getElementById(pid).classList.toggle("show", pid === id);
     });
     showMsg("");
@@ -150,11 +167,17 @@ fetch(BASE).then(function (r) { return r.json(); }).then(function (res) {
     const data = res.data || {};
     document.getElementById("suggestedUsername").value = data.suggested_username || "";
     const identity = data.wechat_work_identity || {};
-    const parts = [identity.name || ""];
-    if (identity.department) parts.push(identity.department);
-    if (identity.corp_name) parts.push(identity.corp_name);
-    document.getElementById("wwIdentity").textContent = parts.filter(Boolean).join(" · ");
-    document.getElementById("identityBox").style.display = "block";
+    const name = (identity.name || "").trim();
+    const corpName = (identity.corp_name || "").trim();
+    if (name) {
+        document.getElementById("wwIdentity").textContent = name;
+        if (corpName) {
+            const corpEl = document.getElementById("wwCorp");
+            corpEl.textContent = corpName;
+            corpEl.style.display = "block";
+        }
+        document.getElementById("identityBox").style.display = "block";
+    }
     document.getElementById("confirmBox").style.display = "flex";
 }).catch(function () {
     showMsg("网络异常，请稍后重试");
