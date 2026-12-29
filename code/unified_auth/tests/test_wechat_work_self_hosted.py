@@ -1523,6 +1523,9 @@ class TestSelfHostedBind:
         assert social["corpid"] == CORPID
         assert data["user"]["id"] == normal_user.id
         assert User.objects.count() == user_count
+        assert data["phone_imported"] is True
+        normal_user.refresh_from_db()
+        assert normal_user.phone == "13800138000"
         record = SocialAccount.objects.get(id=social["id"])
         assert record.user_id == normal_user.id
         assert record.tenant_id == normal_user.tenant_id
@@ -1533,8 +1536,28 @@ class TestSelfHostedBind:
         assert audit.detail["already_bound"] is False
         assert audit.detail["login_mode"] == "self_hosted_bind_qr"
         assert audit.detail["app_id"] == ww_app.id
+        assert audit.detail["phone_imported"] is True
         state_record = WeChatWorkAuthState.objects.get(state=state)
         assert state_record.used_at is not None
+
+    def test_bind_can_skip_importing_wecom_phone(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        token = _user_access_token(normal_user, ww_app)
+        state, _ = _create_bind_state(api_client, ww_app, token)
+        resp = _post_signed_auth(
+            api_client, ww_app, SELF_HOSTED_BINDINGS_PATH,
+            {"code": "CODE", "state": state, "redirect_uri": REDIRECT_URI,
+             "import_phone": False},
+            token,
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        assert body["data"]["bound"] is True
+        assert body["data"]["phone_imported"] is False
+        normal_user.refresh_from_db()
+        assert not (normal_user.phone or "").strip()
 
     def test_bind_same_identity_again_returns_already_bound(
         self, api_client, ww_app, normal_user, monkeypatch

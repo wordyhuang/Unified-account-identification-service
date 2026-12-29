@@ -1469,3 +1469,125 @@ class TestBrowserBindingEntry:
         assert record.browser_token_hash == hashlib.sha256(
             morsel.value.encode("utf-8")
         ).hexdigest()
+
+
+# ==================== 绑定导入企微手机号 ====================
+
+
+class TestBindPhoneImport:
+    def _create_pending_bind(
+        self, api_client, ww_app, user, monkeypatch, mobile="13800138000"
+    ):
+        patch_wechat(
+            monkeypatch,
+            user_detail={
+                "errcode": 0, "name": "张三", "mobile": mobile, "department": [1],
+            },
+            getuserdetail={
+                "errcode": 0, "name": "张三", "mobile": mobile,
+                "department_name": "研发部",
+            },
+        )
+        state, _data, _resp = create_bind_state(api_client, ww_app, user)
+        resp = callback(api_client, state, code="CODE_BIND")
+        assert resp.status_code == 302
+        return parse_location(resp)
+
+    def test_bind_confirm_page_shows_import_phone_checked_by_default(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        _parsed, params = self._create_pending_bind(
+            api_client, ww_app, normal_user, monkeypatch
+        )
+        token = params["token"][0]
+        page = api_client.get(f"/wecom-bind/confirm?token={token}")
+        assert page.status_code == 200
+        html = page.content.decode("utf-8")
+        assert "导入企业微信手机号" in html
+        assert 'id="import-phone"' in html
+        assert "138****8000" in html
+        assert 'id="import-phone" checked' in html
+
+    def test_bind_confirm_imports_wecom_phone_by_default(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        _parsed, params = self._create_pending_bind(
+            api_client, ww_app, normal_user, monkeypatch
+        )
+        token = params["token"][0]
+        resp = post_json(
+            api_client, "/api/v1/public/wecom-bind/confirm",
+            {"token": token, "action": "confirm"},
+        )
+        body = _json(resp)
+        assert resp.status_code == 200 and body["code"] == 0, body
+        assert body["data"]["phone_imported"] is True
+        normal_user.refresh_from_db()
+        assert normal_user.phone == "13800138000"
+
+    def test_bind_confirm_skips_import_when_unchecked(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        _parsed, params = self._create_pending_bind(
+            api_client, ww_app, normal_user, monkeypatch
+        )
+        token = params["token"][0]
+        resp = post_json(
+            api_client, "/api/v1/public/wecom-bind/confirm",
+            {"token": token, "action": "confirm", "import_phone": False},
+        )
+        body = _json(resp)
+        assert resp.status_code == 200 and body["code"] == 0, body
+        assert body["data"]["phone_imported"] is False
+        normal_user.refresh_from_db()
+        assert not (normal_user.phone or "").strip()
+        assert SocialAccount.objects.filter(
+            tenant_id=normal_user.tenant_id, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+        ).exists()
+
+    def test_bind_confirm_hides_option_and_keeps_existing_phone(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        normal_user.phone = "13900001111"
+        normal_user.save(update_fields=["phone"])
+        _parsed, params = self._create_pending_bind(
+            api_client, ww_app, normal_user, monkeypatch
+        )
+        token = params["token"][0]
+        page = api_client.get(f"/wecom-bind/confirm?token={token}")
+        assert "导入企业微信手机号" not in page.content.decode("utf-8")
+        resp = post_json(
+            api_client, "/api/v1/public/wecom-bind/confirm",
+            {"token": token, "action": "confirm"},
+        )
+        body = _json(resp)
+        assert resp.status_code == 200 and body["code"] == 0, body
+        assert body["data"]["phone_imported"] is False
+        normal_user.refresh_from_db()
+        assert normal_user.phone == "13900001111"
+
+    def test_bind_confirm_skips_import_when_phone_conflicts(
+        self, api_client, ww_app, normal_user, tenant_default, monkeypatch
+    ):
+        User.objects.create_user(
+            tenant=tenant_default, username="phone_owner", password="test1234",
+            phone="13800138000",
+        )
+        _parsed, params = self._create_pending_bind(
+            api_client, ww_app, normal_user, monkeypatch
+        )
+        token = params["token"][0]
+        resp = post_json(
+            api_client, "/api/v1/public/wecom-bind/confirm",
+            {"token": token, "action": "confirm"},
+        )
+        body = _json(resp)
+        assert resp.status_code == 200 and body["code"] == 0, body
+        assert body["data"]["phone_imported"] is False
+        normal_user.refresh_from_db()
+        assert not (normal_user.phone or "").strip()
+        assert SocialAccount.objects.filter(
+            tenant_id=tenant_default.id, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+        ).exists()

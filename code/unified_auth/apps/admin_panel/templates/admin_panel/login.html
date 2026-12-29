@@ -6,62 +6,376 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>登录 · 统一账号识别服务管理后台</title>
   <link rel="icon" href="{% static 'admin_panel/img/favicon.ico' %}">
-  <link rel="stylesheet" href="{% static 'admin_panel/vendor/element-plus/index.css' %}">
   <style>
-    html, body { height: 100%; margin: 0; padding: 0; }
-    #app {
-      height: 100vh; display: flex; align-items: center; justify-content: center;
-      background: linear-gradient(135deg, #1f2d3d 0%, #2b4b6f 100%);
+    :root {
+      --brand: #2C4159;
+      --brand-hover: #1F3146;
+      --brand-soft: #3B6EA5;
+      --ink: #15202F;
+      --ink-2: #4B5B70;
+      --ink-3: #8A97A8;
+      --line: #E4E9F0;
+      --surface: #FFFFFF;
+      --surface-2: #F6F8FB;
+      --danger: #B42318;
+      --danger-bg: #FEF3F2;
+      --radius: 20px;
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      background: #0A1626;
+      overflow-x: hidden;
     }
     [v-cloak] { display: none; }
-    .login-card { width: 400px; }
-    .login-logo { display: block; margin: 4px auto 16px; height: 48px; }
-    .login-title { text-align: center; margin: 0 0 8px; font-size: 22px; }
-    .login-sub { text-align: center; color: #909399; margin: 0 0 24px; font-size: 13px; }
-    .login-btn { width: 100%; }
-    .tenant-tip { margin-bottom: 14px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.5; }
-    .tenant-group { display: flex; flex-direction: column; gap: 8px; width: 100%; }
-    .tenant-option.el-radio { width: 100%; height: 44px; margin: 0; }
-    .tenant-option .el-radio__label { font-size: 14px; }
-    .tenant-option.is-checked { background: var(--el-color-primary-light-9); }
-    .login-signup { text-align: center; margin-top: 4px; font-size: 13px; color: #909399; }
-    .login-signup a { color: #409eff; text-decoration: none; }
+
+    /* ---------- 背景层 ---------- */
+    .bg-layer {
+      position: fixed; inset: 0; z-index: 0;
+      background-image:
+        linear-gradient(92deg, rgba(7, 15, 27, 0.94) 0%, rgba(8, 19, 34, 0.86) 38%, rgba(10, 24, 42, 0.62) 72%, rgba(10, 22, 39, 0.78) 100%),
+        url("{% static 'admin_panel/img/login-bg.jpg' %}");
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+    }
+    /* 备选背景图：页面加载时由脚本在两张之间随机轮换 */
+    html.bg-alt .bg-layer {
+      background-image:
+        linear-gradient(92deg, rgba(7, 15, 27, 0.94) 0%, rgba(8, 19, 34, 0.86) 38%, rgba(10, 24, 42, 0.62) 72%, rgba(10, 22, 39, 0.78) 100%),
+        url("{% static 'admin_panel/img/login-bg-alt.jpg' %}");
+    }
+    .bg-layer::after {
+      content: ""; position: absolute; inset: 0;
+      background: radial-gradient(900px 600px at 78% 28%, rgba(59, 110, 165, 0.14), transparent 70%);
+      pointer-events: none;
+    }
+
+    /* ---------- 整体布局 ---------- */
+    .shell {
+      position: relative; z-index: 1;
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(440px, 0.88fr);
+      align-items: stretch;
+    }
+
+    /* ---------- 左侧品牌叙事 ---------- */
+    .story {
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 48px clamp(48px, 6.5vw, 108px) 40px;
+      color: #F4F7FB;
+    }
+    .brand-lockup { display: flex; align-items: center; gap: 22px; animation: rise 0.7s var(--ease) both; }
+    .brand-logo { height: 42px; width: auto; display: block; }
+    .brand-divider { width: 1px; height: 28px; background: rgba(255, 255, 255, 0.22); }
+    .brand-desc { font-size: 12px; letter-spacing: 0.14em; line-height: 1.5; color: rgba(235, 243, 252, 0.66); text-transform: uppercase; }
+    .hero { max-width: 620px; margin: auto 0; padding: 40px 0; animation: rise 0.8s 0.08s var(--ease) both; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 10px;
+      font-size: 11px; letter-spacing: 0.18em;
+      color: rgba(220, 233, 248, 0.72); text-transform: uppercase; margin-bottom: 26px;
+    }
+    .eyebrow::before { content: ""; width: 24px; height: 1px; background: rgba(220, 233, 248, 0.55); }
+    .hero h1 {
+      margin: 0 0 20px;
+      font-size: clamp(34px, 3.6vw, 52px);
+      line-height: 1.22; font-weight: 600; letter-spacing: -0.025em; color: #FFFFFF;
+    }
+    .hero h1 span { color: rgba(255, 255, 255, 0.52); display: block; font-weight: 300; }
+    .hero p { margin: 0 0 44px; font-size: 15px; line-height: 1.85; color: rgba(226, 236, 248, 0.72); max-width: 46ch; }
+    .features { border-top: 1px solid rgba(255, 255, 255, 0.13); }
+    .feature {
+      display: grid; grid-template-columns: 28px 1fr; gap: 16px;
+      padding: 18px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    }
+    .feature svg { width: 18px; height: 18px; margin-top: 2px; stroke: rgba(226, 236, 248, 0.65); }
+    .feature strong { display: block; font-size: 14px; font-weight: 500; color: #F4F7FB; margin-bottom: 4px; }
+    .feature small { display: block; font-size: 12.5px; color: rgba(226, 236, 248, 0.52); line-height: 1.6; }
+    .story-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      font-size: 12px; color: rgba(226, 236, 248, 0.45); flex-wrap: wrap;
+    }
+    .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+    .chip {
+      font-size: 11px; letter-spacing: 0.04em; padding: 5px 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 999px;
+      color: rgba(232, 240, 250, 0.72);
+    }
+
+    /* ---------- 右侧登录卡片 ---------- */
+    .panel { display: flex; align-items: center; justify-content: center; padding: 40px clamp(24px, 4vw, 64px); }
+    .panel-inner { width: 100%; max-width: 436px; }
+    .mobile-brand { display: none; }
+    .card {
+      width: 100%; max-width: 436px;
+      background: rgba(255, 255, 255, 0.975);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      border-radius: var(--radius);
+      box-shadow: 0 32px 80px rgba(3, 10, 20, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      padding: 36px 38px 30px;
+      animation: rise 0.85s 0.15s var(--ease) both;
+    }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 26px; }
+    .tenant-pill {
+      display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+      font-size: 12px; color: var(--ink-2); background: var(--surface-2);
+      border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px;
+    }
+    .tenant-pill .dot {
+      width: 6px; height: 6px; border-radius: 50%; flex: none;
+      background: #2E8B57; box-shadow: 0 0 0 3px rgba(46, 139, 87, 0.12);
+    }
+    .tenant-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .env-tag { font-size: 11px; letter-spacing: 0.04em; color: var(--ink-3); white-space: nowrap; }
+    .card h2 { margin: 0 0 6px; font-size: 25px; font-weight: 600; letter-spacing: -0.02em; }
+    .card-sub { margin: 0 0 26px; font-size: 13px; color: var(--ink-3); line-height: 1.6; }
+
+    .alert {
+      display: none; align-items: flex-start; gap: 8px;
+      padding: 10px 12px; margin-bottom: 16px; border-radius: 10px;
+      background: var(--danger-bg); border: 1px solid #FECDCA;
+      color: var(--danger); font-size: 12.5px; line-height: 1.5;
+    }
+    .alert.show { display: flex; }
+    .alert svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+
+    .field { margin-bottom: 16px; }
+    .field label { display: block; font-size: 12.5px; font-weight: 500; color: var(--ink); margin-bottom: 7px; }
+    .input-wrap { position: relative; }
+    .input-wrap .lead {
+      position: absolute; left: 13px; top: 50%; transform: translateY(-50%);
+      width: 16px; height: 16px; stroke: var(--ink-3); pointer-events: none;
+    }
+    .field input[type="text"], .field input[type="password"] {
+      width: 100%; height: 44px; border: 1px solid #D8E0EA; border-radius: 10px;
+      background: #FFFFFF; color: var(--ink); font: inherit; font-size: 14px;
+      padding: 0 14px 0 40px; transition: border-color 0.18s, box-shadow 0.18s;
+    }
+    .field input::placeholder { color: #A7B2C0; }
+    .field input:hover { border-color: #B7C4D4; }
+    .field input:focus { outline: none; border-color: var(--brand-soft); box-shadow: 0 0 0 3px rgba(59, 110, 165, 0.12); }
+    .field input.invalid { border-color: var(--danger); background: var(--danger-bg); }
+    .toggle-pwd {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+      width: 34px; height: 34px; display: grid; place-items: center;
+      border: 0; background: transparent; color: var(--ink-3); cursor: pointer; border-radius: 8px;
+    }
+    .toggle-pwd:hover { color: var(--ink); background: var(--surface-2); }
+    .toggle-pwd svg { width: 17px; height: 17px; }
+
+    .primary-btn {
+      width: 100%; height: 46px; border: 0; border-radius: 10px;
+      background: var(--brand); color: #FFFFFF;
+      font: inherit; font-size: 15px; font-weight: 500; letter-spacing: 0.06em;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      transition: background 0.2s, transform 0.15s, box-shadow 0.2s;
+      box-shadow: 0 6px 16px rgba(44, 65, 89, 0.22);
+    }
+    .primary-btn:hover:not(:disabled) { background: var(--brand-hover); box-shadow: 0 8px 20px rgba(44, 65, 89, 0.28); }
+    .primary-btn:active:not(:disabled) { transform: scale(0.985); }
+    .primary-btn:disabled { opacity: 0.72; cursor: not-allowed; }
+    .spinner {
+      width: 15px; height: 15px; border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #FFFFFF; border-radius: 50%; animation: spin 0.7s linear infinite;
+    }
+
+    .card-foot {
+      margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 12.5px; color: var(--ink-3); flex-wrap: wrap;
+    }
+    .link { color: var(--brand-soft); text-decoration: none; font-size: 12.5px; }
+    .link:hover { text-decoration: underline; }
+
+    /* ---------- 多租户选择弹窗 ---------- */
+    .modal-mask {
+      position: fixed; inset: 0; z-index: 40;
+      background: rgba(6, 14, 26, 0.62); backdrop-filter: blur(4px);
+      display: none; align-items: center; justify-content: center; padding: 20px;
+    }
+    .modal-mask.show { display: flex; animation: fade 0.2s var(--ease) both; }
+    .modal {
+      width: 100%; max-width: 420px; background: #FFFFFF; border-radius: 16px;
+      padding: 28px; box-shadow: 0 28px 64px rgba(4, 12, 24, 0.4);
+      animation: rise 0.28s var(--ease) both;
+    }
+    .modal h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+    .modal p { margin: 0 0 18px; font-size: 13px; color: var(--ink-2); line-height: 1.6; }
+    .tenant-list { display: grid; gap: 10px; margin-bottom: 22px; max-height: 260px; overflow-y: auto; }
+    .tenant-opt {
+      display: flex; align-items: center; gap: 12px; padding: 13px 14px;
+      border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+      transition: border-color 0.18s, background 0.18s;
+    }
+    .tenant-opt:hover { border-color: #B7C4D4; background: var(--surface-2); }
+    .tenant-opt.active { border-color: var(--brand-soft); background: #EDF2F8; }
+    .tenant-opt input { width: 16px; height: 16px; accent-color: var(--brand); margin: 0; }
+    .tenant-opt strong { display: block; font-size: 13.5px; font-weight: 500; }
+    .modal-actions { display: grid; grid-template-columns: 1fr 1.3fr; gap: 10px; }
+    .ghost-btn {
+      height: 42px; border: 1px solid var(--line); border-radius: 10px;
+      background: #FFFFFF; color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer;
+    }
+    .ghost-btn:hover { background: var(--surface-2); }
+    .modal-actions .primary-btn { height: 42px; font-size: 14px; letter-spacing: 0; }
+
+    .toggle-pwd:focus-visible, .primary-btn:focus-visible, .ghost-btn:focus-visible, .link:focus-visible {
+      outline: 2px solid var(--brand-soft); outline-offset: 2px;
+    }
+    @keyframes rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    @media (max-width: 980px) {
+      .shell { grid-template-columns: 1fr; }
+      .story { display: none; }
+      .mobile-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; justify-content: center; }
+      .mobile-brand img { height: 34px; }
+      .panel { padding: 28px 18px 60px; align-items: center; }
+      .card { padding: 30px 24px 24px; }
+    }
+    @media (max-width: 420px) {
+      .card { padding: 26px 20px 22px; }
+      .card h2 { font-size: 22px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    }
   </style>
+  <script>
+    // 登录背景图在两张之间随机轮换；同一会话内刷新时避免连续重复同一张
+    (function () {
+      var pick = 'a';
+      try {
+        var last = sessionStorage.getItem('admin_login_bg');
+        pick = Math.random() < 0.5 ? 'a' : 'b';
+        if (last && pick === last) pick = last === 'a' ? 'b' : 'a';
+        sessionStorage.setItem('admin_login_bg', pick);
+      } catch (e) {
+        pick = Math.random() < 0.5 ? 'a' : 'b';
+      }
+      if (pick === 'b') document.documentElement.classList.add('bg-alt');
+    })();
+  </script>
 </head>
 <body>
-  <div id="app">
-    <el-card v-cloak class="login-card">
-      <img class="login-logo" src="{% static 'admin_panel/img/logo-word.png' %}" alt="UAIS">
-      <h1 class="login-title">统一账号识别服务</h1>
-      <p class="login-sub">管理后台登录</p>
-      <el-form ref="formRef" :model="form" :rules="rules" size="large" @keyup.enter="onSubmit">
-        <el-form-item prop="username">
-          <el-input v-model="form.username" placeholder="用户名" prefix-icon="User" autofocus></el-input>
-        </el-form-item>
-        <el-form-item prop="password">
-          <el-input v-model="form.password" type="password" placeholder="密码" prefix-icon="Lock" show-password></el-input>
-        </el-form-item>
-        <el-form-item>
-          <el-button class="login-btn" type="primary" :loading="loading" @click="onSubmit">登 录</el-button>
-        </el-form-item>
-      </el-form>
-      <div v-if="signupEnabled" class="login-signup">还没有账号？<a href="/signup">免费注册</a></div>
-    </el-card>
+  <div class="bg-layer"></div>
 
-    <!-- 同名用户分属多个租户时，由用户选择要登录的租户 -->
-    <el-dialog v-model="tenantVisible" title="选择租户" width="420px" :close-on-click-modal="false">
-      <div class="tenant-tip">该用户名在多个租户中存在，请选择要登录的租户</div>
-      <el-radio-group v-model="selectedTenantId" class="tenant-group">
-        <el-radio v-for="t in tenantOptions" :key="t.tenant_id" :value="t.tenant_id" border class="tenant-option">
-          [[ t.tenant_name ]]
-        </el-radio>
-      </el-radio-group>
-      <template #footer>
-        <el-button @click="onTenantCancel">取消</el-button>
-        <el-button type="primary" :loading="loading" :disabled="!selectedTenantId" @click="onTenantConfirm">进入</el-button>
-      </template>
-    </el-dialog>
-  </div>
+  <main class="shell" id="app" v-cloak>
+    <!-- 左侧品牌叙事 -->
+    <section class="story">
+      <div class="brand-lockup">
+        <img class="brand-logo" src="{% static 'admin_panel/img/logo-word-white.png' %}" alt="UAIS">
+        <div class="brand-divider"></div>
+        <div class="brand-desc">Unified Account<br>Identification Service</div>
+      </div>
+
+      <div class="hero">
+        <div class="eyebrow">Enterprise Identity · 统一身份认证</div>
+        <h1>一个身份，<span>贯通所有企业应用</span></h1>
+        <p>面向中小企业的多租户统一账号识别服务。集中管理身份、权限与组织架构，以一套认证体系支撑全部业务系统，支持私有化部署。</p>
+        <div class="features">
+          <div class="feature">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <div><strong>多租户数据隔离</strong><small>独立数据空间与租户级品牌外观，同名账号可按租户精确分流。</small></div>
+          </div>
+          <div class="feature">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6c0 5 3.4 9.2 8 11 4.6-1.8 8-6 8-11V5l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+            <div><strong>全方式统一认证</strong><small>密码、短信验证码、企业微信扫码与 OAuth 授权，一致的安全策略。</small></div>
+          </div>
+          <div class="feature">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+            <div><strong>全量操作审计</strong><small>登录趋势、账号变更与接口调用留痕，满足企业合规追溯要求。</small></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="story-foot">
+        <div class="chips">
+          <span class="chip">JWT</span><span class="chip">RBAC</span><span class="chip">字段加密</span><span class="chip">私有化部署</span>
+        </div>
+        <span>© 2026 UAIS · 统一账号识别服务</span>
+      </div>
+    </section>
+
+    <!-- 右侧登录卡片 -->
+    <section class="panel">
+      <div class="panel-inner">
+        <div class="mobile-brand">
+          <img src="{% static 'admin_panel/img/logo-word-white.png' %}" alt="UAIS">
+        </div>
+        <div class="card">
+          <div class="card-top">
+            <div class="tenant-pill"><i class="dot"></i><span>统一账号识别服务</span></div>
+            <span class="env-tag">管理后台</span>
+          </div>
+          <h2>登录 UAIS</h2>
+          <p class="card-sub">使用企业统一账号进入身份与权限管理中心</p>
+
+          <div class="alert" :class="{ show: !!alertMsg }" role="alert" aria-live="polite">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v5M12 16h.01"/></svg>
+            <span>[[ alertMsg ]]</span>
+          </div>
+
+          <form @submit.prevent="onSubmit" novalidate>
+            <div class="field">
+              <label for="username">用户名</label>
+              <div class="input-wrap">
+                <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+                <input id="username" ref="usernameInput" v-model.trim="form.username" :class="{ invalid: fieldError === 'username' }"
+                       type="text" placeholder="用户名" autocomplete="username" autofocus>
+              </div>
+            </div>
+            <div class="field">
+              <label for="password">登录密码</label>
+              <div class="input-wrap">
+                <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                <input id="password" v-model="form.password" :class="{ invalid: fieldError === 'password' }"
+                       :type="showPassword ? 'text' : 'password'" placeholder="密码" autocomplete="current-password">
+                <button type="button" class="toggle-pwd" @click="showPassword = !showPassword" aria-label="显示或隐藏密码">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+            <button class="primary-btn login-btn" type="submit" :disabled="loading">
+              <span v-if="loading" class="spinner"></span>[[ loading ? '正在验证身份…' : '登 录' ]]
+            </button>
+          </form>
+
+          <div v-if="signupEnabled" class="card-foot">
+            <span>还没有账号？<a class="link" href="/signup">免费注册</a></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 同名用户分属多个租户时，由用户选择要登录的租户（需位于 #app 内由 Vue 接管渲染） -->
+    <div class="modal-mask" :class="{ show: tenantVisible }" @click.self="onTenantCancel">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="tenantTitle">
+        <h3 id="tenantTitle">选择要登录的租户</h3>
+        <p>该用户名在多个租户中存在，请选择本次要进入的工作空间。</p>
+        <div class="tenant-list">
+          <label v-for="t in tenantOptions" :key="t.tenant_id" class="tenant-opt" :class="{ active: selectedTenantId === t.tenant_id }">
+            <input type="radio" name="tenant" :value="t.tenant_id" v-model="selectedTenantId">
+            <div><strong>[[ t.tenant_name ]]</strong></div>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="ghost-btn" @click="onTenantCancel">取消</button>
+          <button type="button" class="primary-btn" :disabled="loading || !selectedTenantId" @click="onTenantConfirm">
+            <span v-if="loading" class="spinner"></span>[[ loading ? '正在进入…' : '进入所选租户' ]]
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+
   <script src="{% static 'admin_panel/vendor/vue/vue.global.prod.js' %}"></script>
   <script src="{% static 'admin_panel/vendor/element-plus/index.full.min.js' %}"></script>
   <script src="{% static 'admin_panel/vendor/element-plus/zh-cn.min.js' %}"></script>
@@ -82,6 +396,8 @@
           : '/admin-panel/dashboard/';
         return;
       }
+
+      var appVm = null;
       var app = Vue.createApp({
         delimiters: ['[[', ']]'],
         data: function () {
@@ -89,14 +405,21 @@
             loading: false,
             signupEnabled: false,
             form: { username: '', password: '' },
+            showPassword: false,
+            alertMsg: '',
+            fieldError: '',
             tenantVisible: false,
             tenantOptions: [],
-            selectedTenantId: null,
-            rules: {
-              username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-              password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
-            }
+            selectedTenantId: null
           };
+        },
+        watch: {
+          'form.username': function () {
+            if (this.fieldError === 'username') { this.fieldError = ''; this.alertMsg = ''; }
+          },
+          'form.password': function () {
+            if (this.fieldError === 'password') { this.fieldError = ''; this.alertMsg = ''; }
+          }
         },
         mounted: function () {
           var self = this;
@@ -110,11 +433,21 @@
         },
         methods: {
           onSubmit: function () {
-            var self = this;
-            this.$refs.formRef.validate(function (valid) {
-              if (!valid) return;
-              self.submitLogin();
-            });
+            if (this.loading) return;
+            this.alertMsg = '';
+            this.fieldError = '';
+            if (!this.form.username) {
+              this.fieldError = 'username';
+              this.alertMsg = '请输入用户名';
+              if (this.$refs.usernameInput) this.$refs.usernameInput.focus();
+              return;
+            }
+            if (!this.form.password) {
+              this.fieldError = 'password';
+              this.alertMsg = '请输入登录密码';
+              return;
+            }
+            this.submitLogin();
           },
           /** 执行登录；tenantId 仅在同名用户选择租户后传入 */
           submitLogin: function (tenantId) {
@@ -150,7 +483,7 @@
                 self.selectedTenantId = tenants[0].tenant_id;
                 self.tenantVisible = true;
               } else if (!AdminAuth.isTokenError(res.code)) {
-                ElementPlus.ElMessage.error(res.message || '登录失败');
+                self.alertMsg = res.message || '登录失败';
               }
             }).catch(function () {
               // HTTP 异常（登录失败返回 400/403）由下方 apiException 监听统一提示
@@ -158,27 +491,31 @@
             });
           },
           onTenantConfirm: function () {
-            if (!this.selectedTenantId) return;
+            if (!this.selectedTenantId || this.loading) return;
             this.submitLogin(this.selectedTenantId);
           },
           onTenantCancel: function () {
+            if (this.loading) return;
             this.tenantVisible = false;
             this.tenantOptions = [];
             this.selectedTenantId = null;
           }
         }
       });
-      // 登录失败（HTTP 400/401/403）时全局 exception.showTips=false，此处提取后端 message 弹出
+      // 登录失败（HTTP 400/401/403）时全局 exception.showTips=false，此处提取后端 message 展示
       WorkDesktop.request.on(function (evt) {
         if (evt.type !== 'apiException') return;
         var data = evt.error && evt.error.response && evt.error.response.data;
-        ElementPlus.ElMessage.error((data && data.message) || '网络异常，请稍后重试');
+        var msg = (data && data.message) || '网络异常，请稍后重试';
+        if (appVm) {
+          appVm.loading = false;
+          appVm.alertMsg = msg;
+        } else {
+          ElementPlus.ElMessage.error(msg);
+        }
       });
       app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
-      Object.keys(ElementPlusIconsVue).forEach(function (name) {
-        app.component(name, ElementPlusIconsVue[name]);
-      });
-      app.mount('#app');
+      appVm = app.mount('#app');
     })();
   </script>
 </body>

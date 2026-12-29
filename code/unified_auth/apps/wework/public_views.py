@@ -30,6 +30,7 @@ from apps.accounts.wechat_work_service import (
     WeChatWorkConfigError,
     WeChatWorkLoginError,
     app_config_complete,
+    attach_wechat_work_mobile,
     complete_wechat_work_bind,
     consume_login_exchange_code,
     find_same_corpid_binding_conflict,
@@ -741,6 +742,8 @@ def _handle_bind_callback(request, app, tenant, state_record):
         if corp_name:
             identity = dict(identity)
             identity["corp_name"] = corp_name
+        if not (user.phone or "").strip():
+            identity = attach_wechat_work_mobile(identity, access_token)
         _pending_bind, raw_token = _create_pending_bind(
             app, tenant, user, state_record, identity
         )
@@ -966,6 +969,8 @@ def _handle_bind_callback_json(request, app, tenant, state_record, user, body):
         if corp_name:
             identity = dict(identity)
             identity["corp_name"] = corp_name
+        if not (user.phone or "").strip():
+            identity = attach_wechat_work_mobile(identity, access_token)
         _pending_bind, raw_token = _create_pending_bind(
             app, tenant, user, state_record, identity
         )
@@ -1309,6 +1314,15 @@ def _mask_display(value):
     return text[:2] + "***" + text[-2:]
 
 
+def _mask_phone(value):
+    phone = str(value or "").strip()
+    if not phone:
+        return ""
+    if len(phone) >= 7:
+        return f"{phone[:3]}****{phone[-4:]}"
+    return "****"
+
+
 def _pending_bind_identity_display(identity):
     identity = identity or {}
     for key in ("userid", "open_userid", "openid"):
@@ -1442,6 +1456,10 @@ def bind_confirm_page(request):
     account_display = _mask_display(
         record.user.username or getattr(record.user, "nickname", "") or record.user_id
     )
+    wecom_mobile = str((record.identity or {}).get("mobile") or "").strip()
+    can_import_phone = bool(
+        not (record.user.phone or "").strip() and wecom_mobile
+    )
     context = {
         "token": token,
         "error_message": "",
@@ -1451,6 +1469,8 @@ def bind_confirm_page(request):
         "identity_display": identity_display or "（未知身份）",
         "corp_name": (record.identity or {}).get("corp_name") or "",
         "account_display": account_display,
+        "can_import_phone": can_import_phone,
+        "wecom_phone_masked": _mask_phone(wecom_mobile),
     }
     return _render_pending_bind_page(request, context)
 
@@ -1509,6 +1529,11 @@ def public_bind_confirm(request):
         return wework_views._error_response(
             ErrorCode.PARAM_INVALID, "参数格式错误: action", status=400
         )
+    import_phone = body.get("import_phone", True)
+    if not isinstance(import_phone, bool):
+        return wework_views._error_response(
+            ErrorCode.PARAM_INVALID, "参数格式错误: import_phone", status=400
+        )
     record = _consume_pending_bind(token.strip())
     if record is None:
         debug_log(
@@ -1553,6 +1578,7 @@ def public_bind_confirm(request):
         result = complete_wechat_work_bind(
             record.app, record.tenant, record.user,
             record.identity or {}, record.scope, record.login_mode,
+            import_phone=import_phone,
         )
     except WeChatWorkLoginError as exc:
         debug_log(

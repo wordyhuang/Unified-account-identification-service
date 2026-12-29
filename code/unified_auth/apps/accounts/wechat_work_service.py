@@ -295,7 +295,7 @@ def pending_login_preview(pending):
             pending.tenant_id, pending.identity_value
         ),
         "wechat_work_identity": {
-            "name": detail.get("name") or pending.identity_value,
+            "name": detail.get("name") or "",
             "avatar": detail.get("avatar") or "",
             "department": detail.get("department_name") or "",
             "corp_name": detail.get("corp_name") or "",
@@ -475,6 +475,26 @@ def get_identity_with_retry(app, code):
         else:
             raise
     return identity, access_token
+
+
+def attach_wechat_work_mobile(identity, access_token):
+    """为内部成员身份补充企微手机号；获取失败静默降级，不阻断绑定"""
+    identity = dict(identity or {})
+    if str(identity.get("mobile") or "").strip():
+        return identity
+    try:
+        identity_type, identity_value = resolve_identity(identity)
+    except WeChatWorkAPIException:
+        return identity
+    if identity_type != "internal" or not access_token:
+        return identity
+    detail = get_user_detail(
+        access_token, identity_value, identity.get("user_ticket")
+    ) or {}
+    mobile = str(detail.get("mobile") or "").strip()
+    if mobile:
+        identity["mobile"] = mobile
+    return identity
 
 
 def resolve_identity(identity):
@@ -909,6 +929,8 @@ def complete_pending_wechat_login_for_user(pending, user):
     """已确认 UAIS 用户身份（密码或短信验证通过）后完成绑定与登录"""
     get_pending_login_for_update(pending)
     identity = _pending_identity(pending)
+    if pending.mobile:
+        identity["mobile"] = pending.mobile
     _consume_pending_login(pending)
     try:
         complete_wechat_work_bind(
@@ -1022,7 +1044,39 @@ def write_social_binding_audit(
         logger.warning("写入社交绑定审计日志失败: %s", type(exc).__name__)
 
 
-def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
+def _import_wechat_work_phone(tenant_id, user, identity, import_phone):
+    """账号未填写手机号时，按需将企微手机号导入为账号手机号"""
+    if not import_phone or (user.phone or "").strip():
+        return False
+    mobile = str((identity or {}).get("mobile") or "").strip()
+    if not mobile:
+        return False
+    conflict = (
+        User.objects.filter(tenant_id=tenant_id, phone=mobile)
+        .exclude(pk=user.pk)
+        .exists()
+    )
+    if conflict:
+        logger.warning(
+            "企微绑定导入手机号跳过: tenant_id=%s user_id=%s reason=手机号已被同租户其他账号使用",
+            tenant_id, user.id,
+        )
+        return False
+    try:
+        User.objects.filter(pk=user.pk).update(phone=mobile)
+    except IntegrityError:
+        logger.warning(
+            "企微绑定导入手机号失败: tenant_id=%s user_id=%s reason=手机号唯一约束冲突",
+            tenant_id, user.id,
+        )
+        return False
+    user.phone = mobile
+    return True
+
+
+def complete_wechat_work_bind(
+    app, tenant, user, identity, scope, login_mode, import_phone=True
+):
     """将企业微信身份显式绑定到当前已登录用户，不创建用户、不签发 Token"""
     corpid = (app.wechat_work_corpid or "").strip()
     identity_type, identity_value = resolve_identity(identity)
@@ -1099,10 +1153,13 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
         else:
             already_bound = False
 
+    phone_imported = _import_wechat_work_phone(
+        tenant.id, user, identity, import_phone
+    )
     debug_log(
         logger,
-        "[企微调试] 绑定完成 app_key=%s user_id=%s already_bound=%s",
-        app.app_key, user.id, already_bound,
+        "[企微调试] 绑定完成 app_key=%s user_id=%s already_bound=%s phone_imported=%s",
+        app.app_key, user.id, already_bound, phone_imported,
     )
     write_social_binding_audit(
         tenant.id, user.id, user.nickname or user.username,
@@ -1113,11 +1170,13 @@ def complete_wechat_work_bind(app, tenant, user, identity, scope, login_mode):
             "login_mode": login_mode,
             "app_id": app.id,
             "app_key": app.app_key,
+            "phone_imported": phone_imported,
         },
     )
     return {
         "bound": True,
         "already_bound": already_bound,
+        "phone_imported": phone_imported,
         "social_account": serialize_social_account(social),
         "user": {
             "id": user.id,

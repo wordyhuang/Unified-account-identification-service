@@ -10,6 +10,7 @@ from apps.accounts.wechat_work_service import (
     WeChatWorkConfigError,
     WeChatWorkLoginError,
     app_config_complete,
+    attach_wechat_work_mobile,
     complete_wechat_work_bind,
     complete_wechat_work_login,
     get_identity_with_retry,
@@ -519,6 +520,11 @@ def _bindings_impl(request):
 
     code = body["code"]
     state = body["state"]
+    import_phone = body.get("import_phone", True)
+    if not isinstance(import_phone, bool):
+        return _error_response(
+            ErrorCode.PARAM_INVALID, "参数格式错误: import_phone", status=400
+        )
     debug_log(
         logger,
         "[企微调试] 自托管绑定换取收到参数 app_key=%s user_id=%s params=%s",
@@ -589,9 +595,12 @@ def _bindings_impl(request):
         app.app_key, user.id, login_mode, state_record.redirect_uri,
     )
     try:
-        identity, _access_token = get_identity_with_retry(app, code)
+        identity, access_token = get_identity_with_retry(app, code)
+        if import_phone and not (user.phone or "").strip():
+            identity = attach_wechat_work_mobile(identity, access_token)
         result = complete_wechat_work_bind(
-            app, tenant, user, identity, scope, login_mode
+            app, tenant, user, identity, scope, login_mode,
+            import_phone=import_phone,
         )
     except WeChatWorkLoginError as exc:
         debug_log(

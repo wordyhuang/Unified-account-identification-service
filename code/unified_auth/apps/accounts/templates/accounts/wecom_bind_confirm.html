@@ -14,6 +14,9 @@
     .row .label { color: #646a73; flex: 0 0 auto; }
     .row .value { font-weight: 600; word-break: break-all; text-align: right; }
     .notice { margin: 18px 0 0; padding: 12px 14px; background: #fff7e6; border: 1px solid #ffd591; border-radius: 8px; color: #8c4a00; font-size: 13px; line-height: 1.6; }
+    .check-option { display: flex; align-items: flex-start; gap: 8px; margin: 16px 0 0; font-size: 14px; color: #1f2329; line-height: 1.5; cursor: pointer; }
+    .check-option input { margin-top: 2px; }
+    .check-hint { margin: 6px 0 0; font-size: 12.5px; color: #646a73; line-height: 1.5; }
     .error { margin: 0 0 16px; padding: 12px 14px; background: #fff1f0; border: 1px solid #ffccc7; border-radius: 8px; color: #cf1322; font-size: 14px; }
     .actions { display: flex; gap: 12px; margin-top: 24px; }
     button { flex: 1; height: 40px; border-radius: 8px; font-size: 15px; cursor: pointer; border: 1px solid #d0d3d6; background: #fff; color: #1f2329; }
@@ -37,6 +40,13 @@
       <div class="row"><span class="label">{{ identity_label }}</span><span class="value">{{ identity_display }}</span></div>
       <div class="row"><span class="label">绑定账号</span><span class="value">{{ account_display }}</span></div>
       <div class="notice">确认后，该企业微信身份将绑定到上述账号，并可用于登录该账号。请勿在他人引导下确认。</div>
+      {% if can_import_phone %}
+      <label class="check-option" for="import-phone">
+        <input type="checkbox" id="import-phone" checked>
+        <span>导入企业微信手机号{% if wecom_phone_masked %}（{{ wecom_phone_masked }}）{% endif %}</span>
+      </label>
+      <p class="check-hint">当前账号未填写手机号，确认绑定后将导入该手机号；取消勾选则不导入。</p>
+      {% endif %}
       <div class="error" id="error-box" style="display:none;"></div>
       <p class="desc" id="error-hint" style="display:none;margin-top:12px;margin-bottom:0;">如需解绑企业微信，请联系管理员；处理后请返回原页面重新发起绑定。</p>
       <div class="actions">
@@ -54,6 +64,7 @@
       var errorHint = document.getElementById("error-hint");
       var confirmBtn = document.getElementById("confirm-btn");
       var cancelBtn = document.getElementById("cancel-btn");
+      var importPhone = document.getElementById("import-phone");
       function showError(message, showHint) {
         errorBox.textContent = message || "操作失败，请稍后重试";
         errorBox.style.display = "block";
@@ -68,7 +79,11 @@
         fetch("/api/v1/public/wecom-bind/confirm", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: TOKEN, action: action })
+          body: JSON.stringify({
+            token: TOKEN,
+            action: action,
+            import_phone: importPhone ? !!importPhone.checked : true
+          })
         }).then(function (response) {
           return response.json();
         }).then(function (body) {

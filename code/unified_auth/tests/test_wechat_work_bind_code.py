@@ -196,6 +196,68 @@ class TestWechatWorkBindCodeAdmin:
         assert resp.status_code == 404
         assert _json(resp)["code"] == -10101
 
+    def test_create_single_rejects_user_already_bound(
+        self, api_client, staff_auth_headers, tenant_default, ww_app, normal_user
+    ):
+        SocialAccount.objects.create(
+            tenant=tenant_default,
+            user=normal_user,
+            provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+            identity_type="internal",
+        )
+        resp = api_client.post(
+            ADMIN_API,
+            {"mode": "single", "user_id": normal_user.id, "app_id": ww_app.id},
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 400
+        body = _json(resp)
+        assert body["code"] == -10602
+        assert normal_user.username in body["message"]
+        assert "已绑定" in body["message"]
+        assert not WeChatWorkBindCode.objects.filter(
+            tenant=tenant_default, user=normal_user
+        ).exists()
+
+    def test_create_single_allows_user_bound_other_corp(
+        self, api_client, staff_auth_headers, tenant_default, ww_app, normal_user
+    ):
+        SocialAccount.objects.create(
+            tenant=tenant_default,
+            user=normal_user,
+            provider="wechat_work",
+            open_id="ww_other_corp:zhangsan",
+            identity_type="internal",
+        )
+        resp = api_client.post(
+            ADMIN_API,
+            {"mode": "single", "user_id": normal_user.id, "app_id": ww_app.id},
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 200
+        assert _json(resp)["data"]["user_id"] == normal_user.id
+
+    def test_create_shared_skips_bound_check(
+        self, api_client, staff_auth_headers, tenant_default, ww_app, normal_user
+    ):
+        SocialAccount.objects.create(
+            tenant=tenant_default,
+            user=normal_user,
+            provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+            identity_type="internal",
+        )
+        resp = api_client.post(
+            ADMIN_API,
+            {"mode": "shared", "app_id": ww_app.id},
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 200
+
     def test_create_shared_rejects_user_id(self, api_client, staff_auth_headers, ww_app, normal_user):
         resp = api_client.post(
             ADMIN_API,
@@ -445,6 +507,53 @@ class TestWechatWorkBindCodeAdmin:
         )
         assert resp.status_code == 200
         assert _json(resp)["data"]["user_id"] == external_user.id
+
+    def test_patch_rejects_rebind_to_bound_user(
+        self, api_client, staff_auth_headers, tenant_default, single_code, external_user
+    ):
+        SocialAccount.objects.create(
+            tenant=tenant_default,
+            user=external_user,
+            provider="wechat_work",
+            open_id=f"{CORPID}:lisi",
+            identity_type="internal",
+        )
+        resp = api_client.patch(
+            f"{ADMIN_API}/{single_code.id}",
+            {"user_id": external_user.id},
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 400
+        body = _json(resp)
+        assert body["code"] == -10602
+        assert "已绑定" in body["message"]
+        single_code.refresh_from_db()
+        assert single_code.user_id != external_user.id
+
+    def test_patch_other_fields_allowed_when_user_bound_after_create(
+        self, api_client, staff_auth_headers, tenant_default, single_code, normal_user
+    ):
+        SocialAccount.objects.create(
+            tenant=tenant_default,
+            user=normal_user,
+            provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+            identity_type="internal",
+        )
+        # 仅修改备注（前端会原样回传未变更的 user_id/app_id）不应被校验拦截
+        resp = api_client.patch(
+            f"{ADMIN_API}/{single_code.id}",
+            {
+                "user_id": normal_user.id,
+                "app_id": single_code.app_id,
+                "remark": "更新备注",
+            },
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        assert resp.status_code == 200
+        assert _json(resp)["data"]["remark"] == "更新备注"
 
     def test_delete_code(self, api_client, staff_auth_headers, tenant_default, single_code):
         resp = api_client.delete(f"{ADMIN_API}/{single_code.id}", **staff_auth_headers)

@@ -134,10 +134,25 @@ class TestPendingLoginChoice:
         assert "待绑定的企业微信身份" in html
         assert "confirmBind" in html
         assert "当前企业微信身份尚未绑定账号" in html
+        assert "identity.name" in html
         assert "identity.corp_name" in html
+        assert "identity.department" not in html
         assert "identity.corpid" not in html
+        assert 'class="choice primary"' not in html
+        assert 'id="choiceView"' in html
         assert ww_app.name not in html
         assert tenant_default.name not in html
+
+    def test_choice_preview_does_not_fallback_to_identity_id(
+        self, api_client, ww_app, tenant_default
+    ):
+        _, token = _make_pending(
+            ww_app, tenant_default, detail={"corp_name": "测试企业"}
+        )
+        resp = api_client.get(f"{PUBLIC_PENDING}/{token}")
+        assert resp.status_code == 200
+        identity = _json(resp)["data"]["wechat_work_identity"]
+        assert identity["name"] == ""
 
     def test_bind_requires_explicit_confirmation(self, api_client, ww_app, tenant_default, normal_user):
         _, token = _make_pending(ww_app, tenant_default)
@@ -591,6 +606,10 @@ class TestPasswordLoginBindGuide:
             "apps.wework.bind_views.get_identity_with_retry",
             lambda app, code: ({"userid": "zhangsan"}, "token"),
         )
+        monkeypatch.setattr(
+            "apps.accounts.wechat_work_service.get_user_detail",
+            lambda *args, **kwargs: {},
+        )
         done = api_client.get(f"/wework/bind/callback?code=CODE&state={state}")
         assert done.status_code == 302
         location = urlparse(done["Location"])
@@ -728,3 +747,138 @@ class TestWechatWorkForceBindAdminConfig:
         assert resp.status_code == 200
         ww_app.refresh_from_db()
         assert ww_app.wechat_work_force_bind is False
+
+
+class TestBindPhoneImport:
+    """绑定企微时按选项导入企微手机号"""
+
+    def _login_and_enter_bind(self, api_client, ww_app_token, user):
+        resp = api_client.post(
+            f"/api/v1/auth/login?access_token={ww_app_token}",
+            {"username": user.username, "password": "test1234"},
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+        bind_url = _json(resp)["data"]["wechat_work_bind_url"]
+        assert bind_url
+        parsed = urlparse(bind_url)
+        enter = api_client.get(f"{parsed.path}?{parsed.query}")
+        assert enter.status_code == 302
+        page = api_client.get("/wework/bind")
+        assert page.status_code == 200
+        return page
+
+    def _start_and_callback(self, api_client, monkeypatch, start_data=None, mobile="13800138000"):
+        monkeypatch.setattr(
+            "apps.wework.bind_views.get_identity_with_retry",
+            lambda app, code: ({"userid": "zhangsan"}, "token"),
+        )
+        monkeypatch.setattr(
+            "apps.accounts.wechat_work_service.get_user_detail",
+            lambda access_token, userid, user_ticket=None: {"mobile": mobile},
+        )
+        start = api_client.post("/wework/bind/start", start_data or {})
+        assert start.status_code == 302
+        state = parse_qs(urlparse(start["Location"]).query)["state"][0]
+        return api_client.get(f"/wework/bind/callback?code=CODE&state={state}")
+
+    def test_hosted_bind_confirm_page_shows_import_phone_checked_by_default(
+        self, api_client, ww_app, ww_app_token, normal_user
+    ):
+        page = self._login_and_enter_bind(api_client, ww_app_token, normal_user)
+        html = page.content.decode("utf-8")
+        assert "导入企业微信手机号" in html
+        assert 'name="import_phone"' in html
+        assert 'value="1" checked' in html
+
+    def test_hosted_bind_confirm_page_hides_import_phone_when_user_has_phone(
+        self, api_client, ww_app, ww_app_token, normal_user
+    ):
+        normal_user.phone = "13900001111"
+        normal_user.save(update_fields=["phone"])
+        page = self._login_and_enter_bind(api_client, ww_app_token, normal_user)
+        html = page.content.decode("utf-8")
+        assert "导入企业微信手机号" not in html
+
+    def test_hosted_bind_imports_wecom_phone_by_default(
+        self, api_client, ww_app, ww_app_token, normal_user, tenant_default, monkeypatch
+    ):
+        self._login_and_enter_bind(api_client, ww_app_token, normal_user)
+        done = self._start_and_callback(api_client, monkeypatch, start_data={})
+        assert done.status_code == 302
+        normal_user.refresh_from_db()
+        assert normal_user.phone == "13800138000"
+        ticket = WeChatWorkBindTicket.objects.get(user=normal_user)
+        assert ticket.import_phone is True
+        audit = AuditLog.objects.filter(
+            action="wechat_work.bind", tenant_id=tenant_default.id
+        ).latest("id")
+        assert audit.detail["phone_imported"] is True
+
+    def test_hosted_bind_skips_import_when_unchecked(
+        self, api_client, ww_app, ww_app_token, normal_user, tenant_default, monkeypatch
+    ):
+        self._login_and_enter_bind(api_client, ww_app_token, normal_user)
+        done = self._start_and_callback(
+            api_client, monkeypatch, start_data={"import_phone": "0"}
+        )
+        assert done.status_code == 302
+        normal_user.refresh_from_db()
+        assert not (normal_user.phone or "").strip()
+        ticket = WeChatWorkBindTicket.objects.get(user=normal_user)
+        assert ticket.import_phone is False
+        assert SocialAccount.objects.filter(
+            tenant_id=tenant_default.id, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+        ).exists()
+
+    def test_hosted_bind_does_not_overwrite_existing_phone(
+        self, api_client, ww_app, ww_app_token, normal_user, tenant_default, monkeypatch
+    ):
+        normal_user.phone = "13900001111"
+        normal_user.save(update_fields=["phone"])
+        self._login_and_enter_bind(api_client, ww_app_token, normal_user)
+        done = self._start_and_callback(api_client, monkeypatch)
+        assert done.status_code == 302
+        normal_user.refresh_from_db()
+        assert normal_user.phone == "13900001111"
+        audit = AuditLog.objects.filter(
+            action="wechat_work.bind", tenant_id=tenant_default.id
+        ).latest("id")
+        assert audit.detail["phone_imported"] is False
+
+    def test_hosted_bind_skips_import_when_phone_conflicts(
+        self, api_client, ww_app, ww_app_token, normal_user, tenant_default, monkeypatch
+    ):
+        User.objects.create_user(
+            tenant=tenant_default, username="phone_owner", password="test1234",
+            phone="13800138000",
+        )
+        self._login_and_enter_bind(api_client, ww_app_token, normal_user)
+        done = self._start_and_callback(api_client, monkeypatch)
+        assert done.status_code == 302
+        normal_user.refresh_from_db()
+        assert not (normal_user.phone or "").strip()
+        assert SocialAccount.objects.filter(
+            tenant_id=tenant_default.id, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+        ).exists()
+        audit = AuditLog.objects.filter(
+            action="wechat_work.bind", tenant_id=tenant_default.id
+        ).latest("id")
+        assert audit.detail["phone_imported"] is False
+
+    def test_choice_existing_account_bind_imports_pending_mobile(
+        self, api_client, ww_app, tenant_default, normal_user
+    ):
+        _pending, token = _make_pending(
+            ww_app, tenant_default, mobile="13700001234"
+        )
+        resp = api_client.post(
+            f"/api/v1/public/wecom-login/{token}/login",
+            {"account": normal_user.username, "password": "test1234", "confirm_bind": True},
+            content_type="application/json",
+        )
+        assert resp.status_code == 200, resp.content
+        normal_user.refresh_from_db()
+        assert normal_user.phone == "13700001234"

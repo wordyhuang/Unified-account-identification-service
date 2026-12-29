@@ -15,6 +15,7 @@ from apps.accounts.wechat_work_service import (
     WeChatWorkConfigError,
     WeChatWorkLoginError,
     app_config_complete,
+    attach_wechat_work_mobile,
     complete_wechat_work_bind,
     configured_wechat_work_redirect_uri,
     get_identity_with_retry,
@@ -216,6 +217,7 @@ def _base_context(ticket):
         "sms_available": False,
         "verification_method": ticket.verification_method,
         "degraded": ticket.verification_method == "degraded",
+        "can_import_phone": not (ticket.user.phone or "").strip(),
         "remaining_seconds": remaining,
     }
 
@@ -237,6 +239,7 @@ def _error_page(request, message, status=400):
             "sms_available": False,
             "verification_method": "",
             "degraded": False,
+            "can_import_phone": False,
             "remaining_seconds": 0,
         },
         status=status,
@@ -526,9 +529,17 @@ def bind_start(request):
         client_state=ticket.client_state,
         bind_user_id=ticket.user_id,
     )
+    raw_import_phone = request.POST.get("import_phone")
+    if raw_import_phone is None:
+        import_phone = True
+    else:
+        import_phone = raw_import_phone.strip().lower() not in (
+            "0", "false", "off", "no", "",
+        )
     WeChatWorkBindTicket.objects.filter(
         id=ticket.id, completed_at__isnull=True
-    ).update(auth_state=state_record.state)
+    ).update(auth_state=state_record.state, import_phone=import_phone)
+    ticket.import_phone = import_phone
     debug_log(
         logger,
         "[企微调试] 托管绑定发起授权 app_key=%s user_id=%s ticket_id=%s mode=%s "
@@ -727,9 +738,12 @@ def bind_callback(request):
         state_record.redirect_uri, ticket.redirect_uri,
     )
     try:
-        identity, _access_token = get_identity_with_retry(app, code)
+        identity, access_token = get_identity_with_retry(app, code)
+        if ticket.import_phone and not (ticket.user.phone or "").strip():
+            identity = attach_wechat_work_mobile(identity, access_token)
         result = complete_wechat_work_bind(
-            app, ticket.tenant, ticket.user, identity, scope, login_mode
+            app, ticket.tenant, ticket.user, identity, scope, login_mode,
+            import_phone=ticket.import_phone,
         )
     except WeChatWorkLoginError as exc:
         return _finish_bind_error(request, ticket, exc.code, exc.message)
