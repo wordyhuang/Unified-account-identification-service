@@ -42,6 +42,13 @@ def _admin_login(client, username="staff_user", password="test1234"):
 class TestLoginEntriesRejectDisabledTenant:
     """T4.1：租户停用后全部登录入口拒绝，恢复后可正常登录"""
 
+    def test_admin_login_cache_unavailable_returns_503(self, api_client, tenant_default, staff_user):
+        with override_settings(ALLOW_LOCAL_SECURITY_CACHE=False):
+            resp = _admin_login(api_client)
+        assert resp.status_code == 503
+        body = json.loads(resp.content)
+        assert "缓存" in body["message"]
+
     def test_admin_login_rejected_then_restored(self, api_client, tenant_default, staff_user):
         _disable(tenant_default)
 

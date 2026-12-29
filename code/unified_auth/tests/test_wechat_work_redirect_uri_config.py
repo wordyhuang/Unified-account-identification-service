@@ -92,6 +92,8 @@ class FakeWeChat:
             return self._resp(self.userinfo)
         if url.endswith("/cgi-bin/user/get"):
             return self._resp(self.user_detail)
+        if url.endswith("/cgi-bin/corp/get_corp_info"):
+            return self._resp({"errcode": 0, "corp_name": "测试企业"})
         raise AssertionError(f"unexpected GET {url}")
 
     def post(self, url, params=None, json=None, timeout=None):
@@ -244,7 +246,13 @@ class TestPublicLoginConfiguredRedirect:
         assert resp.status_code == 200 and body["code"] == 0, body
         data = body["data"]
         assert data["redirect_uri"] == LOGIN_REDIRECT_URI
-        authorize_query = parse_qs(urlparse(data["authorize_url"]).query)
+        authorize_url = data["authorize_url"]
+        assert authorize_url.endswith(
+            f"/api/v1/wework/public/login_sessions/{data['state']}/authorize"
+        )
+        entry = api_client.get(authorize_url)
+        assert entry.status_code == 302
+        authorize_query = parse_qs(urlparse(entry["Location"]).query)
         assert authorize_query["redirect_uri"] == [LOGIN_REDIRECT_URI]
 
     def test_matching_redirect_uri_accepted(self, api_client, ww_app):

@@ -9,9 +9,19 @@ urlpatterns = [
         name="wework_public_login_sessions",
     ),
     path(
+        "public/login_sessions/<str:state>/authorize",
+        public_views.public_login_session_authorize,
+        name="wework_public_login_session_authorize",
+    ),
+    path(
         "public/bind_sessions",
         public_views.public_bind_sessions,
         name="wework_public_bind_sessions",
+    ),
+    path(
+        "public/bind_sessions/<str:state>/authorize",
+        public_views.public_bind_session_authorize,
+        name="wework_public_bind_session_authorize",
     ),
     path(
         "public/token_exchanges",

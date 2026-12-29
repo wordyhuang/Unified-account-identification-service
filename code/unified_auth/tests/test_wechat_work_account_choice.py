@@ -72,7 +72,7 @@ def _make_pending(
     browser_token=None,
 ):
     if detail is None:
-        detail = {"name": "张三", "mobile": mobile}
+        detail = {"name": "张三", "mobile": mobile, "corp_name": "测试企业"}
     return create_pending_wechat_login(
         app,
         tenant,
@@ -129,9 +129,15 @@ class TestPendingLoginChoice:
         assert data["wechat_work_force_bind"] is False
         assert data["wechat_work_identity"]["name"] == "张三"
         assert data["wechat_work_identity"]["corpid"] == CORPID
+        assert data["wechat_work_identity"]["corp_name"] == "测试企业"
         assert 0 < data["expires_in"] <= 600
         assert "待绑定的企业微信身份" in html
         assert "confirmBind" in html
+        assert "当前企业微信身份尚未绑定账号" in html
+        assert "identity.corp_name" in html
+        assert "identity.corpid" not in html
+        assert ww_app.name not in html
+        assert tenant_default.name not in html
 
     def test_bind_requires_explicit_confirmation(self, api_client, ww_app, tenant_default, normal_user):
         _, token = _make_pending(ww_app, tenant_default)
@@ -325,7 +331,8 @@ class TestPendingLoginChoice:
         assert resp.status_code == 409
         body = _json(resp)
         assert body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
-        assert "请先解绑" in body["message"]
+        assert "请联系管理员解绑" in body["message"]
+        assert "CorpID" not in body["message"]
         assert User.objects.filter(tenant=tenant_default).count() == 1
         assert WeChatWorkPendingLogin.objects.get().used_at is None
 
@@ -347,8 +354,9 @@ class TestPendingLoginChoice:
         assert resp.status_code == 409
         body = _json(resp)
         assert body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
-        assert "该账号已绑定其他企业微信" in body["message"]
-        assert "请先解绑" in body["message"]
+        assert "该账号在当前企业已绑定其他企业微信身份" in body["message"]
+        assert "请联系管理员解绑" in body["message"]
+        assert "CorpID" not in body["message"]
         assert SocialAccount.objects.filter(user=normal_user).count() == 1
         assert WeChatWorkPendingLogin.objects.get().used_at is None
 
@@ -509,6 +517,37 @@ class TestPasswordLoginBindGuide:
         assert data["wechat_work_bind_required"] is False
         assert data["wechat_work_bind_url"] is None
         assert WeChatWorkBindTicket.objects.count() == 0
+
+    def test_other_corp_binding_does_not_satisfy_current_app_corp(
+        self, api_client, ww_app, ww_app_token, normal_user, tenant_default
+    ):
+        SocialAccount.objects.create(
+            user=normal_user,
+            tenant=tenant_default,
+            provider="wechat_work",
+            open_id="ww_other_corp:zhangsan",
+        )
+        ww_app.wechat_work_force_bind = True
+        ww_app.save(update_fields=["wechat_work_force_bind"])
+        resp = self._login(api_client, ww_app_token, normal_user.username)
+        assert resp.status_code == 200
+        data = _json(resp)["data"]
+        assert data["wechat_work_bound"] is False
+        assert data["wechat_work_bind_required"] is True
+        assert "/wework/bind?ticket=ww_bind_" in data["wechat_work_bind_url"]
+
+        SocialAccount.objects.create(
+            user=normal_user,
+            tenant=tenant_default,
+            provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan",
+        )
+        resp2 = self._login(api_client, ww_app_token, normal_user.username)
+        assert resp2.status_code == 200
+        data2 = _json(resp2)["data"]
+        assert data2["wechat_work_bound"] is True
+        assert data2["wechat_work_bind_required"] is False
+        assert data2["wechat_work_bind_url"] is None
 
     def test_login_disabled_returns_no_guide(
         self, api_client, ww_app, ww_app_token, normal_user

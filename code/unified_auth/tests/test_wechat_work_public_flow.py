@@ -8,7 +8,9 @@ from django.test import Client, override_settings
 from django.utils import timezone
 
 from apps.accounts import wechat_work_utils as wtu
-from apps.accounts.models import SocialAccount, User, WeChatWorkAuthState
+from apps.accounts.models import (
+    SocialAccount, Tenant, User, WeChatWorkAuthState, WeChatWorkPendingBind,
+)
 from apps.accounts.wechat_work_service import PASS_WITHOUT_PERSIST_HINT
 from apps.applications.models import Application
 from apps.audit.models import AuditLog
@@ -90,6 +92,8 @@ class FakeWeChat:
             return self._resp(self._next(self.userinfo))
         if url.endswith("/cgi-bin/user/get"):
             return self._resp(self._next(self.user_detail))
+        if url.endswith("/cgi-bin/corp/get_corp_info"):
+            return self._resp({"errcode": 0, "corp_name": "测试企业"})
         raise AssertionError(f"unexpected GET {url}")
 
     def post(self, url, params=None, json=None, timeout=None):
@@ -232,7 +236,10 @@ class TestPublicLoginSessions:
         state, data = create_public_state(api_client, ww_app, scene="oauth")
         assert data["scene"] == "oauth"
         assert data["scope"] == "snsapi_base"
-        assert "open.weixin.qq.com" in data["authorize_url"]
+        assert data["authorize_url"].endswith(
+            f"/api/v1/wework/public/login_sessions/{state}/authorize"
+        )
+        assert "open.weixin.qq.com" not in data["authorize_url"]
         assert state in data["authorize_url"]
         assert "qr_login_url" not in data
         record = WeChatWorkAuthState.objects.get(state=state)
@@ -673,7 +680,10 @@ class TestPublicBindSessions:
             api_client, ww_app, normal_user, scene="oauth"
         )
         assert data["purpose"] == "bind"
-        assert "open.weixin.qq.com" in data["authorize_url"]
+        assert data["authorize_url"].endswith(
+            f"/api/v1/wework/public/bind_sessions/{state}/authorize"
+        )
+        assert "open.weixin.qq.com" not in data["authorize_url"]
         assert data["scope"] == "snsapi_base"
         record = WeChatWorkAuthState.objects.get(state=state)
         assert record.mode == "self_hosted_bind_oauth"
@@ -748,17 +758,17 @@ class TestUnifiedCallbackBind:
         assert audit.detail["already_bound"] is False
         assert audit.detail["login_mode"] == "self_hosted_bind_qr"
 
-    def test_bind_cookie_missing_returns_403_without_consuming_state(
+    def test_bind_cookie_missing_shows_error_page_without_consuming_state(
         self, api_client, ww_app, normal_user, monkeypatch
     ):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
         state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
         other_browser = Client()
         resp = callback(other_browser, state, code="CODE_BIND")
-        body = _json(resp)
-        assert resp.status_code == 403
-        assert body["code"] == ErrorCode.PARAM_INVALID
-        assert "同一浏览器" in body["message"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "同一浏览器中完成绑定" in html
         assert WeChatWorkAuthState.objects.get(state=state).used_at is None
         assert not SocialAccount.objects.filter(
             user=normal_user, provider="wechat_work"
@@ -777,7 +787,7 @@ class TestUnifiedCallbackBind:
             user=normal_user, provider="wechat_work", open_id=f"{CORPID}:lisi"
         ).exists()
 
-    def test_bind_cookie_mismatch_returns_403(
+    def test_bind_cookie_mismatch_shows_error_page(
         self, api_client, ww_app, normal_user, monkeypatch
     ):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
@@ -785,7 +795,11 @@ class TestUnifiedCallbackBind:
         forged = Client()
         forged.cookies[BIND_COOKIE_NAME] = "not-the-right-hash"
         resp = callback(forged, state, code="CODE_BIND")
-        assert resp.status_code == 403
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "同一浏览器中完成绑定" in html
+        assert resp.cookies[BIND_COOKIE_NAME].value == ""
         assert WeChatWorkAuthState.objects.get(state=state).used_at is None
         assert not SocialAccount.objects.filter(
             tenant_id=normal_user.tenant_id, provider="wechat_work"
@@ -804,14 +818,14 @@ class TestUnifiedCallbackBind:
         html = page.content.decode("utf-8")
         assert "确认绑定企业微信" in html
         assert "确认绑定" in html
+        assert "所属企业" in html
+        assert "测试企业" in html
         cancel_resp, cancel_body = confirm_bind(api_client, resp, action="cancel")
         assert cancel_resp.status_code == 200
         assert cancel_body["code"] == 0
         assert cancel_body["data"]["status"] == "cancelled"
-        _parsed, final_params = parse_location(
-            {"Location": cancel_body["data"]["redirect_url"]}
-        )
-        assert final_params["wework_bind"] == ["error"]
+        assert cancel_body["data"]["message"] == "已取消绑定，请返回应用重新发起绑定"
+        assert "redirect_url" not in cancel_body["data"]
         assert not SocialAccount.objects.filter(
             user=normal_user, provider="wechat_work"
         ).exists()
@@ -821,7 +835,7 @@ class TestUnifiedCallbackBind:
         assert replay.status_code == 400
         assert _json(replay)["code"] == ErrorCode.PARAM_INVALID
 
-    def test_bind_conflict_redirects_error(
+    def test_bind_identity_already_bound_shows_error_page(
         self, api_client, ww_app, normal_user, monkeypatch
     ):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
@@ -834,22 +848,141 @@ class TestUnifiedCallbackBind:
         )
         state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
         resp = callback(api_client, state, code="CODE_BIND")
-        assert resp.status_code == 302
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "该企业微信身份已绑定其他账号" in html
         assert resp.cookies[BIND_COOKIE_NAME].value == ""
-        confirm_resp, confirm_body = confirm_bind(api_client, resp)
-        assert confirm_resp.status_code == 409
-        assert confirm_body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
-        _parsed, params = parse_location(
-            {"Location": confirm_body["data"]["redirect_url"]}
-        )
-        assert params["wework_bind"] == ["error"]
-        assert params["wework_bind_code"] == [str(ErrorCode.WECHAT_WORK_BINDING_REQUIRED)]
-        assert "其他账号" in params["wework_bind_message"][0]
+        assert not WeChatWorkPendingBind.objects.exists()
         existing.refresh_from_db()
         assert existing.user_id == owner.id
         assert not SocialAccount.objects.filter(user=normal_user).exists()
 
-    def test_bind_disabled_user_redirects_error(
+    def test_bind_same_corp_other_identity_shows_error_page(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:other_identity", identity_type="internal",
+        )
+        state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
+        resp = callback(api_client, state, code="CODE_BIND")
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "该账号在当前企业已绑定其他企业微信身份" in html
+        assert "请联系管理员解绑" in html
+        assert "CorpID" not in html
+        assert resp.cookies[BIND_COOKIE_NAME].value == ""
+        assert not WeChatWorkPendingBind.objects.exists()
+
+    def test_bind_other_corp_allowed_and_keeps_existing_binding(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        existing = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id="ww_other_corp:lisi", identity_type="internal",
+        )
+        state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
+        resp = callback(api_client, state, code="CODE_BIND")
+        assert resp.status_code == 302
+        parsed_confirm = urlparse(resp["Location"])
+        assert parsed_confirm.path == "/wecom-bind/confirm"
+        assert parse_qs(parsed_confirm.query).get("token")
+        confirm_resp, confirm_body = confirm_bind(api_client, resp)
+        assert confirm_resp.status_code == 200, confirm_body
+        assert confirm_body["data"]["redirect_url"]
+        existing.refresh_from_db()
+        assert existing.user_id == normal_user.id
+        bindings = SocialAccount.objects.filter(
+            user=normal_user, provider="wechat_work"
+        )
+        assert bindings.count() == 2
+        assert set(bindings.values_list("open_id", flat=True)) == {
+            "ww_other_corp:lisi", f"{CORPID}:lisi",
+        }
+
+    def test_bind_account_tenant_mismatch_shows_error_page(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
+        other_tenant = Tenant.objects.create(name="其他企业", slug="other_tenant")
+        User.objects.filter(id=normal_user.id).update(tenant_id=other_tenant.id)
+        resp = callback(api_client, state, code="CODE_BIND")
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "不属于当前应用租户" in html
+        assert not WeChatWorkPendingBind.objects.exists()
+
+    def test_bind_conflict_after_confirm_shows_error_without_redirect(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
+        resp = callback(api_client, state, code="CODE_BIND")
+        assert resp.status_code == 302
+        assert resp.cookies[BIND_COOKIE_NAME].value == ""
+        owner = User.objects.create_user(
+            tenant=normal_user.tenant, username="owner", password="test1234"
+        )
+        existing = SocialAccount.objects.create(
+            user=owner, provider="wechat_work",
+            open_id=f"{CORPID}:lisi", identity_type="internal",
+        )
+        confirm_resp, confirm_body = confirm_bind(api_client, resp)
+        assert confirm_resp.status_code == 409
+        assert confirm_body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
+        assert "其他账号" in confirm_body["message"]
+        assert not (confirm_body.get("data") or {}).get("redirect_url")
+        existing.refresh_from_db()
+        assert existing.user_id == owner.id
+        assert not SocialAccount.objects.filter(user=normal_user).exists()
+
+    def test_confirm_inactive_shows_specific_reason_without_redirect(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
+        resp = callback(api_client, state, code="CODE_BIND")
+        assert resp.status_code == 302
+        token = parse_qs(urlparse(resp["Location"]).query)["token"][0]
+        normal_user.status = 0
+        normal_user.save(update_fields=["status"])
+        page = api_client.get("/wecom-bind/confirm", {"token": token})
+        assert page.status_code == 403
+        html = page.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "账号已被禁用，无法完成绑定" in html
+        confirm_resp, confirm_body = confirm_bind(api_client, resp)
+        assert confirm_resp.status_code == 403
+        assert confirm_body["code"] == ErrorCode.USER_DISABLED
+        assert confirm_body["message"] == "账号已被禁用，无法完成绑定"
+        assert not (confirm_body.get("data") or {}).get("redirect_url")
+        assert not SocialAccount.objects.filter(user=normal_user).exists()
+
+    def test_confirm_tenant_mismatch_shows_specific_reason(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        state, _data, _resp = create_bind_state(api_client, ww_app, normal_user)
+        resp = callback(api_client, state, code="CODE_BIND")
+        assert resp.status_code == 302
+        other_tenant = Tenant.objects.create(name="其他企业", slug="confirm_other_tenant")
+        User.objects.filter(id=normal_user.id).update(tenant_id=other_tenant.id)
+        confirm_resp, confirm_body = confirm_bind(api_client, resp)
+        assert confirm_resp.status_code == 403
+        assert confirm_body["code"] == ErrorCode.USER_ACCESS_DENIED
+        assert "不属于当前应用租户" in confirm_body["message"]
+        assert not (confirm_body.get("data") or {}).get("redirect_url")
+        assert not SocialAccount.objects.filter(
+            tenant_id=ww_app.tenant_id, provider="wechat_work"
+        ).exists()
+
+    def test_bind_disabled_user_shows_error_page(
         self, api_client, ww_app, normal_user, monkeypatch
     ):
         patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
@@ -857,11 +990,11 @@ class TestUnifiedCallbackBind:
         normal_user.status = 0
         normal_user.save(update_fields=["status"])
         resp = callback(api_client, state, code="CODE_BIND")
-        assert resp.status_code == 302
-        _parsed, params = parse_location(resp)
-        assert params["wework_bind"] == ["error"]
-        assert params["wework_bind_code"] == [str(ErrorCode.USER_DISABLED)]
-        assert params["wework_bind_message"] == ["账号已被禁用"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "账号已被禁用" in html
+        assert resp.cookies[BIND_COOKIE_NAME].value == ""
         assert not SocialAccount.objects.filter(
             tenant_id=normal_user.tenant_id, provider="wechat_work"
         ).exists()
@@ -1093,27 +1226,86 @@ class TestUnifiedCallbackPostBind:
             api_client, state, code="CODE_BIND", token=user_token(normal_user, ww_app)
         )
         body = _json(resp)
-        assert resp.status_code == 200
-        assert body["code"] == 0
-        confirm_token = body["data"]["confirm_token"]
-        assert body["data"]["status"] == "need_confirmation"
-        confirm_resp = post_json(
-            api_client, "/api/v1/public/wecom-bind/confirm",
-            {"token": confirm_token, "action": "confirm"},
-        )
-        confirm_body = _json(confirm_resp)
-        assert confirm_resp.status_code == 409
-        assert confirm_body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
-        _parsed, params = parse_location(
-            {"Location": confirm_body["data"]["redirect_url"]}
-        )
-        assert params["wework_bind"] == ["error"]
-        assert params["wework_bind_code"] == [str(ErrorCode.WECHAT_WORK_BINDING_REQUIRED)]
-        assert params["wework_bind_message"]
-        assert params["state"] == ["BIZ"]
+        assert resp.status_code == 409
+        assert body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
+        assert "已绑定其他账号" in body["message"]
+        assert "请联系管理员解绑" in body["message"]
+        redirect_url = body["data"]["redirect_url"]
+        parsed, params = parse_location({"Location": redirect_url})
+        assert parsed.path == "/wecom-bind/error"
+        assert params["token"]
+        assert "wework_bind" not in params
+        error_page = api_client.get(f"{parsed.path}?{parsed.query}")
+        assert error_page.status_code == 200
+        error_html = error_page.content.decode("utf-8")
+        assert "绑定未完成" in error_html
+        assert "已绑定其他账号" in error_html
+        assert "请联系管理员解绑" in error_html
         existing.refresh_from_db()
         assert existing.user_id == owner.id
         assert not SocialAccount.objects.filter(user=normal_user).exists()
+        assert not WeChatWorkPendingBind.objects.exists()
+
+    def test_bind_other_corp_allowed_returns_confirmation(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        existing = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id="ww_other_corp:lisi", identity_type="internal",
+        )
+        state, _data, _resp = create_bind_state(
+            api_client, ww_app, normal_user, state="BIZ"
+        )
+        resp = post_callback(
+            api_client, state, code="CODE_BIND", token=user_token(normal_user, ww_app)
+        )
+        body = _json(resp)
+        assert resp.status_code == 200
+        assert body["data"]["status"] == "need_confirmation"
+        confirm_resp = post_json(
+            api_client, "/api/v1/public/wecom-bind/confirm",
+            {"token": body["data"]["confirm_token"], "action": "confirm"},
+        )
+        confirm_body = _json(confirm_resp)
+        assert confirm_resp.status_code == 200, confirm_body
+        assert confirm_body["data"]["redirect_url"]
+        existing.refresh_from_db()
+        assert existing.user_id == normal_user.id
+        assert SocialAccount.objects.filter(
+            user=normal_user, provider="wechat_work"
+        ).count() == 2
+
+    def test_bind_same_corp_conflict_returns_409_with_error_page_url(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:other_identity", identity_type="internal",
+        )
+        state, _data, _resp = create_bind_state(
+            api_client, ww_app, normal_user, state="BIZ"
+        )
+        resp = post_callback(
+            api_client, state, code="CODE_BIND", token=user_token(normal_user, ww_app)
+        )
+        body = _json(resp)
+        assert resp.status_code == 409
+        assert body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
+        assert "该账号在当前企业已绑定其他企业微信身份" in body["message"]
+        assert "请联系管理员解绑" in body["message"]
+        assert "CorpID" not in body["message"]
+        redirect_url = body["data"]["redirect_url"]
+        parsed, params = parse_location({"Location": redirect_url})
+        assert parsed.path == "/wecom-bind/error"
+        assert params["token"]
+        error_page = api_client.get(f"{parsed.path}?{parsed.query}")
+        assert error_page.status_code == 200
+        error_html = error_page.content.decode("utf-8")
+        assert "该账号在当前企业已绑定其他企业微信身份" in error_html
+        assert "请联系管理员解绑" in error_html
+        assert not WeChatWorkPendingBind.objects.exists()
 
     def test_bind_invalid_state_returns_400_json(self, api_client, normal_user, ww_app):
         resp = post_callback(
@@ -1124,3 +1316,156 @@ class TestUnifiedCallbackPostBind:
         assert resp.status_code == 400
         assert body["code"] == ErrorCode.PARAM_INVALID
         assert body["message"] == "state 无效或已过期"
+
+
+# ==================== 一键登录浏览器绑定入口 ====================
+
+LOGIN_COOKIE_BASE = "uais_wework_login_state"
+
+
+def _login_cookie_name(state):
+    return f"{LOGIN_COOKIE_BASE}_{state[-12:]}"
+
+
+def login_authorize_entry(client, state):
+    return client.get(f"/api/v1/wework/public/login_sessions/{state}/authorize")
+
+
+def bind_authorize_entry(client, state):
+    return client.get(f"/api/v1/wework/public/bind_sessions/{state}/authorize")
+
+
+class TestBrowserBindingEntry:
+    def test_login_authorize_entry_binds_first_party_cookie_and_redirects_to_wechat(
+        self, api_client, ww_app
+    ):
+        state, _data = create_public_state(api_client, ww_app, scene="oauth")
+        # 模拟跨站 XHR（login_sessions）下发的 Cookie 被浏览器拦截
+        api_client.cookies.clear()
+
+        resp = login_authorize_entry(api_client, state)
+        assert resp.status_code == 302
+        assert resp["Cache-Control"] == "no-store"
+        assert resp["Referrer-Policy"] == "no-referrer"
+        parsed = urlparse(resp["Location"])
+        assert parsed.scheme == "https"
+        assert parsed.netloc == "open.weixin.qq.com"
+        assert parsed.path == "/connect/oauth2/authorize"
+        params = parse_qs(parsed.query)
+        assert params["appid"] == [CORPID]
+        assert params["agentid"] == [AGENTID]
+        assert params["redirect_uri"] == [REDIRECT_URI]
+        assert params["scope"] == ["snsapi_base"]
+        assert params["state"] == [state]
+
+        cookie_name = _login_cookie_name(state)
+        morsel = resp.cookies[cookie_name]
+        assert morsel.value
+        assert morsel["httponly"]
+        assert morsel["samesite"] == "Lax"
+        assert morsel["path"] == "/"
+        record = WeChatWorkAuthState.objects.get(state=state)
+        assert record.browser_token_hash == hashlib.sha256(
+            morsel.value.encode("utf-8")
+        ).hexdigest()
+
+    def test_login_authorize_entry_invalid_state_returns_400(self, api_client):
+        resp = login_authorize_entry(api_client, "ww_state_not_exist")
+        body = _json(resp)
+        assert resp.status_code == 400
+        assert body["code"] == ErrorCode.PARAM_INVALID
+        assert body["message"] == "state 无效或已过期"
+
+    def test_get_callback_succeeds_after_cross_site_login_cookie_cleared(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", identity_type="internal",
+        )
+        state, _data = create_public_state(api_client, ww_app, scene="oauth")
+        api_client.cookies.clear()
+
+        entry = login_authorize_entry(api_client, state)
+        assert entry.status_code == 302
+        resp = callback(api_client, state, code="CODE_1")
+        assert resp.status_code == 302
+        assert resp["Location"].startswith(REDIRECT_URI)
+
+    def test_post_callback_choice_succeeds_after_cross_site_login_cookie_cleared(
+        self, api_client, ww_app, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        state, _data = create_public_state(api_client, ww_app, scene="oauth")
+        api_client.cookies.clear()
+        assert login_authorize_entry(api_client, state).status_code == 302
+
+        resp = post_callback(api_client, state, code="CODE_1")
+        body = _json(resp)
+        assert resp.status_code == 200 and body["code"] == 0, body
+        pending_token = body["data"]["pending_token"]
+
+        accepted = api_client.get(f"/api/v1/public/wecom-login/{pending_token}")
+        assert accepted.status_code == 200
+        other_browser = Client()
+        denied = other_browser.get(f"/api/v1/public/wecom-login/{pending_token}")
+        assert denied.status_code == 403
+
+    def test_choice_accepts_login_cookie_even_with_stale_pending_cookie(
+        self, api_client, ww_app, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        state, _data = create_public_state(api_client, ww_app, scene="oauth")
+        api_client.cookies.clear()
+        assert login_authorize_entry(api_client, state).status_code == 302
+        resp = post_callback(api_client, state, code="CODE_1")
+        pending_token = _json(resp)["data"]["pending_token"]
+
+        # 历史遗留的 pending Cookie 不应遮蔽仍然有效的登录态 Cookie
+        api_client.cookies["uais_wecom_pending"] = "stale-browser-token"
+        info = api_client.get(f"/api/v1/public/wecom-login/{pending_token}")
+        assert info.status_code == 200
+
+    def test_multiple_oauth_sessions_keep_independent_browser_cookies(
+        self, api_client, ww_app, normal_user, monkeypatch
+    ):
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "zhangsan"})
+        SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:zhangsan", identity_type="internal",
+        )
+        state_one, _data = create_public_state(api_client, ww_app, scene="oauth")
+        assert login_authorize_entry(api_client, state_one).status_code == 302
+
+        # 页面重新初始化再次发起登录，新会话只写自己的 Cookie 名
+        state_two, _data = create_public_state(
+            api_client, ww_app, scene="oauth", state="SECOND"
+        )
+        assert state_two != state_one
+        assert api_client.cookies[_login_cookie_name(state_one)].value
+
+        resp = callback(api_client, state_one, code="CODE_1")
+        assert resp.status_code == 302
+        assert resp["Location"].startswith(REDIRECT_URI)
+
+    def test_bind_authorize_entry_binds_browser_cookie_and_redirects(
+        self, api_client, ww_app, normal_user
+    ):
+        state, _data, _resp = create_bind_state(
+            api_client, ww_app, normal_user, scene="oauth"
+        )
+        api_client.cookies.clear()
+
+        resp = bind_authorize_entry(api_client, state)
+        assert resp.status_code == 302
+        parsed = urlparse(resp["Location"])
+        assert parsed.netloc == "open.weixin.qq.com"
+        params = parse_qs(parsed.query)
+        assert params["state"] == [state]
+        morsel = resp.cookies[BIND_COOKIE_NAME]
+        assert morsel.value
+        record = WeChatWorkAuthState.objects.get(state=state)
+        assert record.browser_token_hash == hashlib.sha256(
+            morsel.value.encode("utf-8")
+        ).hexdigest()

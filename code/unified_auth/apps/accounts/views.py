@@ -1235,6 +1235,7 @@ def social_account_detail_view(request, social_id):
                 "provider": snapshot["provider"],
                 "open_id": snapshot["open_id"],
                 "identity_type": snapshot["identity_type"],
+                "corpid": snapshot["corpid"],
             },
         )
     return apply_no_store(Response(success({

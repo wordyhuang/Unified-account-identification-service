@@ -105,6 +105,8 @@ class FakeWeChat:
             return self._resp(self.userinfo)
         if url.endswith("/cgi-bin/user/get"):
             return self._resp({"errcode": 0})
+        if url.endswith("/cgi-bin/corp/get_corp_info"):
+            return self._resp({"errcode": 0, "corp_name": "测试企业"})
         raise AssertionError(f"unexpected GET {url}")
 
     def post(self, url, params=None, json=None, timeout=None):
@@ -556,6 +558,36 @@ class TestWechatWorkBindPublic:
         assert resp.status_code == 400
         assert "绑定用户已被禁用" in resp.content.decode("utf-8")
 
+    def test_single_code_user_tenant_mismatch_rejected(
+        self, api_client, tenant_default, ww_app, normal_user
+    ):
+        from apps.accounts.models import Tenant
+
+        code = _make_code(
+            tenant_default, ww_app, user=normal_user, mode="single",
+            code="m" * 32, short_code="wcomm001",
+        )
+        other_tenant = Tenant.objects.create(name="其他企业", slug="bind_code_other_tenant")
+        User.objects.filter(id=normal_user.id).update(tenant_id=other_tenant.id)
+        resp = api_client.get(f"/wecom-bind/{code.code}")
+        assert resp.status_code == 400
+        assert "不属于绑定码所属租户" in resp.content.decode("utf-8")
+
+    def test_code_app_tenant_mismatch_rejected(
+        self, api_client, tenant_default, ww_app, normal_user
+    ):
+        from apps.accounts.models import Tenant
+
+        code = _make_code(
+            tenant_default, ww_app, user=normal_user, mode="single",
+            code="n" * 32, short_code="wcomn001",
+        )
+        other_tenant = Tenant.objects.create(name="其他企业", slug="bind_app_other_tenant")
+        Application.objects.filter(id=ww_app.id).update(tenant_id=other_tenant.id)
+        resp = api_client.get(f"/wecom-bind/{code.code}")
+        assert resp.status_code == 400
+        assert "企业微信应用与绑定码所属租户不匹配" in resp.content.decode("utf-8")
+
     def test_shared_code_page_renders_login_page(self, api_client, shared_code):
         resp = api_client.get(f"/wecom-bind/{shared_code.code}")
         assert resp.status_code == 200
@@ -949,9 +981,10 @@ class TestWechatWorkBindCallbackCounting:
             code="n" * 32, short_code="wcomn001", max_uses=1,
         )
         resp = self._complete_bind(api_client, code_obj)
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["error"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "已绑定其他账号" in html
         code_obj.refresh_from_db()
         assert code_obj.used_count == 0
         assert code_obj.status == 1

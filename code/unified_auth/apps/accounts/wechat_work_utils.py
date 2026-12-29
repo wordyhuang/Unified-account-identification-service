@@ -147,6 +147,29 @@ def get_user_identity(access_token, code):
     }
 
 
+def get_corp_name(access_token):
+    """获取企业名称；失败降级返回空字符串，不阻断登录或绑定流程"""
+    try:
+        data = _http_get_json(
+            f"{WECHAT_API_BASE}/cgi-bin/corp/get_corp_info",
+            {"access_token": access_token},
+        )
+    except Exception as exc:
+        logger.warning(
+            "企业微信获取企业信息失败，降级为空企业名称: exception=%s",
+            type(exc).__name__,
+        )
+        return ""
+    errcode = data.get("errcode", 0)
+    if errcode != 0:
+        logger.warning(
+            "企业微信获取企业信息失败，降级为空企业名称: errcode=%s, errmsg=%s",
+            errcode, redact_text(data.get("errmsg") or ""),
+        )
+        return ""
+    return _pick_ci(data, "corp_name", "CorpName", "corpname") or ""
+
+
 def get_user_detail(access_token, userid, user_ticket=None):
     """获取成员详情；失败（含无权限）降级返回空 dict，不阻断登录"""
     try:

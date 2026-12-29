@@ -59,17 +59,32 @@ def _browser_mismatch_response():
     ))
 
 
+def _browser_tokens_from_cookies(request):
+    tokens = []
+    for name, value in request.COOKIES.items():
+        if not value:
+            continue
+        if name == PENDING_BROWSER_COOKIE_NAME:
+            tokens.append(value)
+        elif name == LOGIN_STATE_COOKIE_NAME or name.startswith(
+            LOGIN_STATE_COOKIE_NAME + "_"
+        ):
+            tokens.append(value)
+    return tokens
+
+
 def _resolve_pending(request, token):
     """校验凭证有效性及其与发起登录浏览器的绑定关系"""
     pending = get_valid_pending_login(token)
     if pending is None:
         return None, _invalid_pending_response()
-    browser_token = (
-        request.COOKIES.get(PENDING_BROWSER_COOKIE_NAME)
-        or request.COOKIES.get(LOGIN_STATE_COOKIE_NAME)
-    )
-    if not pending_browser_matches(pending, browser_token):
-        return None, _browser_mismatch_response()
+    if pending.browser_token_hash:
+        matched = any(
+            pending_browser_matches(pending, browser_token)
+            for browser_token in _browser_tokens_from_cookies(request)
+        )
+        if not matched:
+            return None, _browser_mismatch_response()
     return pending, None
 
 

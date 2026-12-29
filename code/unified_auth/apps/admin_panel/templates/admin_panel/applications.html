@@ -122,6 +122,9 @@
 
 <!-- 新增 / 编辑应用 -->
 <el-drawer v-model="drawerVisible" :title="formMode === 'create' ? '新增应用' : '编辑应用'" size="960px" destroy-on-close>
+  <el-alert v-if="formSecretFailedLabels.length" type="warning" show-icon :closable="false" style="margin-bottom: 12px"
+    :title="'以下密钥无法用当前 FIELD_ENCRYPTION_KEY 解密：' + formSecretFailedLabels.join('、')"
+    description="可在对应配置项重新填写 Secret 后保存；AppSecret 请关闭本窗口后点击行内「密钥」重新生成。保存新密钥后即可恢复正常，不影响其他配置。"></el-alert>
   <wd-data-form v-if="drawerVisible" size="default" :mode="formMode"
     :api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : ''"
     :submit-api="formMode === 'edit' ? '/api/v1/admin/applications/' + formAppId : '/api/v1/admin/applications'"
@@ -457,19 +460,29 @@
 <el-dialog v-model="secretVisible" :title="'应用密钥 - ' + (secretApp ? secretApp.name : '')" width="520px" destroy-on-close>
   <div v-loading="secretLoading">
     <template v-if="secretInfo">
-      <el-alert type="warning" :closable="false" title="App Secret 为敏感凭证，请妥善保管，不要泄露给无关人员" style="margin-bottom: 12px" ></el-alert>
-      <el-descriptions :column="1" border>
-        <el-descriptions-item label="App Key">
-          <span class="secret-value">[[ secretApp ? secretApp.app_key : '' ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="App Secret">
-          <span class="secret-value">[[ secretInfo.app_secret ]]</span>
-        </el-descriptions-item>
-      </el-descriptions>
-      <div style="margin-top: 12px">
-        <el-button size="default" @click="onCopySecret">复制 Secret</el-button>
-        <el-button size="default" type="danger" plain :loading="secretRegenerating" @click="onRegenerateSecret">重新生成</el-button>
-      </div>
+      <template v-if="secretInfo.decrypt_failed">
+        <el-alert type="error" :closable="false" show-icon
+          title="当前 App Secret 无法用 FIELD_ENCRYPTION_KEY 解密"
+          description="请点击下方「重新生成」生成新的 App Secret，并同步更新接入方配置。" style="margin-bottom: 12px" ></el-alert>
+        <div>
+          <el-button size="default" type="danger" plain :loading="secretRegenerating" @click="onRegenerateSecret">重新生成</el-button>
+        </div>
+      </template>
+      <template v-else>
+        <el-alert type="warning" :closable="false" title="App Secret 为敏感凭证，请妥善保管，不要泄露给无关人员" style="margin-bottom: 12px" ></el-alert>
+        <el-descriptions :column="1" border>
+          <el-descriptions-item label="App Key">
+            <span class="secret-value">[[ secretApp ? secretApp.app_key : '' ]]</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="App Secret">
+            <span class="secret-value">[[ secretInfo.app_secret ]]</span>
+          </el-descriptions-item>
+        </el-descriptions>
+        <div style="margin-top: 12px">
+          <el-button size="default" @click="onCopySecret">复制 Secret</el-button>
+          <el-button size="default" type="danger" plain :loading="secretRegenerating" @click="onRegenerateSecret">重新生成</el-button>
+        </div>
+      </template>
     </template>
   </div>
   <template #footer>
@@ -571,6 +584,7 @@ AdminUI.start('/admin-panel/applications/', {
       formMode: 'create',
       formAppId: null,
       formTab: 'basic',
+      formSecretFailedLabels: [],
       formRules: {
         name: [{ required: true, message: '请输入应用名称', trigger: 'blur' }],
         cors_origins: [{
@@ -680,6 +694,7 @@ AdminUI.start('/admin-panel/applications/', {
       this.formMode = 'create';
       this.formAppId = null;
       this.formTab = 'basic';
+      this.formSecretFailedLabels = [];
       this.pendingGroupIds = null;
       this.drawerVisible = true;
     },
@@ -691,11 +706,18 @@ AdminUI.start('/admin-panel/applications/', {
     onRowAction: function (evt) {
       var row = evt.row;
       if (evt.command === 'edit') {
+        var self = this;
         this.formMode = 'edit';
         this.formAppId = row.id;
         this.formTab = 'basic';
+        this.formSecretFailedLabels = [];
         this.pendingGroupIds = null;
         this.drawerVisible = true;
+        WorkDesktop.request.get('/api/v1/admin/applications/' + row.id).then(function (res) {
+          if (res && res.success && res.data) {
+            self.formSecretFailedLabels = res.data.secret_decrypt_failed_labels || [];
+          }
+        });
       } else if (evt.command === 'secret') {
         this.openSecret(row);
       } else if (evt.command === 'diagnosis') {

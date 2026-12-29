@@ -107,6 +107,8 @@ class FakeWeChat:
             return self._resp(self._next(self.userinfo))
         if url.endswith("/cgi-bin/user/get"):
             return self._resp(self._next(self.user_detail))
+        if url.endswith("/cgi-bin/corp/get_corp_info"):
+            return self._resp({"errcode": 0, "corp_name": "测试企业"})
         raise AssertionError(f"unexpected GET {url}")
 
     def post(self, url, params=None, json=None, timeout=None):
@@ -1714,7 +1716,7 @@ class TestSelfHostedBind:
             body2["data"]["access_token"]
         )["user_id"] == normal_user.id
 
-        # 3) 不同 CorpID 应用登录，选择已有账号时因账号已绑定其他企微身份被拒绝
+        # 3) 不同 CorpID 应用登录，选择已有账号可新增绑定（按 CorpID 区分多企业绑定）
         state3 = create_self_hosted_state(api_client, other_corp_app)
         login2 = post_signed(
             api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
@@ -1723,39 +1725,66 @@ class TestSelfHostedBind:
         body3 = _json(login2)
         assert login2.status_code == 200, body3
         pending_token3 = body3["data"]["pending_token"]
-        conflict = api_client.post(
+        bound_other = api_client.post(
             f"/api/v1/public/wecom-login/{pending_token3}/login",
+            {"account": normal_user.username, "password": "test1234", "confirm_bind": True},
+            content_type="application/json",
+        )
+        assert bound_other.status_code == 200, _json(bound_other)
+        assert _json(bound_other)["data"]["user"]["id"] == normal_user.id
+        assert set(SocialAccount.objects.filter(
+            user=normal_user, provider="wechat_work"
+        ).values_list("open_id", flat=True)) == {
+            f"{CORPID}:zhangsan", "ww_other_corp:zhangsan",
+        }
+
+        state_other = create_self_hosted_state(api_client, other_corp_app)
+        login_other = post_signed(
+            api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": state_other, "redirect_uri": REDIRECT_URI},
+        )
+        body_other = _json(login_other)
+        assert login_other.status_code == 200, body_other
+        assert body_other["data"]["user"]["id"] == normal_user.id
+        assert body_other["data"]["persisted"] is True
+
+        # 4) 同一 CorpID 下不同企微身份仍视为冲突，需先解绑当前企业绑定再换绑
+        patch_wechat(monkeypatch, userinfo={"errcode": 0, "userid": "lisi"})
+        state4 = create_self_hosted_state(api_client, ww_app)
+        login_lisi = post_signed(
+            api_client, ww_app, SELF_HOSTED_EXCHANGE_PATH,
+            {"code": "CODE", "state": state4, "redirect_uri": REDIRECT_URI},
+        )
+        body_lisi = _json(login_lisi)
+        assert login_lisi.status_code == 200, body_lisi
+        pending_token4 = body_lisi["data"]["pending_token"]
+        conflict = api_client.post(
+            f"/api/v1/public/wecom-login/{pending_token4}/login",
             {"account": normal_user.username, "password": "test1234", "confirm_bind": True},
             content_type="application/json",
         )
         assert conflict.status_code == 409
         conflict_body = _json(conflict)
         assert conflict_body["code"] == -10804
-        assert "请先解绑" in conflict_body["message"]
-        assert SocialAccount.objects.filter(user=normal_user).count() == 1
+        assert "该账号在当前企业已绑定其他企业微信身份" in conflict_body["message"]
+        assert "请联系管理员解绑" in conflict_body["message"]
+        assert "CorpID" not in conflict_body["message"]
+        assert SocialAccount.objects.filter(user=normal_user).count() == 2
 
-        # 4) 解绑原企微身份后可重新绑定，并再次直接命中已绑定用户
+        # 5) 解绑当前企业原身份后重试，可换绑为同一企业新身份，其他企业绑定不受影响
         first_social.delete()
         retry = api_client.post(
-            f"/api/v1/public/wecom-login/{pending_token3}/login",
+            f"/api/v1/public/wecom-login/{pending_token4}/login",
             {"account": normal_user.username, "password": "test1234", "confirm_bind": True},
             content_type="application/json",
         )
         assert retry.status_code == 200, _json(retry)
         assert _json(retry)["data"]["user"]["id"] == normal_user.id
-        assert SocialAccount.objects.filter(user=normal_user).count() == 1
-        assert SocialAccount.objects.filter(
-            user=normal_user, open_id="ww_other_corp:zhangsan"
-        ).exists()
-
-        state4 = create_self_hosted_state(api_client, other_corp_app)
-        login_other = post_signed(
-            api_client, other_corp_app, SELF_HOSTED_EXCHANGE_PATH,
-            {"code": "CODE", "state": state4, "redirect_uri": REDIRECT_URI},
-        )
-        body4 = _json(login_other)
-        assert login_other.status_code == 200, body4
-        assert body4["data"]["user"]["id"] == normal_user.id
+        assert set(SocialAccount.objects.filter(
+            user=normal_user, provider="wechat_work"
+        ).values_list("open_id", flat=True)) == {
+            "ww_other_corp:zhangsan", f"{CORPID}:lisi",
+        }
         assert User.objects.filter(
             tenant=ww_app.tenant, phone="13800138000"
         ).count() == 1
@@ -1795,6 +1824,29 @@ class TestSelfServiceSocialAccounts:
         assert [item["id"] for item in items] == [mine.id]
         assert items[0]["open_id"] == f"{CORPID}:mine"
         assert items[0]["provider"] == "wechat_work"
+        assert items[0]["corpid"] == CORPID
+
+    def test_list_distinguishes_multiple_wecom_bindings_by_corpid(
+        self, api_client, app, app_access_token, normal_user
+    ):
+        first = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:multi", identity_type="internal",
+        )
+        second = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id="ww_other_corp:multi", identity_type="internal",
+        )
+        resp = api_client.get(
+            self._url(app_access_token),
+            HTTP_AUTHORIZATION=f"Bearer {_user_access_token(normal_user, app)}",
+        )
+        body = _json(resp)
+        assert resp.status_code == 200, body
+        assert body["data"]["count"] == 2
+        by_id = {item["id"]: item for item in body["data"]["social_accounts"]}
+        assert by_id[first.id]["corpid"] == CORPID
+        assert by_id[second.id]["corpid"] == "ww_other_corp"
 
     def test_unbind_own_binding_writes_audit(
         self, api_client, app, app_access_token, normal_user
@@ -1821,6 +1873,7 @@ class TestSelfServiceSocialAccounts:
         assert audit.actor_id == normal_user.id
         assert audit.detail["social_account_id"] == social.id
         assert audit.detail["open_id"] == f"{CORPID}:unbind"
+        assert audit.detail["corpid"] == CORPID
 
     def test_unbind_missing_or_foreign_binding_returns_404(
         self, api_client, app, app_access_token, normal_user, user_b
@@ -1865,7 +1918,7 @@ class TestSelfServiceSocialAccounts:
         )
         second = SocialAccount.objects.create(
             user=locked, provider="wechat_work",
-            open_id=f"{CORPID}:locked2", identity_type="internal",
+            open_id="ww_other_corp:locked2", identity_type="internal",
         )
         headers = {
             "HTTP_AUTHORIZATION": f"Bearer {_user_access_token(locked, app)}"
@@ -1965,14 +2018,11 @@ class TestAdminSocialAccountManagement:
         assert audit.resource_id == social.id
         assert audit.detail["target_user_id"] == normal_user.id
         assert audit.detail["social_account_id"] == social.id
+        assert audit.detail["corpid"] == CORPID
 
     def test_admin_merge_moves_social_accounts_and_disables_source(
         self, api_client, staff_auth_headers, normal_user, staff_user
     ):
-        target_social = SocialAccount.objects.create(
-            user=normal_user, provider="wechat_work",
-            open_id=f"{CORPID}:target", identity_type="internal",
-        )
         source = User.objects.create_user(
             tenant=normal_user.tenant, username="merge_source",
             password="test1234",
@@ -2004,7 +2054,10 @@ class TestAdminSocialAccountManagement:
         assert data["moved_social_account_ids"] == moved_ids
         assert data["source_disabled"] is True
         result_ids = {item["id"] for item in data["social_accounts"]}
-        assert result_ids == {target_social.id, *moved_ids}
+        assert result_ids == set(moved_ids)
+        assert {item["corpid"] for item in data["social_accounts"]} == {
+            CORPID, "ww_other_corp",
+        }
         source.refresh_from_db()
         assert source.status == 0
         for sid in moved_ids:
@@ -2019,7 +2072,40 @@ class TestAdminSocialAccountManagement:
         assert audit.resource_id == normal_user.id
         assert audit.detail["target_user_id"] == normal_user.id
         assert audit.detail["source_user_id"] == source.id
-        assert audit.detail["moved_social_account_ids"] == moved_ids
+
+    def test_admin_merge_rejects_same_corpid_binding_conflict(
+        self, api_client, staff_auth_headers, normal_user
+    ):
+        target_social = SocialAccount.objects.create(
+            user=normal_user, provider="wechat_work",
+            open_id=f"{CORPID}:target", identity_type="internal",
+        )
+        source = User.objects.create_user(
+            tenant=normal_user.tenant, username="merge_conflict_source",
+            password="test1234",
+        )
+        source_social = SocialAccount.objects.create(
+            user=source, provider="wechat_work",
+            open_id=f"{CORPID}:src_conflict", identity_type="internal",
+        )
+        resp = api_client.post(
+            f"/api/v1/admin/users/{normal_user.id}/merge",
+            json.dumps({"source_user_id": source.id}),
+            content_type="application/json",
+            **staff_auth_headers,
+        )
+        body = _json(resp)
+        assert resp.status_code == 409, body
+        assert body["code"] == -10804
+        assert "同一个企业下将存在多个企业微信绑定" in body["message"]
+        assert "请先解绑后再合并" in body["message"]
+        assert "CorpID" not in body["message"]
+        source.refresh_from_db()
+        assert source.status == 1
+        target_social.refresh_from_db()
+        assert target_social.user_id == normal_user.id
+        source_social.refresh_from_db()
+        assert source_social.user_id == source.id
 
     def test_admin_merge_validation(
         self, api_client, staff_auth_headers, normal_user, user_b

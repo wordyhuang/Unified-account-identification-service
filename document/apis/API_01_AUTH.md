@@ -1,9 +1,9 @@
 > **文档创建时间**: 2026-10-17 14:10:00
-> **最后修改时间**: 2026-12-28 01:15:00
-> **当前版本**: V\_1.18
+> **最后修改时间**: 2026-12-28 23:58:00
+> **当前版本**: V\_1.19
 > **适用对象**: 对接本服务的 AI Agent、外部应用开发者、C 端 App / H5 开发者
 > **核心目标**: 提供 `/api/v1/auth/*` 全部客户端认证接口的完整定义
-> **文档简略描述**: V\_1.18 企业微信 OAuth `redirect_uri` 改为优先取应用「微信配置 → 企业微信」中的「扫码登录 redirect_uri」/「扫码绑定 redirect_uri」（`wechat_work_login_redirect_uri` / `wechat_work_bind_redirect_uri`），配置后 `public/bind_sessions` 等流程的 `redirect_uri` 可省略且不再依赖 `callback_urls`；未配置时回退 `WECHAT_WORK_BIND_CALLBACK_URL` / `WECHAT_WORK_CALLBACK_URL` 等旧逻辑。V\_1.17 澄清旧托管绑定流程 `redirect_uri` 语义：`return_url` 仅为绑定最终结果回跳地址。V\_1.16 校正登录后企业微信绑定引导三字段说明与四态判断表（`wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url`），推荐 `public/bind_sessions` + 统一回调；企业微信接入以 `document/apis/` 为准（API\_06\_WEWORK）。V\_1.10 强制改密免原密码
+> **文档简略描述**: V\_1.19 多企业微信绑定规则说明：同一 UAIS 用户可绑定多个企业微信身份，按 CorpID 区分，每个 CorpID 下最多绑定一个身份，不同 CorpID 可分别绑定；社交账号列表返回 `corpid` 用于区分不同企业绑定，解绑按 `social_id` 仅解除对应企业绑定，管理端解绑审计记录 `corpid`；同一 CorpID 其他身份冲突返回 409 `-10804`「该账号在当前企业（CorpID 相同）下已绑定其他企业微信身份，请先解绑后再绑定」。V\_1.18 企业微信 OAuth `redirect_uri` 改为优先取应用「微信配置 → 企业微信」中的「扫码登录 redirect_uri」/「扫码绑定 redirect_uri」（`wechat_work_login_redirect_uri` / `wechat_work_bind_redirect_uri`），配置后 `public/bind_sessions` 等流程的 `redirect_uri` 可省略且不再依赖 `callback_urls`；未配置时回退 `WECHAT_WORK_BIND_CALLBACK_URL` / `WECHAT_WORK_CALLBACK_URL` 等旧逻辑。V\_1.17 澄清旧托管绑定流程 `redirect_uri` 语义：`return_url` 仅为绑定最终结果回跳地址。V\_1.16 校正登录后企业微信绑定引导三字段说明与四态判断表（`wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url`），推荐 `public/bind_sessions` + 统一回调；企业微信接入以 `document/apis/` 为准（API\_06\_WEWORK）。V\_1.10 强制改密免原密码
 
 ***
 
@@ -387,13 +387,13 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 }
 ```
 
-- 仅返回当前用户、当前租户的 `SocialAccount` 记录；同一用户可绑定多个企业微信身份
+- 仅返回当前用户、当前租户的 `SocialAccount` 记录；同一用户可绑定多个企业微信身份（按 CorpID 区分，每个 CorpID 下最多绑定一个身份，不同 CorpID 可分别绑定），返回项含 `corpid` 字段用于区分不同企业绑定（历史记录无 `extra_data.corpid` 时从 `open_id` 前缀提取）
 - `identity_type`：`internal`（企业成员 userid）/ `external`（外部联系人 openid）
 - `openid` 仅外部联系人身份存在，内部成员为空字符串
 
 #### 解绑社交账号 `DELETE /api/v1/auth/me/social-accounts/<social_id>`
 
-- 只能解绑属于当前用户且属于当前租户的绑定；不存在 / 非本人 / 跨租户统一返回 404 `-10602`「绑定关系不存在」
+- 只能解绑属于当前用户且属于当前租户的绑定，按 `social_id` 精确解除对应企业微信绑定，不影响同一账号在其他 CorpID 下的绑定；不存在 / 非本人 / 跨租户统一返回 404 `-10602`「绑定关系不存在」
 - **最后登录方式保护**：若当前用户无可用密码，且该绑定是其唯一的第三方绑定，返回 400 `-10602`「至少保留一种登录方式，暂不能解绑最后一个第三方绑定」
 - 成功响应 `data`：
 
@@ -493,4 +493,5 @@ Token 时效：用户 `access_token` 2 小时；`refresh_token` 30 天；应用 
 | V\_1.13 | 2026-12-27 | §2.1 登录响应新增企业微信绑定引导字段 `wechat_work_bound` / `wechat_work_bind_required` / `wechat_work_bind_url`；新增 §4.1 强制绑定企业微信拦截策略（`403 / -10804` 与白名单）；同步企业微信登录未绑定账号改为账号选择流程、新建账号不再默认强制改密                                                                                       |
 | V\_1.16 | 2026-12-27 | 按实际实现校正并明确登录后绑定引导判断：恢复登录响应 `wechat_work_bind_url` 字段说明（应用企微就绪且未绑定时返回已二验托管绑定票据地址，未就绪为 `null`）与登录接口可选 `return_url` 入参说明；新增四态判断与下一步处理表（含未开启/未配置不提示、非强制可选引导、强制绑定 `403/-10804` 与绑定后实时恢复），推荐接入方使用 `public/bind_sessions` + 统一回调；明确接入方以 `document/apis/` 文档为准 |
 | V\_1.17 | 2026-12-28 | 澄清旧托管绑定流程的 `redirect_uri` 语义：登录响应 `wechat_work_bind_url` 打开的托管绑定页发起企微授权时，OAuth `redirect_uri` 固定由 UAIS `resolve_bind_callback_url` 生成（`WECHAT_WORK_BIND_CALLBACK_URL`，否则 `WECHAT_WORK_CALLBACK_URL` 同域或请求域 `/wework/bind/callback`），接入方不能指定；登录入参 `return_url` 只是绑定结果最终回跳地址；只有 `public/bind_sessions` 的 `redirect_uri` 由接入方传入并在应用 `callback_urls` 白名单校验 |
+| V\_1.19 | 2026-12-28 | 多企业微信绑定规则说明：同一用户可按不同 CorpID 绑定多个企业微信身份（每个 CorpID 最多一个）；社交账号列表返回 `corpid` 区分企业绑定，解绑按 `social_id` 仅解除对应企业绑定；解绑审计补充 `corpid`；补充同 CorpID 其他身份冲突提示 |
 | V\_1.18 | 2026-12-28 | 企业微信 OAuth `redirect_uri` 归口到应用企业微信设置：新增 `wechat_work_login_redirect_uri`（扫码登录 redirect_uri）与 `wechat_work_bind_redirect_uri`（扫码绑定 redirect_uri），配置后登录/绑定流程（含托管与公开物料、绑定票据）统一使用配置值，`public/bind_sessions` 的 `redirect_uri` 可省略且不再校验 `callback_urls`；未配置时回退旧环境变量/白名单逻辑；`return_url` 仍仅为最终结果回跳地址 |

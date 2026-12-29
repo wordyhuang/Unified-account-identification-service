@@ -138,6 +138,8 @@ class FakeWeChat:
             return self._resp(self.userinfo)
         if url.endswith("/cgi-bin/user/get"):
             return self._resp({"errcode": 0})
+        if url.endswith("/cgi-bin/corp/get_corp_info"):
+            return self._resp({"errcode": 0, "corp_name": "测试企业"})
         raise AssertionError(f"unexpected GET {url}")
 
     def post(self, url, params=None, json=None, timeout=None):
@@ -311,6 +313,19 @@ class TestBindPageSession:
         resp = api_client.get(BIND_PAGE_PATH)
         assert resp.status_code == 400
 
+    def test_entry_disabled_user_shows_specific_message(
+        self, api_client, ww_app, normal_user
+    ):
+        data = _create_ticket(api_client, ww_app, normal_user)
+        normal_user.status = 0
+        normal_user.save(update_fields=["status"])
+        parsed = urlparse(data["bind_url"])
+        resp = api_client.get(f"{parsed.path}?{parsed.query}")
+        assert resp.status_code == 403
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "绑定账号已被禁用" in html
+
 
 # ==================== 二次验证 ====================
 
@@ -341,6 +356,18 @@ class TestBindSecondaryVerification:
         html = page.content.decode("utf-8")
         assert "前往企业微信授权绑定" in html
         assert "密码验证" not in html
+
+    def test_verify_password_disabled_user_shows_specific_message(
+        self, api_client, ww_app, normal_user
+    ):
+        _open_bind_session(api_client, ww_app, normal_user)
+        normal_user.status = 0
+        normal_user.save(update_fields=["status"])
+        resp = api_client.post("/wework/bind/verify/password", {"password": "test1234"})
+        assert resp.status_code == 403
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "绑定账号已被禁用" in html
 
     def test_password_attempt_limit(self, api_client, ww_app, normal_user):
         _open_bind_session(api_client, ww_app, normal_user)
@@ -399,6 +426,17 @@ class TestBindSecondaryVerification:
 
         monkeypatch.setattr("apps.accounts.views.send_sms", fake_send_sms)
         return sent
+
+    def test_sms_send_disabled_user_returns_specific_message(
+        self, api_client, ww_app, normal_user, sms_ready
+    ):
+        _open_bind_session(api_client, ww_app, normal_user)
+        normal_user.status = 0
+        normal_user.save(update_fields=["status"])
+        resp = api_client.post("/wework/bind/sms/send")
+        assert resp.status_code == 403
+        body = _json(resp)
+        assert "绑定账号已被禁用" in body["message"]
 
     def test_sms_verify_flow(self, api_client, ww_app, normal_user, sms_ready):
         resp = _open_bind_session(api_client, ww_app, normal_user)
@@ -558,11 +596,10 @@ class TestBindStartAndCallback:
         self._ready_client(api_client, ww_app, normal_user)
         _resp, state = _start_bind(api_client)
         resp = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["error"]
-        assert query["wework_bind_code"] == ["-10804"]
-        assert "已绑定其他账号" in query["wework_bind_message"][0]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "已绑定其他账号" in html
         assert SocialAccount.objects.filter(user=user_b).count() == 1
         assert WeChatWorkBindTicket.objects.get().result_status == "error"
 
@@ -576,12 +613,11 @@ class TestBindStartAndCallback:
         self._ready_client(api_client, ww_app, normal_user)
         _resp, state = _start_bind(api_client)
         resp = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["error"]
-        assert query["wework_bind_code"] == ["-10802"]
-        assert query["wechat_errcode"] == ["50001"]
-        assert query["wechat_errmsg"] == ["server error"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "企业微信" in html
+        assert WeChatWorkBindTicket.objects.get().result_status == "error"
 
     def test_callback_user_cancelled_returns_error_with_state(
         self, api_client, ww_app, normal_user
@@ -589,11 +625,10 @@ class TestBindStartAndCallback:
         self._ready_client(api_client, ww_app, normal_user, state="s-keep")
         _resp, state = _start_bind(api_client)
         resp = api_client.get(f"{BIND_CALLBACK_PATH}?error=access_denied&state={state}")
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["error"]
-        assert query["wework_bind_message"] == ["用户取消授权或授权失败"]
-        assert query["state"] == ["s-keep"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "用户取消授权或授权失败" in html
         assert WeChatWorkBindTicket.objects.get().result_status == "cancelled"
 
     def test_callback_invalid_state_renders_error_page(self, api_client):
@@ -620,9 +655,10 @@ class TestBindStartAndCallback:
         _resp, state = _start_bind(api_client)
         WeChatWorkBindTicket.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
         resp = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["error"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "绑定请求已过期" in html
         assert WeChatWorkBindTicket.objects.get().result_status == "expired"
 
     def test_callback_rejects_disabled_user(self, api_client, ww_app, normal_user):
@@ -631,7 +667,8 @@ class TestBindStartAndCallback:
         normal_user.status = 0
         normal_user.save(update_fields=["status"])
         resp = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["error"]
-        assert query["wework_bind_code"] == ["-10103"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定未完成" in html
+        assert "绑定账号已被禁用" in html
+        assert WeChatWorkBindTicket.objects.get().result_status == "error"

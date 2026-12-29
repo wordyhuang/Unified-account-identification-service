@@ -5,6 +5,8 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ParseError
 from rest_framework.status import HTTP_400_BAD_REQUEST
 from common.errors import BusinessError, ErrorCode, ERROR_MESSAGES
+from common.field_crypto import SecretDecryptionError
+from common.token_security import CacheUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,40 @@ def _extract_error_message(detail):
 
 
 def exception_handler(exc, context):
+    if isinstance(exc, SecretDecryptionError):
+        logger.exception("敏感字段解密失败，请检查 FIELD_ENCRYPTION_KEY 是否与历史配置一致")
+        return Response(
+            api_response(
+                ErrorCode.INTERNAL_ERROR,
+                message="敏感字段解密失败，请确认 .env 中 FIELD_ENCRYPTION_KEY 未被更换（可从 .env.bak.* 恢复）",
+            ),
+            status=500,
+        )
+    try:
+        from django.db import OperationalError
+
+        if isinstance(exc, OperationalError) and (
+            "Unknown column" in str(exc) or "no such column" in str(exc)
+        ):
+            logger.exception("数据库结构与代码版本不一致")
+            return Response(
+                api_response(
+                    ErrorCode.INTERNAL_ERROR,
+                    message="数据库结构与当前代码版本不一致，请执行安装脚本或 python manage.py migrate 后再重试",
+                ),
+                status=500,
+            )
+    except ImportError:
+        pass
+    if isinstance(exc, CacheUnavailableError):
+        logger.error("安全缓存不可用: %s", exc)
+        return Response(
+            api_response(
+                ErrorCode.INTERNAL_ERROR,
+                message="安全缓存服务不可用，请检查 .env 中的 REDIS_URL 或 ALLOW_LOCAL_SECURITY_CACHE 配置",
+            ),
+            status=503,
+        )
     if isinstance(exc, BusinessError):
         # 配额超限使用 403，其余业务错误沿用 400
         status_code = (

@@ -4,7 +4,7 @@
 功能：
   1. 检查远端 dist 分支是否有变更
   2. 有变更则更新代码到脚本所在目录（可用 -DeployDir 或 DEPLOY_DIR 覆盖）
-  3. 更新完成后执行 install.ps1 / install.bat / install.sh（Windows 优先前两者）
+  3. 更新完成后执行 install.ps1 / install.bat / install.sh（按平台自动选择）
   4. 注册 Windows 计划任务：SYSTEM 账户，开机后每 5 分钟执行一次
 
 用法（PowerShell）：
@@ -240,7 +240,7 @@ function Invoke-Install {
             }
             Write-Log '执行 install.sh'
             $global:LASTEXITCODE = 0
-            & $bash ./install.sh | Out-Host
+            & $bash $installSh | Out-Host
             return $LASTEXITCODE
         }
 

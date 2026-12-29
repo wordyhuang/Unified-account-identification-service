@@ -100,6 +100,8 @@ class FakeWeChat:
             data = self._next(self.userinfo)
         elif url.endswith("/cgi-bin/user/get"):
             data = self._next(self.user_detail)
+        elif url.endswith("/cgi-bin/corp/get_corp_info"):
+            data = {"errcode": 0, "corp_name": "测试企业"}
         else:
             raise AssertionError(f"unexpected GET {url}")
 
