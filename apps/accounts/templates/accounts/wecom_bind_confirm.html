@@ -14,7 +14,12 @@
     .row .label { color: #646a73; flex: 0 0 auto; }
     .row .value { font-weight: 600; word-break: break-all; text-align: right; }
     .notice { margin: 18px 0 0; padding: 12px 14px; background: #fff7e6; border: 1px solid #ffd591; border-radius: 8px; color: #8c4a00; font-size: 13px; line-height: 1.6; }
+    .check-option { display: flex; align-items: flex-start; gap: 8px; margin: 16px 0 0; font-size: 14px; color: #1f2329; line-height: 1.5; cursor: pointer; }
+    .check-option input { margin-top: 2px; }
+    .check-hint { margin: 6px 0 0; font-size: 12.5px; color: #646a73; line-height: 1.5; }
     .error { margin: 0 0 16px; padding: 12px 14px; background: #fff1f0; border: 1px solid #ffccc7; border-radius: 8px; color: #cf1322; font-size: 14px; }
+    .success-box { margin: 0 0 12px; padding: 12px 14px; background: #f6ffed; border: 1px solid #b7eb8f; border-radius: 8px; color: #237804; font-size: 14px; line-height: 1.6; }
+    .success-hint { color: #646a73; font-size: 13px; line-height: 1.6; margin: 0; }
     .actions { display: flex; gap: 12px; margin-top: 24px; }
     button { flex: 1; height: 40px; border-radius: 8px; font-size: 15px; cursor: pointer; border: 1px solid #d0d3d6; background: #fff; color: #1f2329; }
     button.primary { border-color: #1677ff; background: #1677ff; color: #fff; }
@@ -24,24 +29,40 @@
 <body>
   <div class="wrap">
     <div class="card">
-      <h1>{% if error_message %}绑定未完成{% else %}确认绑定企业微信{% endif %}</h1>
+      <h1 id="page-title">{% if error_message %}绑定未完成{% else %}确认绑定企业微信{% endif %}</h1>
       {% if error_message %}
       <div class="error" id="error-box">{{ error_message }}</div>
       <p class="desc" style="margin-top:16px;margin-bottom:0;">如需解绑企业微信，请联系管理员；处理后请返回原页面重新发起绑定。</p>
       {% else %}
-      <p class="desc">请确认以下企业微信身份确为您本人，并确认要绑定到该账号。若非您本人操作，请立即取消。</p>
-      <div class="row"><span class="label">应用</span><span class="value">{{ app_name }}</span></div>
-      {% if corp_name %}
-      <div class="row"><span class="label">所属企业</span><span class="value">{{ corp_name }}</span></div>
-      {% endif %}
-      <div class="row"><span class="label">{{ identity_label }}</span><span class="value">{{ identity_display }}</span></div>
-      <div class="row"><span class="label">绑定账号</span><span class="value">{{ account_display }}</span></div>
-      <div class="notice">确认后，该企业微信身份将绑定到上述账号，并可用于登录该账号。请勿在他人引导下确认。</div>
-      <div class="error" id="error-box" style="display:none;"></div>
-      <p class="desc" id="error-hint" style="display:none;margin-top:12px;margin-bottom:0;">如需解绑企业微信，请联系管理员；处理后请返回原页面重新发起绑定。</p>
-      <div class="actions">
-        <button type="button" id="cancel-btn">取消</button>
-        <button type="button" class="primary" id="confirm-btn">确认绑定</button>
+      <div id="confirm-view">
+        <p class="desc">请确认以下企业微信身份确为您本人，并确认要绑定到该账号。若非您本人操作，请立即取消。</p>
+        <div class="row"><span class="label">应用</span><span class="value">{{ app_name }}</span></div>
+        {% if corp_name %}
+        <div class="row"><span class="label">所属企业</span><span class="value">{{ corp_name }}</span></div>
+        {% endif %}
+        <div class="row"><span class="label">{{ identity_label }}</span><span class="value">{{ identity_display }}</span></div>
+        <div class="row"><span class="label">绑定账号</span><span class="value">{{ account_display }}</span></div>
+        <div class="notice">确认后，该企业微信身份将绑定到上述账号，并可用于登录该账号。请勿在他人引导下确认。</div>
+        {% if can_import_phone %}
+        <label class="check-option" for="import-phone">
+          <input type="checkbox" id="import-phone" checked>
+          <span>导入企业微信手机号{% if wecom_phone_masked %}（{{ wecom_phone_masked }}）{% endif %}</span>
+        </label>
+        <p class="check-hint">当前账号未填写手机号，确认绑定后将导入该手机号；取消勾选则不导入。</p>
+        {% endif %}
+        <div class="error" id="error-box" style="display:none;"></div>
+        <p class="desc" id="error-hint" style="display:none;margin-top:12px;margin-bottom:0;">如需解绑企业微信，请联系管理员；处理后请返回原页面重新发起绑定。</p>
+        <div class="actions">
+          <button type="button" id="cancel-btn">取消</button>
+          <button type="button" class="primary" id="confirm-btn">确认绑定</button>
+        </div>
+      </div>
+      <div id="success-view" style="display:none;">
+        <div class="success-box" id="success-message">企业微信已成功绑定到您的账号。</div>
+        <p class="success-hint" id="success-redirect-hint">即将跳转回应用，请稍候…</p>
+        <div class="actions">
+          <button type="button" class="primary" id="redirect-btn">继续前往</button>
+        </div>
       </div>
       {% endif %}
     </div>
@@ -54,12 +75,42 @@
       var errorHint = document.getElementById("error-hint");
       var confirmBtn = document.getElementById("confirm-btn");
       var cancelBtn = document.getElementById("cancel-btn");
+      var importPhone = document.getElementById("import-phone");
+      var confirmView = document.getElementById("confirm-view");
+      var successView = document.getElementById("success-view");
+      var successMessage = document.getElementById("success-message");
+      var successHint = document.getElementById("success-redirect-hint");
+      var redirectBtn = document.getElementById("redirect-btn");
+      var redirectTarget = "";
       function showError(message, showHint) {
         errorBox.textContent = message || "操作失败，请稍后重试";
         errorBox.style.display = "block";
         if (errorHint) {
           errorHint.style.display = showHint === false ? "none" : "block";
         }
+      }
+      function showSuccess(data) {
+        redirectTarget = data.redirect_url || "";
+        if (confirmView) { confirmView.style.display = "none"; }
+        if (successView) { successView.style.display = "block"; }
+        var title = document.getElementById("page-title");
+        if (title) { title.textContent = "绑定成功"; }
+        var message = data.already_bound
+          ? "该企业微信已绑定到当前账号，无需重复绑定。"
+          : "企业微信已成功绑定到您的账号。";
+        if (data.phone_imported) {
+          message += " 已同步导入手机号。";
+        }
+        if (successMessage) { successMessage.textContent = message; }
+        if (!redirectTarget) {
+          if (successHint) { successHint.textContent = "可关闭本页面。"; }
+          if (redirectBtn) { redirectBtn.style.display = "none"; }
+          return;
+        }
+        if (successHint) { successHint.textContent = "即将跳转回应用，请稍候…"; }
+        setTimeout(function () {
+          window.location.href = redirectTarget;
+        }, 2000);
       }
       function submit(action) {
         confirmBtn.disabled = true;
@@ -68,7 +119,11 @@
         fetch("/api/v1/public/wecom-bind/confirm", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: TOKEN, action: action })
+          body: JSON.stringify({
+            token: TOKEN,
+            action: action,
+            import_phone: importPhone ? !!importPhone.checked : true
+          })
         }).then(function (response) {
           return response.json();
         }).then(function (body) {
@@ -78,10 +133,8 @@
               showError(data.message || "已取消绑定，请返回原页面重新发起绑定", false);
               return;
             }
-            if (data.redirect_url) {
-              window.location.href = data.redirect_url;
-              return;
-            }
+            showSuccess(data);
+            return;
           }
           // 绑定失败或中断时留在 UAIS 页面提示；确认令牌已消费，不再允许重复提交
           showError((body && body.message) || "操作失败，请返回原页面重新发起绑定");
@@ -89,6 +142,11 @@
           showError("网络异常，请稍后重试", false);
           confirmBtn.disabled = false;
           cancelBtn.disabled = false;
+        });
+      }
+      if (redirectBtn) {
+        redirectBtn.addEventListener("click", function () {
+          if (redirectTarget) { window.location.href = redirectTarget; }
         });
       }
       confirmBtn.addEventListener("click", function () { submit("confirm"); });

@@ -327,6 +327,7 @@ class WeChatWorkBindTicket(models.Model):
     )
     scene = models.CharField(max_length=16, default="qr", verbose_name="绑定场景")
     scope = models.CharField(max_length=64, blank=True, default="", verbose_name="授权scope")
+    import_phone = models.BooleanField(default=True, verbose_name="导入企业微信手机号")
     client_state = models.CharField(
         max_length=256, null=True, blank=True, verbose_name="应用自定义state"
     )

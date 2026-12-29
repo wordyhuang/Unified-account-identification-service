@@ -9,7 +9,10 @@
   .page-card:last-child { margin-bottom: 0; }
   .import-tip { margin: 0 0 8px; color: var(--el-text-color-secondary); font-size: 12px; }
   .form-hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: 12px; }
-  .tab-footer { display: flex; justify-content: flex-end; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+  .tab-footer { display: flex; justify-content: flex-end; align-items: center; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+  .tag-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .tag-toolbar-title { font-size: 13px; color: var(--el-text-color-regular); }
+  .tag-tip { color: var(--el-text-color-secondary); font-size: 12px; }
   .muted { color: var(--el-text-color-secondary); font-size: 12px; }
   .token-text { font-family: monospace; font-size: 12px; word-break: break-all; background: var(--el-fill-color-light); padding: 8px 10px; border-radius: 4px; max-height: 90px; overflow: auto; }
   .quota-limit-hint { margin-bottom: 10px; padding: 8px 12px; border-radius: 6px; background: var(--el-color-warning-light-9);
@@ -245,12 +248,17 @@
       </div>
     </el-tab-pane>
 
-    <el-tab-pane v-if="formMode === 'edit'" label="标签" name="tags">
+    <el-tab-pane label="标签" name="tags">
+      <div class="tag-toolbar">
+        <span class="tag-toolbar-title">选择标签</span>
+        <el-button type="primary" link @click="openTagCreate"><el-icon><Plus></Plus></el-icon>添加标签</el-button>
+      </div>
       <div v-loading="tagLoading">
-        <wd-checkbox-list v-model="tagIds" api="/api/v1/admin/tags" text-prop="name" value-prop="id"></wd-checkbox-list>
+        <wd-checkbox-list :key="'tag-options-' + tagListVersion" v-model="tagIds" api="/api/v1/admin/tags" text-prop="name" value-prop="id"></wd-checkbox-list>
       </div>
       <div class="tab-footer">
-        <el-button type="primary" :loading="tagSaving" @click="onTagSave">保存标签</el-button>
+        <el-button v-if="formMode === 'edit'" type="primary" :loading="tagSaving" @click="onTagSave">保存标签</el-button>
+        <span v-else class="tag-tip">标签将在创建用户后一并保存</span>
       </div>
     </el-tab-pane>
 
@@ -367,6 +375,16 @@
   <template #footer>
     <el-button size="default" @click="batchTypeVisible = false">取消</el-button>
     <el-button size="default" type="primary" :loading="batchSaving" @click="onBatchTypeSave">确定</el-button>
+  </template>
+</el-dialog>
+
+<!-- 添加标签 -->
+<el-dialog v-model="tagCreateVisible" title="添加标签" width="420px" destroy-on-close append-to-body @closed="onTagCreateClosed">
+  <el-input v-model="tagCreateName" maxlength="64" show-word-limit placeholder="请输入标签名称，如：财务部" clearable
+    @keyup.enter="onTagCreateSubmit"></el-input>
+  <template #footer>
+    <el-button @click="tagCreateVisible = false">取消</el-button>
+    <el-button type="primary" :loading="tagCreateSaving" :disabled="!tagCreateName.trim()" @click="onTagCreateSubmit">确定</el-button>
   </template>
 </el-dialog>
 
@@ -524,6 +542,10 @@ AdminUI.start('/admin-panel/users/', {
       tagIds: [],
       tagLoading: false,
       tagSaving: false,
+      tagListVersion: 0,
+      tagCreateVisible: false,
+      tagCreateName: '',
+      tagCreateSaving: false,
       pwdResult: null,
       pwdSaving: false,
       socialAccounts: [],
@@ -615,6 +637,8 @@ AdminUI.start('/admin-panel/users/', {
       this.formUserId = null;
       this.editTab = 'basic';
       this.pwdResult = null;
+      this.tagIds = [];
+      this.tagListVersion += 1;
       this.drawerVisible = true;
     },
     openEdit: function (row) {
@@ -632,10 +656,22 @@ AdminUI.start('/admin-panel/users/', {
       this.pwdResult = null;
       this.roleIds = [];
       this.tagIds = [];
+      this.tagListVersion += 1;
+      this.tagCreateVisible = false;
+      this.tagCreateName = '';
       this.socialAccounts = [];
     },
     onFormSuccess: function (data) {
       this.loadQuota();
+      // 新增用户时，如果已在「标签」页签勾选了标签，创建成功后一并绑定
+      if (this.formMode === 'create' && data && data.id && this.tagIds.length) {
+        WorkDesktop.request.put('/api/v1/admin/users/' + data.id + '/tags', {
+          tag_ids: this.tagIds
+        }).then(function (res) {
+          if (res && res.success) ElementPlus.ElMessage.success('标签已保存');
+          else AdminUI.toastFail(res, '标签保存失败');
+        });
+      }
       if (data && data._generated_username) {
         ElementPlus.ElMessageBox.alert(
           '用户名：' + data._generated_username + '\n初始密码：' + data._generated_password,
@@ -700,6 +736,34 @@ AdminUI.start('/admin-panel/users/', {
         }
       }).finally(function () {
         self.tagSaving = false;
+      });
+    },
+    openTagCreate: function () {
+      this.tagCreateName = '';
+      this.tagCreateVisible = true;
+    },
+    onTagCreateClosed: function () {
+      this.tagCreateName = '';
+    },
+    onTagCreateSubmit: function () {
+      var self = this;
+      var name = this.tagCreateName.trim();
+      if (!name || this.tagCreateSaving) return;
+      this.tagCreateSaving = true;
+      WorkDesktop.request.post('/api/v1/admin/tags/create', { name: name }).then(function (res) {
+        if (res && res.success) {
+          ElementPlus.ElMessage.success('标签已创建');
+          self.tagCreateVisible = false;
+          // 刷新标签备选列表，并自动勾选新标签
+          self.tagListVersion += 1;
+          if (res.data && res.data.id != null && self.tagIds.indexOf(res.data.id) === -1) {
+            self.tagIds.push(res.data.id);
+          }
+        } else {
+          AdminUI.toastFail(res, '添加标签失败');
+        }
+      }).finally(function () {
+        self.tagCreateSaving = false;
       });
     },
 

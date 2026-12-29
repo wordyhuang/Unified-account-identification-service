@@ -388,6 +388,7 @@
             :loading="userSearching" placeholder="输入用户名 / 手机号搜索" style="width: 100%">
             <el-option v-for="u in userOptions" :key="u.id" :label="u.username + (u.phone ? '（' + u.phone + '）' : '')" :value="u.id" ></el-option>
           </el-select>
+          <div class="field-hint">若该账号已绑定所选应用对应的企业微信，将不允许再生成绑定码并给出提示</div>
         </el-form-item>
         <el-form-item label="企业微信应用">
           <el-select v-model="form.app_id" placeholder="选择已配置企业微信的应用" style="width: 100%">

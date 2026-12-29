@@ -933,6 +933,18 @@ def _resolve_wecom_bind_code_app(body, tenant_id):
     return candidates[0], None
 
 
+def _wecom_user_already_bound_message(tenant_id, user, app):
+    """单人绑定码校验：目标用户已绑定该应用 CorpID 的企业微信时返回提示文案。"""
+    from apps.accounts.wechat_work_service import get_wechat_work_binding
+
+    corpid = (getattr(app, "wechat_work_corpid", "") or "").strip()
+    if not corpid:
+        return None
+    if get_wechat_work_binding(tenant_id, user.id, corpid) is None:
+        return None
+    return f"账号 {user.username} 已绑定该应用的企业微信，无需重复生成绑定码"
+
+
 def _mask_account_name(value):
     value = (value or "").strip()
     if not value:
@@ -1021,6 +1033,11 @@ def wechat_work_bind_codes_view(request):
     if app_err:
         return Response(error(ErrorCode.PARAM_INVALID, message=app_err), status=400)
 
+    if mode == "single":
+        bound_message = _wecom_user_already_bound_message(request.tenant_id, user, app)
+        if bound_message:
+            return Response(error(ErrorCode.PARAM_INVALID, message=bound_message), status=400)
+
     max_uses = body.get("max_uses")
     if max_uses is not None:
         try:
@@ -1102,6 +1119,7 @@ def wechat_work_bind_code_detail_view(request, code_id):
     if request.method == "PATCH":
         body = request.data if isinstance(request.data, dict) else {}
         changed = []
+        original_user_id, original_app_id = obj.user_id, obj.app_id
 
         if "mode" in body and body.get("mode") != obj.mode:
             return Response(error(ErrorCode.PARAM_INVALID, message="mode 创建后不可修改"), status=400)
@@ -1182,6 +1200,16 @@ def wechat_work_bind_code_detail_view(request, code_id):
 
         if not changed:
             return Response(error(ErrorCode.PARAM_MISSING, message="缺少需要修改的配置项"), status=400)
+
+        pair_changed = obj.user_id != original_user_id or obj.app_id != original_app_id
+        if obj.mode == "single" and pair_changed and obj.user_id and obj.app_id:
+            bound_message = _wecom_user_already_bound_message(
+                request.tenant_id, obj.user, obj.app
+            )
+            if bound_message:
+                return Response(
+                    error(ErrorCode.PARAM_INVALID, message=bound_message), status=400
+                )
 
         obj.save()
         AuditLog.objects.create(

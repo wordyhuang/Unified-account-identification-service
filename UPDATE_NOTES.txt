@@ -32,6 +32,7 @@
   - accounts: 0025_auto_20261227_1324.py
   - accounts: 0026_wechatworkpendinglogin_browser_token_hash.py
   - accounts: 0027_auto_20261227_2054.py
+  - accounts: 0028_wechatworkbindticket_import_phone.py
   - applications: 0001_initial.py
   - applications: 0002_appapicallstat.py
   - applications: 0003_auto_20260526_1539.py

@@ -58,6 +58,7 @@
     margin-bottom: 16px;
   }
   .alert-error { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
+  .alert-success { background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; }
   .alert-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; }
   .form-block { margin-bottom: 18px; }
   label { display: block; font-size: 13px; color: #4b5563; margin-bottom: 8px; }
@@ -115,6 +116,9 @@
     height: 1px;
     background: #e5e7eb;
   }
+  .check-option { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: #374151; line-height: 1.5; margin: 0 0 6px; cursor: pointer; }
+  .check-option input { margin-top: 2px; }
+  .check-hint { font-size: 12.5px; color: #6b7280; line-height: 1.5; margin: 0 0 14px; }
   .hint, .expire { font-size: 13px; color: #6b7280; line-height: 1.6; margin: 14px 0 0; }
   .form-hint { font-size: 13px; min-height: 18px; margin: 8px 0 0; color: #4b5563; }
   .hint-error { color: #b91c1c; }
@@ -125,7 +129,12 @@
 <main class="page">
   <section class="card">
     <div class="brand">统一账号认证平台</div>
-    {% if page_state == "error" %}
+    {% if page_state == "success" %}
+      <h1>绑定成功</h1>
+      <div class="alert alert-success">{{ success_message }}</div>
+      <p class="subtitle" id="redirect-hint">即将跳转回应用，请稍候…</p>
+      <a class="btn btn-primary" id="continue-btn" href="{{ redirect_url }}">继续前往</a>
+    {% elif page_state == "error" %}
       <h1>绑定未完成</h1>
       <div class="alert alert-error">{{ error_message }}</div>
       <p class="hint">如需解绑企业微信，请联系管理员；处理后请返回原页面重新发起绑定。</p>
@@ -177,6 +186,14 @@
         {% endif %}
         <form method="post" action="/wework/bind/start">
           {% csrf_token %}
+          {% if can_import_phone %}
+          <input type="hidden" name="import_phone" value="0">
+          <label class="check-option">
+            <input type="checkbox" name="import_phone" value="1" checked>
+            <span>导入企业微信手机号</span>
+          </label>
+          <p class="check-hint">当前账号未填写手机号，绑定成功后将导入企业微信中的手机号作为账号手机号；取消勾选则不导入。</p>
+          {% endif %}
           <button type="submit" class="btn btn-primary">前往企业微信授权绑定</button>
         </form>
         <p class="hint">点击后将整页跳转到企业微信完成身份确认，授权后自动返回应用。同一账号在同一企业下仅能绑定一个企业微信身份；如需更换或解绑，请联系管理员。若该企业微信身份已绑定其他 UAIS 账号，也将无法绑定。</p>
@@ -239,6 +256,27 @@
       btn.disabled = false;
     });
   });
+})();
+</script>
+{% endif %}
+{% if page_state == "success" %}
+<script>
+(function () {
+  var target = "{{ redirect_url|escapejs }}";
+  if (!target) { return; }
+  var hint = document.getElementById("redirect-hint");
+  var seconds = 2;
+  if (hint) { hint.textContent = seconds + " 秒后自动跳转回应用…"; }
+  var timer = setInterval(function () {
+    seconds -= 1;
+    if (hint && seconds > 0) {
+      hint.textContent = seconds + " 秒后自动跳转回应用…";
+    }
+    if (seconds <= 0) {
+      clearInterval(timer);
+      window.location.href = target;
+    }
+  }, 1000);
 })();
 </script>
 {% endif %}
