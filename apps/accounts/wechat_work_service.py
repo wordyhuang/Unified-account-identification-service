@@ -159,6 +159,14 @@ def hash_browser_token(raw_token):
     return _hash_pending_token(raw_token)
 
 
+def state_browser_cookie_name(base_name, state):
+    """按 state 派生浏览器绑定 Cookie 名称，避免多次发起登录时互相覆盖"""
+    value = (state or "").strip()
+    if not value:
+        return base_name
+    return f"{base_name}_{value[-12:]}"
+
+
 def _pending_identity(pending):
     if pending.identity_type == "internal":
         return {"userid": pending.identity_value}

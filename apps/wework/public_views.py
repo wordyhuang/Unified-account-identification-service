@@ -39,14 +39,18 @@ from apps.accounts.wechat_work_service import (
     issue_login_exchange_code,
     policy_valid,
     resolve_identity,
+    state_browser_cookie_name,
     validate_wechat_work_callback_redirect_uri,
     write_login_failure_audit,
 )
 from apps.accounts.wechat_work_utils import (
     SELF_HOSTED_BIND_MODES,
+    SELF_HOSTED_BIND_OAUTH_MODE,
     SELF_HOSTED_MODES,
+    SELF_HOSTED_OAUTH_MODE,
     WeChatWorkAPIException,
     _append_query,
+    build_authorize_url,
     build_login_redirect_url,
     consume_state_bound,
     redirect_with_error,
@@ -194,11 +198,16 @@ def _browser_cookie_matches(request, cookie_name, state_record):
     """校验 state 是否由当前浏览器发起；未绑定浏览器的历史 state 保持兼容"""
     if not state_record.browser_token_hash:
         return True
-    provided = request.COOKIES.get(cookie_name, "") or ""
-    if not provided:
-        return False
-    return hmac.compare_digest(
-        hash_browser_token(provided), state_record.browser_token_hash
+    cookie_names = (
+        state_browser_cookie_name(cookie_name, state_record.state),
+        cookie_name,
+    )
+    provided_tokens = [request.COOKIES.get(name, "") or "" for name in cookie_names]
+    return any(
+        token and hmac.compare_digest(
+            hash_browser_token(token), state_record.browser_token_hash
+        )
+        for token in provided_tokens
     )
 
 
@@ -231,10 +240,16 @@ def public_login_sessions(request):
     )
     if error is not None:
         return error
+    state_value = data.get("state") or ""
+    if data.get("scene") == "oauth":
+        data["authorize_url"] = _browser_binding_entry_url(
+            request, "login_sessions", state_value
+        )
     response = wework_views._success_response(data)
     _set_browser_cookie(
-        response, request, SELF_HOSTED_LOGIN_COOKIE_NAME, browser_token,
-        SELF_HOSTED_BIND_COOKIE_TTL_SECONDS,
+        response, request,
+        state_browser_cookie_name(SELF_HOSTED_LOGIN_COOKIE_NAME, state_value),
+        browser_token, SELF_HOSTED_BIND_COOKIE_TTL_SECONDS,
     )
     return response
 
@@ -272,12 +287,134 @@ def public_bind_sessions(request):
     )
     if error is not None:
         return error
+    state_value = data.get("state") or ""
+    if data.get("scene") == "oauth":
+        data["authorize_url"] = _browser_binding_entry_url(
+            request, "bind_sessions", state_value
+        )
     response = wework_views._success_response(data)
     _set_browser_cookie(
         response, request, SELF_HOSTED_BIND_COOKIE_NAME, browser_token,
         SELF_HOSTED_BIND_COOKIE_TTL_SECONDS,
     )
     return response
+
+
+def _browser_binding_entry_url(request, session_resource, state_value):
+    """企业微信客户端内一键登录/绑定的浏览器绑定入口 URL"""
+    return request.build_absolute_uri(
+        "/api/v1/wework/public/{}/{}/authorize".format(
+            session_resource, state_value
+        )
+    )
+
+
+def _public_authorize_entry(request, state, bind):
+    """浏览器绑定入口：顶层导航写入第一方 Cookie 后再 302 到企业微信授权页"""
+    state_value = (state or "").strip()
+    debug_log(
+        logger,
+        "[企微调试] 浏览器绑定入口收到请求 path=%s state_prefix=%s bind=%s",
+        request.path, state_value[:12], bind,
+    )
+    if request.method != "GET":
+        return wework_views._error_response(
+            ErrorCode.PARAM_INVALID, "仅支持 GET 请求", status=405
+        )
+    allowed_modes = (
+        (SELF_HOSTED_BIND_OAUTH_MODE,) if bind else (SELF_HOSTED_OAUTH_MODE,)
+    )
+    now = timezone.now()
+    state_record = WeChatWorkAuthState.objects.filter(
+        state=state_value, mode__in=allowed_modes
+    ).first()
+    if (
+        state_record is None
+        or state_record.used_at is not None
+        or state_record.expires_at <= now
+    ):
+        debug_log(
+            logger,
+            "[企微调试] 浏览器绑定入口 state 无效或已过期 state_prefix=%s bind=%s",
+            state_value[:12], bind,
+        )
+        return wework_views._error_response(
+            ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
+        )
+    app = Application.objects.filter(app_key=state_record.app_key).first()
+    if app is None:
+        return wework_views._error_response(ErrorCode.APP_KEY_INVALID, status=400)
+    if not app.status:
+        return wework_views._error_response(ErrorCode.APP_DISABLED, status=403)
+    tenant = Tenant.objects.filter(id=app.tenant_id).first()
+    if tenant is None or not tenant.status:
+        return wework_views._error_response(ErrorCode.TENANT_DISABLED, status=403)
+    if not app.wechat_work_login_enabled:
+        return wework_views._error_response(
+            ErrorCode.WECHAT_WORK_LOGIN_DISABLED, status=403
+        )
+    try:
+        if not app_config_complete(app):
+            return wework_views._error_response(
+                ErrorCode.WECHAT_NOT_CONFIGURED,
+                "企业微信应用未配置，请联系管理员",
+                status=400,
+            )
+    except SecretDecryptionError:
+        logger.error("企业微信应用密钥解密失败: app_id=%s", app.id)
+        return wework_views._error_response(ErrorCode.INTERNAL_ERROR, status=500)
+    redirect_error = validate_wechat_work_callback_redirect_uri(
+        app, "bind" if bind else "login", state_record.redirect_uri
+    )
+    if redirect_error:
+        return wework_views._error_response(
+            ErrorCode.PARAM_INVALID, redirect_error, status=400
+        )
+
+    browser_token = secrets.token_urlsafe(32)
+    updated = WeChatWorkAuthState.objects.filter(
+        pk=state_record.pk, used_at__isnull=True, expires_at__gt=now
+    ).update(browser_token_hash=hash_browser_token(browser_token))
+    if not updated:
+        return wework_views._error_response(
+            ErrorCode.PARAM_INVALID, "state 无效或已过期", status=400
+        )
+    authorize_url = build_authorize_url(
+        mode="oauth",
+        corpid=(app.wechat_work_corpid or "").strip(),
+        agentid=(app.wechat_work_agentid or "").strip(),
+        callback_url=state_record.redirect_uri,
+        scope=state_record.scope,
+        state=state_record.state,
+    )
+    debug_log(
+        logger,
+        "[企微调试] 浏览器绑定入口已写入 Cookie 并跳转企微授权 app_key=%s bind=%s "
+        "state_prefix=%s",
+        app.app_key, bind, state_record.state[:12],
+    )
+    response = HttpResponseRedirect(authorize_url)
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    cookie_name = SELF_HOSTED_BIND_COOKIE_NAME if bind else (
+        state_browser_cookie_name(
+            SELF_HOSTED_LOGIN_COOKIE_NAME, state_record.state
+        )
+    )
+    return _set_browser_cookie(
+        response, request, cookie_name, browser_token,
+        SELF_HOSTED_BIND_COOKIE_TTL_SECONDS,
+    )
+
+
+def public_login_session_authorize(request, state):
+    """公开登录会话浏览器绑定入口（网页授权一键登录）"""
+    return _public_authorize_entry(request, state, bind=False)
+
+
+def public_bind_session_authorize(request, state):
+    """公开绑定会话浏览器绑定入口（网页授权一键绑定）"""
+    return _public_authorize_entry(request, state, bind=True)
 
 
 @_public_json_view

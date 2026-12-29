@@ -1,10 +1,10 @@
 # 企业微信接入 API 子文档 `/api/v1/wework/`
 
-> **最后修改时间**: 2026-12-29 10:30:00
-> **当前版本**: V\_1.22
+> **最后修改时间**: 2026-12-29 13:40:00
+> **当前版本**: V\_1.24
 > **适用对象**: 接入租户企业微信登录（二维码 / 网页授权）与自助绑定的接入端前端、后端开发者、AI Agent
 > **核心目标**: 描述备案限制下**唯一有效**的企业微信接入路径：公开物料接口 + 统一回调（GET 302 转发默认 / POST JSON 服务端转发可选）+ 一次性登录交换码换取 Token + 自助绑定身份确认，含入参出参、错误码、限流与审计
-> **文档简略描述**: V1.22 用户端表现修正：绑定冲突文案去掉 `CorpID` 等技术术语并统一提示「请联系管理员解绑」；待绑定企业微信身份增加 `corp_name`（企业微信所属公司名称）用于页面展示，登录选择页不展示应用/租户与 CorpID，只保留精简说明；自助绑定确认页展示所属企业名称；服务端 POST 绑定回调失败时 `data.redirect_url` 改为 UAIS 错误提示页 `/wecom-bind/error?token=...`（不再跳回接入端携带 `wework_bind=error` 参数）；托管绑定错误页/确认页解绑文案调整为联系管理员；同步 §1.4、§2.3、§2.5。V1.21 多企业微信绑定规则调整：同一 UAIS 用户可绑定多个企业微信身份（按 CorpID 区分，每个 CorpID 下最多绑定一个身份；不同 CorpID 可分别绑定），同一企微身份仍只能绑定同租户一个 UAIS 账号；同一 CorpID 下其他身份冲突提示为「该账号在当前企业（CorpID 相同）下已绑定其他企业微信身份，请先解绑后再绑定」，跨 CorpID 不冲突；社交账号列表/解绑/管理端解绑审计补充 `corpid` 字段；管理端合并用户新增同 CorpID 多绑定冲突守卫（409）；同步 §2.3.1、§2.3.2、§2.5。V1.20 查漏补缺：① POST JSON 绑定回调补齐与 GET 一致的冲突预校验（身份已绑其他账号/目标账号已绑其他企业微信含 CorpID 不匹配），进入确认页前即返回 409 与带 `wework_bind=error` 的 `redirect_url`；② 确认页与确认接口对确认阶段记录失效给出具体原因（应用已禁用/企业微信登录已关闭/租户已停用/绑定账号不存在/不属于当前应用租户/账号已被禁用），不再笼统提示；③ 托管绑定页入口与二次验证（密码/短信）路径对账号/租户/应用状态异常改为展示具体提示；④ 绑定码入口补充所属租户停用、单绑账号不属于绑定码租户、企业微信应用与绑定码租户不匹配校验。V1.19 补齐绑定冲突与账号校验提示：统一回调绑定前置校验补充目标账号不存在/不属于当前应用租户/已禁用、待绑定企业微信身份已绑定其他 UAIS 账号、目标账号已绑定其他企业微信身份（含 CorpID 不匹配单独提示需先解绑）；托管绑定页（`/wework/bind*`）回调失败同样留在 UAIS 以「绑定未完成」页面提示，不再 302 携带 `wework_bind=error` 回跳接入端；版本记录同步。V1.18 自助绑定错误提示留在 UAIS：浏览器绑定流程中，统一回调进入确认页前的绑定失败、确认页取消/绑定冲突/账号禁用/企微接口失败/内部错误等会中断绑定的场景，均在 UAIS 页面直接提示（`GET` 绑定回调返回 UAIS 提示页，确认页显示错误并停留在本页），不再携带 `wework_bind=error` 等错误参数跳回接入端；只有绑定成功才携带 `wework_bind=success` 回跳；确认接口取消/失败响应不再返回 `redirect_url`，仅成功返回。POST JSON 服务端转发模式的响应契约保持不变。V1.17 企业微信设置新增「扫码登录 redirect_uri」「扫码绑定 redirect_uri」两个应用级配置项（管理后台「微信配置 → 企业微信」或管理端 API `wechat_work_login_redirect_uri` / `wechat_work_bind_redirect_uri`）：配置后登录/绑定流程统一使用配置值作为企业微信 OAuth `redirect_uri`，请求可省略 `redirect_uri`（传则必须与配置一致，不一致 400 `-10602`），不再依赖基础配置 `callback_urls`（授权回调地址）白名单；未配置时保留原有兼容方式（请求必传且须为 HTTPS 并命中 `callback_urls`）。V1.15 安全审计整改：① 公开登录/绑定物料下发随机 HttpOnly Cookie（`uais_wework_login_state` / `uais_wework_bind_state`），服务端仅存哈希，统一回调 GET 校验发起浏览器，绑定 Cookie 不再使用 `sha256(state)`；② 所有登录回跳 URL 改为一次性短效交换码参数 `exchange_code`（60 秒，避免与企微授权码 `code` 冲突），新增 `POST /api/v1/wework/public/token_exchanges`（请求体 `code`）换取 Token，URL 不再携带 Token；③ 自助绑定统一回调改为创建 300 秒待确认记录并跳转 `/wecom-bind/confirm`，须经确认页/确认接口显式确认后才落库；POST JSON 绑定返回 `status=need_confirmation` + `confirm_token` + `confirm_url`；④ 历史不符合「单次使用且带有效期」的单人绑定码由迁移停用，校验层与后台修改接口强制约束。V1.14：按备案限制清理过时端点；V1.13：统一回调新增 POST JSON 变体；V1.12：新增公开物料与统一回调；V1.11：已绑定用户被禁用（`status≠1`）返回 403 `-10102` 并写失败审计（`reason=user_disabled`）；V1.10：账号选择安全加固（`uais_wecom_pending` Cookie 绑定发起浏览器）；V1.9：未绑定身份改为 `status=need_account_choice` + `pending_token` + `choice_url`（600 秒），经 `/wecom-login/choice` 选择「我有账号 / 我没有账号」后回跳 `redirect_url` 带交换码；V1.8：企微接口失败返回 `wechat_errcode`/`wechat_errmsg`；V1.6/V1.7：登录响应含 `must_change_password`；V1.5：新增 `created_new_user`、`mismatched_fields`
+> **文档简略描述**: V1.24 明确一键登录接入硬性要求：在 §1.4 接入流程指引、§2.1 公开登录物料、§2.2 公开绑定物料中醒目标注「接入端前端必须直接顶层跳转接口返回的 `authorize_url`（不要自行拼接企微授权地址），一键登录才能拿到第一方 Cookie」，并说明自行拼接 `https://open.weixin.qq.com/...` 会跳过 UAIS 浏览器绑定入口、导致一键登录后账号选择页校验失败（403「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」）。V1.23 修复企业微信一键登录（网页授权）后账号选择页误报「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」：① `scene=oauth` 的 `authorize_url` 改为返回 UAIS 浏览器绑定入口 `GET /api/v1/wework/public/login_sessions/<state>/authorize`（绑定为 `/api/v1/wework/public/bind_sessions/<state>/authorize`），顶层导航写入第一方 HttpOnly Cookie 后再 302 到企业微信授权页，并刷新 `state.browser_token_hash`，不再依赖跨站 XHR 下发的 Cookie；② 登录态浏览器 Cookie 改为按 state 派生名称 `uais_wework_login_state_<state 后 12 位>`（兼容读取旧固定名 `uais_wework_login_state`），多次发起登录互不覆盖；③ 账号选择页 pending 解析遍历 `uais_wecom_pending` 与全部 `uais_wework_login_state*` Cookie，任一匹配即通过，避免残留 `uais_wecom_pending` 遮蔽有效登录 Cookie；同步 §1.3、§1.4、§2.1、§2.2、§2.3.1、§2.3.2。V1.22 用户端表现修正：绑定冲突文案去掉 `CorpID` 等技术术语并统一提示「请联系管理员解绑」；待绑定企业微信身份增加 `corp_name`（企业微信所属公司名称）用于页面展示，登录选择页不展示应用/租户与 CorpID，只保留精简说明；自助绑定确认页展示所属企业名称；服务端 POST 绑定回调失败时 `data.redirect_url` 改为 UAIS 错误提示页 `/wecom-bind/error?token=...`（不再跳回接入端携带 `wework_bind=error` 参数）；托管绑定错误页/确认页解绑文案调整为联系管理员；同步 §1.4、§2.3、§2.5。V1.21 多企业微信绑定规则调整：同一 UAIS 用户可绑定多个企业微信身份（按 CorpID 区分，每个 CorpID 下最多绑定一个身份；不同 CorpID 可分别绑定），同一企微身份仍只能绑定同租户一个 UAIS 账号；同一 CorpID 下其他身份冲突提示为「该账号在当前企业（CorpID 相同）下已绑定其他企业微信身份，请先解绑后再绑定」，跨 CorpID 不冲突；社交账号列表/解绑/管理端解绑审计补充 `corpid` 字段；管理端合并用户新增同 CorpID 多绑定冲突守卫（409）；同步 §2.3.1、§2.3.2、§2.5。V1.20 查漏补缺：① POST JSON 绑定回调补齐与 GET 一致的冲突预校验（身份已绑其他账号/目标账号已绑其他企业微信含 CorpID 不匹配），进入确认页前即返回 409 与带 `wework_bind=error` 的 `redirect_url`；② 确认页与确认接口对确认阶段记录失效给出具体原因（应用已禁用/企业微信登录已关闭/租户已停用/绑定账号不存在/不属于当前应用租户/账号已被禁用），不再笼统提示；③ 托管绑定页入口与二次验证（密码/短信）路径对账号/租户/应用状态异常改为展示具体提示；④ 绑定码入口补充所属租户停用、单绑账号不属于绑定码租户、企业微信应用与绑定码租户不匹配校验。V1.19 补齐绑定冲突与账号校验提示：统一回调绑定前置校验补充目标账号不存在/不属于当前应用租户/已禁用、待绑定企业微信身份已绑定其他 UAIS 账号、目标账号已绑定其他企业微信身份（含 CorpID 不匹配单独提示需先解绑）；托管绑定页（`/wework/bind*`）回调失败同样留在 UAIS 以「绑定未完成」页面提示，不再 302 携带 `wework_bind=error` 回跳接入端；版本记录同步。V1.18 自助绑定错误提示留在 UAIS：浏览器绑定流程中，统一回调进入确认页前的绑定失败、确认页取消/绑定冲突/账号禁用/企微接口失败/内部错误等会中断绑定的场景，均在 UAIS 页面直接提示（`GET` 绑定回调返回 UAIS 提示页，确认页显示错误并停留在本页），不再携带 `wework_bind=error` 等错误参数跳回接入端；只有绑定成功才携带 `wework_bind=success` 回跳；确认接口取消/失败响应不再返回 `redirect_url`，仅成功返回。POST JSON 服务端转发模式的响应契约保持不变。V1.17 企业微信设置新增「扫码登录 redirect_uri」「扫码绑定 redirect_uri」两个应用级配置项（管理后台「微信配置 → 企业微信」或管理端 API `wechat_work_login_redirect_uri` / `wechat_work_bind_redirect_uri`）：配置后登录/绑定流程统一使用配置值作为企业微信 OAuth `redirect_uri`，请求可省略 `redirect_uri`（传则必须与配置一致，不一致 400 `-10602`），不再依赖基础配置 `callback_urls`（授权回调地址）白名单；未配置时保留原有兼容方式（请求必传且须为 HTTPS 并命中 `callback_urls`）。V1.15 安全审计整改：① 公开登录/绑定物料下发随机 HttpOnly Cookie（`uais_wework_login_state` / `uais_wework_bind_state`），服务端仅存哈希，统一回调 GET 校验发起浏览器，绑定 Cookie 不再使用 `sha256(state)`；② 所有登录回跳 URL 改为一次性短效交换码参数 `exchange_code`（60 秒，避免与企微授权码 `code` 冲突），新增 `POST /api/v1/wework/public/token_exchanges`（请求体 `code`）换取 Token，URL 不再携带 Token；③ 自助绑定统一回调改为创建 300 秒待确认记录并跳转 `/wecom-bind/confirm`，须经确认页/确认接口显式确认后才落库；POST JSON 绑定返回 `status=need_confirmation` + `confirm_token` + `confirm_url`；④ 历史不符合「单次使用且带有效期」的单人绑定码由迁移停用，校验层与后台修改接口强制约束。V1.14：按备案限制清理过时端点；V1.13：统一回调新增 POST JSON 变体；V1.12：新增公开物料与统一回调；V1.11：已绑定用户被禁用（`status≠1`）返回 403 `-10102` 并写失败审计（`reason=user_disabled`）；V1.10：账号选择安全加固（`uais_wecom_pending` Cookie 绑定发起浏览器）；V1.9：未绑定身份改为 `status=need_account_choice` + `pending_token` + `choice_url`（600 秒），经 `/wecom-login/choice` 选择「我有账号 / 我没有账号」后回跳 `redirect_url` 带交换码；V1.8：企微接口失败返回 `wechat_errcode`/`wechat_errmsg`；V1.6/V1.7：登录响应含 `must_change_password`；V1.5：新增 `created_new_user`、`mismatched_fields`
 
 ***
 
@@ -67,17 +67,19 @@
 - `state` 有效期固定 600 秒、一次性，原子消费（`consume_state_bound`），记录 `app_key`、`redirect_uri`、`scope`、`mode`、`bind_user_id`（仅绑定）、`client_state`（业务 `state`，≤256 字符）、`browser_token_hash`（发起浏览器绑定哈希）；
 - 登录模式：`self_hosted_qr`（二维码）、`self_hosted_oauth`（企微客户端内网页授权）；绑定模式：`self_hosted_bind_qr`、`self_hosted_bind_oauth`；
 - 绑定 `state` 只能完成绑定，不能用于登录换 Token；登录 `state` 不能用于绑定；
-- 浏览器绑定：`POST /api/v1/wework/public/login_sessions` / `bind_sessions` 生成高熵随机令牌写入 HttpOnly Cookie（`uais_wework_login_state` / `uais_wework_bind_state`，`SameSite=Lax`、`Secure` 随协议、`Path=/`、600 秒），数据库仅保存 `hash_browser_token(令牌)`；GET 统一回调仅当 `state.browser_token_hash` 非空时校验对应 Cookie，缺失或不匹配返回 403 且**不消费 state**；历史/签名签发的无哈希 `state` 跳过该校验以保持兼容；
+- 浏览器绑定：`POST /api/v1/wework/public/login_sessions` / `bind_sessions` 生成高熵随机令牌写入 HttpOnly Cookie（登录为 `uais_wework_login_state_<state 后 12 位>`，兼容读取旧固定名 `uais_wework_login_state`；绑定为 `uais_wework_bind_state`；`SameSite=Lax`、`Secure` 随协议、`Path=/`、600 秒），数据库仅保存 `hash_browser_token(令牌)`；`scene=oauth` 响应返回的 `authorize_url` 为 UAIS 浏览器绑定入口（`GET /api/v1/wework/public/login_sessions/<state>/authorize` / `bind_sessions/<state>/authorize`），前端顶层跳转该地址后，UAIS 重新生成随机令牌写入第一方 Cookie、刷新 `state.browser_token_hash` 并 302 到企业微信授权地址（避免跨站 XHR 下发的 `SameSite=Lax` Cookie 被浏览器拦截导致一键登录后校验失败）；GET 统一回调仅当 `state.browser_token_hash` 非空时校验对应 Cookie（登录按 state 派生名或旧固定名任一匹配），缺失或不匹配返回 403 且**不消费 state**；历史/签名签发的无哈希 `state` 跳过该校验以保持兼容；
 - 应用/租户校验口径：应用不存在 401 `-10501`；应用停用 403 `-10502`；租户停用 403 `-10205`；未开启企微登录 403 `-10805`；`redirect_uri` 校验规则见 §1.5（优先使用企业微信设置中的配置值，未配置时回退 `callback_urls` 白名单，不匹配/不在白名单 400 `-10602`）。
 
 ### 1.4 接入流程指引（接入方必读）
 
 接入方只需提供一个已备案域名的 `redirect_uri` 回调端点，推荐使用「GET 302 转发」；服务端场景可选用「POST JSON 转发」。接入前请先在管理后台「应用 → 微信配置 → 企业微信」填写「扫码登录 redirect_uri」与「扫码绑定 redirect_uri」（见 §1.5）；配置后请求可省略 `redirect_uri`，也无需再配置授权回调地址白名单。
 
+> **⚠️ 一键登录（`scene=oauth`）硬性要求**：接入端前端必须直接顶层跳转接口返回的 `authorize_url`（不要自行拼接企微授权地址），一键登录才能拿到第一方 Cookie。若前端自行拼接 `https://open.weixin.qq.com/connect/oauth2/authorize?...` 会跳过 UAIS 浏览器绑定入口，浏览器无法写入第一方绑定 Cookie，一键登录后进入账号选择页会返回 403「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」。绑定流程（`scene=oauth`）同理。
+
 **（1）登录流程**
 
-1. 接入方前端（同一浏览器）调用 `POST /api/v1/wework/public/login_sessions`（`app_key`、`scene`、`scope`、`state`，已配置「扫码登录 redirect_uri」时 `redirect_uri` 可省略，否则必传），跨域请求需带 `credentials`；响应下发 HttpOnly Cookie `uais_wework_login_state` 并返回二维码/网页授权物料。
-2. 前端渲染二维码（`qr_login_url` / `js_sdk_url`）或在企微客户端内跳转 `authorize_url`。
+1. 接入方前端（同一浏览器）调用 `POST /api/v1/wework/public/login_sessions`（`app_key`、`scene`、`scope`、`state`，已配置「扫码登录 redirect_uri」时 `redirect_uri` 可省略，否则必传），跨域请求需带 `credentials`；响应下发 HttpOnly Cookie（登录态名为 `uais_wework_login_state_<state 后 12 位>`，兼容旧固定名 `uais_wework_login_state`）并返回二维码/网页授权物料。
+2. 前端渲染二维码（`qr_login_url` / `js_sdk_url`）或在企微客户端内**顶层跳转** `authorize_url`（`scene=oauth` 时为 UAIS 浏览器绑定入口 `/api/v1/wework/public/login_sessions/<state>/authorize`，UAIS 写入第一方 Cookie 后 302 到 `https://open.weixin.qq.com/connect/oauth2/authorize?...`）。**接入端前端必须直接顶层跳转接口返回的 `authorize_url`（不要自行拼接企微授权地址），一键登录才能拿到第一方 Cookie**；自行拼接企微授权地址会跳过 UAIS 浏览器绑定入口，导致一键登录后账号选择页校验失败（403「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」）。
 3. 企业微信回调接入方 `redirect_uri?code=<企微授权码>&state=<UAIS state>`；接入方回调端点将其**原样 302** 到 UAIS `GET /api/v1/wework/self_hosted/callback?code=...&state=...`。
 4. UAIS 处理并 302：
    - 已绑定：回跳 `redirect_uri?exchange_code=<一次性交换码>&state=<业务 state>`（URL 不含 Token）；
@@ -106,7 +108,7 @@ if "exchange_code" in params:
 
 **（2）绑定流程（已登录用户主动绑定）**
 
-1. 接入方带当前用户 `Authorization: Bearer <access_token>` 调用 `POST /api/v1/wework/public/bind_sessions`（`app_key`、`scene`、`scope`，已配置「扫码绑定 redirect_uri」时 `redirect_uri` 可省略，否则必传），同一浏览器下发 HttpOnly Cookie `uais_wework_bind_state`，返回二维码/授权物料。
+1. 接入方带当前用户 `Authorization: Bearer <access_token>` 调用 `POST /api/v1/wework/public/bind_sessions`（`app_key`、`scene`、`scope`，已配置「扫码绑定 redirect_uri」时 `redirect_uri` 可省略，否则必传），同一浏览器下发 HttpOnly Cookie `uais_wework_bind_state`，返回二维码/授权物料；`scene=oauth` 时 `authorize_url` 同样为 UAIS 浏览器绑定入口 `/api/v1/wework/public/bind_sessions/<state>/authorize`，顶层跳转后写入第一方 Cookie 并 302 到企业微信授权页。**接入端前端必须直接顶层跳转接口返回的 `authorize_url`（不要自行拼接企微授权地址），一键登录才能拿到第一方 Cookie。**
 2. 用户扫码/授权后，接入方回调端点按与登录相同的第一次到达规则转发到 UAIS `GET /api/v1/wework/self_hosted/callback`。
 3. UAIS 校验发起浏览器 Cookie 后获取企微身份，**不直接落库**，302 到 UAIS 确认页 `/wecom-bind/confirm?token=<确认令牌>`；用户在确认页核对脱敏后的企微身份与目标账号并点击「确认绑定」（页面内部调用 `POST /api/v1/public/wecom-bind/confirm`）后，UAIS 才完成绑定并 302 回接入方 `redirect_uri` 带 `wework_bind=success` / `already_bound=...`（取消或失败带 `wework_bind=error` / `wework_bind_code` / `wework_bind_message`）；详见 §2.5。
 4. 接入方收到最终回跳后重新查询绑定状态（如 `GET /api/v1/auth/me` 的 `social_accounts`）确认已命中当前应用 `CorpID`，再进入/放行业务。
@@ -164,7 +166,7 @@ if "exchange_code" in params:
 
 **处理顺序**：请求体解析 → `app_key` 校验 → `redirect_uri` 解析校验（已配置「扫码登录 redirect_uri」则使用配置值/校验一致性，未配置则校验必填、HTTPS 格式与 `callback_urls` 白名单；`-10601`/`-10602`）→ `scene` / `scope` 校验 → 应用企业微信配置完整性（`-10801`）→ JS SDK 地址配置（仅 `scene=qr` 校验，非法 `-10901`）→ 未落库策略（`-10602`）→ 创建 `state`（`scene=qr` 为 `self_hosted_qr`，`scene=oauth` 为 `self_hosted_oauth`；TTL 600 秒，同时生成随机浏览器令牌并保存其哈希）。
 
-**响应头**：`Set-Cookie: uais_wework_login_state=<随机令牌>; Max-Age=600; HttpOnly; SameSite=Lax; Path=/`（`Secure` 随当前协议），并带 `Cache-Control: no-store`。后续统一回调 GET 必须由同一浏览器携带该 Cookie，否则 403 且不消费 `state`（防止登录 CSRF / 账号选择注入）。
+**响应头**：`Set-Cookie: uais_wework_login_state_<state 后 12 位>=<随机令牌>; Max-Age=600; HttpOnly; SameSite=Lax; Path=/`（`Secure` 随当前协议；兼容读取旧固定名 `uais_wework_login_state`），并带 `Cache-Control: no-store`。后续统一回调 GET 必须由同一浏览器携带该 Cookie，否则 403 且不消费 `state`（防止登录 CSRF / 账号选择注入）。`scene=oauth` 顶层跳转 `authorize_url` 时，浏览器绑定入口会重新生成令牌覆盖本会话 Cookie 并同步刷新 `state.browser_token_hash`，不依赖跨站 XHR 下发的 Cookie 是否被浏览器接受。
 
 **成功响应 `data` 公共字段：**
 
@@ -206,7 +208,7 @@ if "exchange_code" in params:
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `scope` | string | 本次网页授权 scope：`snsapi_base` 或 `snsapi_privateinfo` |
-| `authorize_url` | string | 企业微信网页授权地址（`https://open.weixin.qq.com/connect/oauth2/authorize?...`），仅可在企业微信客户端内置 WebView 中跳转 |
+| `authorize_url` | string | 网页授权一键登录入口（依赖请求协议与域名，如 `http://uais.example.com/api/v1/wework/public/login_sessions/ww_state_.../authorize`）：顶层跳转后 UAIS 写入第一方浏览器绑定 Cookie 并 302 到企业微信网页授权地址 `https://open.weixin.qq.com/connect/oauth2/authorize?...`，仅可在企业微信客户端内置 WebView 中跳转。**接入端前端必须直接顶层跳转接口返回的 `authorize_url`（不要自行拼接企微授权地址），一键登录才能拿到第一方 Cookie**；自行拼接企微授权地址将跳过浏览器绑定入口，导致一键登录后账号选择页校验失败（403「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」） |
 
 ```json
 {
@@ -219,7 +221,7 @@ if "exchange_code" in params:
     "redirect_uri": "https://app.example.com/wework/callback",
     "state": "ww_state_0123456789abcdef0123456789abcdef",
     "scope": "snsapi_base",
-    "authorize_url": "https://open.weixin.qq.com/connect/oauth2/authorize?appid=wwxxxxxxxxxxxxxxxx&redirect_uri=https%3A%2F%2Fapp.example.com%2Fwework%2Fcallback&response_type=code&scope=snsapi_base&state=ww_state_...&agentid=1000002#wechat_redirect",
+    "authorize_url": "http://uais.example.com/api/v1/wework/public/login_sessions/ww_state_0123456789abcdef0123456789abcdef/authorize",
     "expires_in": 600
   }
 }
@@ -255,7 +257,7 @@ if "exchange_code" in params:
   - 创建的 `state` 模式为 `self_hosted_bind_qr` / `self_hosted_bind_oauth`，并记录 `bind_user_id=当前用户 ID`；
   - 响应 `data` 在 §2.1 的公共字段与场景字段之外，额外返回 `purpose="bind"` 与 `user_id`（当前用户 ID）；
   - 绑定 `state` 只能由统一回调绑定流程消费，不能用于登录换 Token。
-- 响应头额外 `Set-Cookie: uais_wework_bind_state=<随机令牌>; Max-Age=600; HttpOnly; SameSite=Lax; Path=/`（`Secure` 随当前协议），并带 `Cache-Control: no-store`。
+- 响应头额外 `Set-Cookie: uais_wework_bind_state=<随机令牌>; Max-Age=600; HttpOnly; SameSite=Lax; Path=/`（`Secure` 随当前协议），并带 `Cache-Control: no-store`；`scene=oauth` 时 `authorize_url` 返回 `/api/v1/wework/public/bind_sessions/<state>/authorize` 浏览器绑定入口，顶层跳转时重新生成令牌写入该 Cookie 并刷新 `state.browser_token_hash` 后 302 到企业微信授权页。**接入端前端必须直接顶层跳转接口返回的 `authorize_url`（不要自行拼接企微授权地址），一键登录才能拿到第一方 Cookie。**
 
 **失败示例**（应用/租户/`redirect_uri` 校验/限流错误同 §2.1；请求传入的 `redirect_uri` 与配置值不一致时返回 400 `-10602`「redirect_uri 必须与企业微信设置中的扫码绑定 redirect_uri一致」）：
 
@@ -279,7 +281,7 @@ if "exchange_code" in params:
 #### 2.3.1 GET 302 转发（默认）
 
 - 入参（Query）：`code`、`state`（企业微信回传 `error`/`error_description` 时按用户拒绝授权处理）。
-- 处理顺序：按 `state` 查未使用未过期记录（4 种模式）→ 若 `state.browser_token_hash` 非空，按模式校验发起浏览器 Cookie（登录模式 `uais_wework_login_state`、绑定模式 `uais_wework_bind_state`；缺失或不匹配 403 且**不消费 state**）→ 原子消费 state → 校验应用/租户/登录开关/`redirect_uri`（应用已配置对应「扫码登录/扫码绑定 redirect_uri」时校验 `state.redirect_uri` 与配置值完全一致；未配置时校验仍在 `callback_urls` 白名单）。
+- 处理顺序：按 `state` 查未使用未过期记录（4 种模式）→ 若 `state.browser_token_hash` 非空，按模式校验发起浏览器 Cookie（登录模式按 state 派生名 `uais_wework_login_state_<state 后 12 位>` 或旧固定名 `uais_wework_login_state` 任一匹配、绑定模式 `uais_wework_bind_state`；缺失或不匹配 403 且**不消费 state**）→ 原子消费 state → 校验应用/租户/登录开关/`redirect_uri`（应用已配置对应「扫码登录/扫码绑定 redirect_uri」时校验 `state.redirect_uri` 与配置值完全一致；未配置时校验仍在 `callback_urls` 白名单）。
 - `state` 无效/已过期/已使用：登录模式或无法识别模式的 state 返回 400 JSON `{"code": -10602, "message": "state 无效或已过期"}`（不跳转）；已识别为绑定模式的 state 返回 200 UAIS 提示页（「绑定未完成」+ 失效提示），不跳转接入端。
 - 浏览器 Cookie 缺失或不匹配：登录模式返回 403 JSON `{"code": -10602, "message": "请在发起登录的同一浏览器中完成操作，或重新发起"}`；绑定模式返回 200 UAIS 提示页，提示「请在发起绑定的同一浏览器中完成绑定，或重新发起绑定」；两者均不消费 state。
 - 登录模式（`self_hosted_qr`/`self_hosted_oauth`）结果（均 302 到 `redirect_uri`，`Cache-Control: no-store`、`Referrer-Policy: no-referrer`）：
@@ -318,7 +320,7 @@ if "exchange_code" in params:
 | `code` | string | 是（拒绝授权时除外） | 企业微信回调的授权码；携带 `error` 时可不传 |
 | `error` / `error_description` | string | 否 | 企业微信拒绝授权时传入，按用户拒绝授权处理 |
 
-- 处理顺序：校验 JSON 与必填参数 → 按 `state` 查未使用未过期记录 → 校验应用/租户/登录开关/`redirect_uri`（已配置对应 redirect_uri 时校验与配置值一致，未配置时校验 `callback_urls` 白名单）→ 绑定模式校验 Bearer（缺失/失效 401 `-10002`/`-10001`、临时身份 401 `-10002`、Token 用户与 `state.bind_user_id` 不一致 403 `-10103`，以上失败均**不消费 state**）→ 原子消费 state → 按模式处理。登录模式不校验 Cookie（不绑定浏览器，未绑定账号不下发 `uais_wecom_pending`）；若未绑定账号进入账号选择，待确认登录会继承 `state.browser_token_hash`，后续 pending 解析需同一浏览器 Cookie。
+- 处理顺序：校验 JSON 与必填参数 → 按 `state` 查未使用未过期记录 → 校验应用/租户/登录开关/`redirect_uri`（已配置对应 redirect_uri 时校验与配置值一致，未配置时校验 `callback_urls` 白名单）→ 绑定模式校验 Bearer（缺失/失效 401 `-10002`/`-10001`、临时身份 401 `-10002`、Token 用户与 `state.bind_user_id` 不一致 403 `-10103`，以上失败均**不消费 state**）→ 原子消费 state → 按模式处理。登录模式不校验 Cookie（不绑定浏览器，未绑定账号不下发 `uais_wecom_pending`）；若未绑定账号进入账号选择，待确认登录会继承 `state.browser_token_hash`，后续 pending 解析需同一浏览器 Cookie（遍历 `uais_wecom_pending` 与全部 `uais_wework_login_state` / `uais_wework_login_state_*` Cookie，任一哈希匹配即通过；接入方须让浏览器先顶层跳转 `authorize_url` 绑定入口，确保 `scene=oauth` 一键登录时浏览器持有第一方登录 Cookie）。
 - 响应统一 `{code, message, data}` 且带 `Cache-Control: no-store`；登录成功/未绑定/失败响应 `data.redirect_url` 与 GET 同口径（登录失败带 `error_code`/`error_message`）；**绑定失败响应 `data.redirect_url` 为 UAIS 错误提示页 `/wecom-bind/error?token=<签名令牌>`**（600 秒有效，不再带 `wework_bind=error` 参数跳回接入端），并附企业微信诊断字段（如有）。
 - 登录模式结果：
 
@@ -481,6 +483,8 @@ if "exchange_code" in params:
 | V\_1.15 | 2026-12-27 | 安全审计整改：① 公开登录/绑定物料下发随机 HttpOnly Cookie（`uais_wework_login_state`/`uais_wework_bind_state`），数据库仅存哈希，统一回调 GET 校验发起浏览器，绑定 Cookie 不再等于 `sha256(state)`；② 登录回跳改为一次性 60 秒交换码参数 `exchange_code`，新增 §2.4 `POST /api/v1/wework/public/token_exchanges`（请求体 `code`）换取 Token，GET/POST 的 `redirect_url` 均不再携带 Token；③ 自助绑定新增 §2.5 确认页 `/wecom-bind/confirm` 与确认接口 `POST /api/v1/public/wecom-bind/confirm`，统一回调改为创建 300 秒待确认记录（GET 302 确认页、POST JSON 返回 `need_confirmation` + `confirm_token` + `confirm_url`），确认后才落库；④ 未注册手机号短信发送不再提前返回，校验/登录统一返回 `-10301 SMS_CODE_INVALID`；⑤ 历史单人绑定码（`max_uses≠1` 或无有效期）由迁移停用，校验与后台修改接口强制单人码单次使用且必须设置有效期 |
 | V\_1.16 | 2026-12-27 | 接入方文档统一收口：移除对独立接入端文档的引用，接入方统一以 `document/apis/` 为准；新增 §1.4「接入流程指引（接入方必读）」，自包含说明登录/绑定流程、回调端点两次到达区分（企微 `code`+`state` 302 转发 vs UAIS 回跳 `exchange_code`/`wework_bind`/`error_code`）、`token_exchanges` 换取 Token、确认页流程及 POST JSON 变体选择；同步大纲章节 |
 | V\_1.17 | 2026-12-28 | 企业微信设置新增「扫码登录 redirect_uri」「扫码绑定 redirect_uri」应用级配置项（`wechat_work_login_redirect_uri` / `wechat_work_bind_redirect_uri`）：新增 §1.5 配置规则；登录/绑定会话请求配置后可省略 `redirect_uri`（传则必须与配置一致，否则 400 `-10602`），不再依赖 `callback_urls`（授权回调地址）；统一回调按对应配置值校验 `state.redirect_uri`；未配置时保留 HTTPS + `callback_urls` 白名单兼容逻辑；更新 §1.3、§1.4、§2.1、§2.2、§2.3、§3 错误码说明 |
+| V\_1.24 | 2026-12-29 | 明确一键登录接入硬性要求：在 §1.4 接入流程指引、§2.1 `authorize_url` 字段说明、§2.2 公开绑定物料中醒目标注「接入端前端必须直接顶层跳转接口返回的 `authorize_url`（不要自行拼接企微授权地址），一键登录才能拿到第一方 Cookie」，并说明自行拼接 `https://open.weixin.qq.com/...` 会跳过 UAIS 浏览器绑定入口、导致一键登录后账号选择页校验失败（403「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」） |
+| V\_1.23 | 2026-12-29 | 修复企业微信一键登录后账号选择页误报「请在发起企业微信登录的同一浏览器中完成操作，或重新使用企业微信登录」：`scene=oauth` 的 `authorize_url` 改为 UAIS 浏览器绑定入口 `GET /api/v1/wework/public/login_sessions/<state>/authorize`（绑定 `/api/v1/wework/public/bind_sessions/<state>/authorize`），顶层导航写入第一方 Cookie 并刷新 `state.browser_token_hash` 后 302 到企业微信授权页，不再依赖跨站 XHR 下发的 Cookie；登录态 Cookie 改为按 state 派生名 `uais_wework_login_state_<state 后 12 位>`（兼容旧固定名），多次发起登录互不覆盖；pending 解析遍历 `uais_wecom_pending` 与全部 `uais_wework_login_state*` Cookie，任一匹配即通过，避免残留 `uais_wecom_pending` 遮蔽有效登录 Cookie；同步 §1.3、§1.4、§2.1、§2.2、§2.3.1、§2.3.2 |
 | V\_1.22 | 2026-12-29 | 用户端表现修正：绑定冲突文案去掉 `CorpID` 等技术术语并提示「请联系管理员解绑」；待绑定企业微信身份新增 `corp_name`（企业微信所属公司名称）用于展示，选择页不再展示应用/租户与 CorpID、只保留精简说明；绑定确认页展示所属企业名称并统一错误页解绑指引；POST JSON 绑定回调失败 `data.redirect_url` 改为 UAIS 错误提示页 `/wecom-bind/error?token=...`（600 秒签名令牌）；同步 §1.4、§2.3、§2.5 |
 | V\_1.21 | 2026-12-28 | 多企业微信绑定规则调整：同一 UAIS 用户可按不同 CorpID 绑定多个企业微信身份，每个 CorpID 下最多绑定一个身份；同一 CorpID 下其他身份冲突提示改为「该账号在当前企业（CorpID 相同）下已绑定其他企业微信身份，请先解绑后再绑定」，跨 CorpID 允许新增绑定；社交账号列表/解绑/管理端解绑审计补充 `corpid`；管理端合并用户禁止合并后同一 CorpID 出现多个绑定（409）；同步 §2.3.1、§2.3.2、§2.5 |
 | V\_1.20 | 2026-12-28 | 查漏补缺：POST JSON 绑定回调补齐冲突预校验（409 + 带 `wework_bind=error` 的 `redirect_url`，不再先建待确认记录）；确认页/确认接口对记录失效细分具体原因（应用禁用/企微登录关闭/租户停用/账号不存在/租户不匹配/账号禁用）；托管绑定入口与密码/短信二验路径的应用/租户/账号状态异常改用具体提示；绑定码入口新增所属租户停用、单绑账号与绑定码租户不一致、企业微信应用与绑定码租户不一致校验；同步 §2.3.1、§2.5 |
