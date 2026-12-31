@@ -538,15 +538,16 @@ class TestBindStartAndCallback:
         resp = api_client.get(
             f"{BIND_CALLBACK_PATH}?code=auth-code-1&state={state}"
         )
-        assert resp.status_code == 302
-        location = resp["Location"]
-        assert location.startswith(REDIRECT_URI + "?")
-        query = parse_qs(urlparse(location).query)
-        assert query["wework_bind"] == ["success"]
-        assert query["already_bound"] == ["false"]
-        assert query["state"] == ["client-state-1"]
-        assert "access_token" not in query
-        assert "refresh_token" not in query
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定成功" in html
+        assert "即将跳转回应用" in html
+        assert REDIRECT_URI in html
+        assert "wework_bind=success" in html
+        assert "already_bound=false" in html
+        assert "state=client-state-1" in html
+        assert "access_token" not in html
+        assert "refresh_token" not in html
         assert resp["Cache-Control"] == "no-store"
         assert BIND_COOKIE not in resp.cookies or resp.cookies[BIND_COOKIE].value == ""
 
@@ -575,10 +576,12 @@ class TestBindStartAndCallback:
         self._ready_client(api_client, ww_app, normal_user)
         _resp, state = _start_bind(api_client)
         resp = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["success"]
-        assert query["already_bound"] == ["true"]
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "绑定成功" in html
+        assert "无需重复绑定" in html
+        assert "wework_bind=success" in html
+        assert "already_bound=true" in html
         assert SocialAccount.objects.filter(provider="wechat_work").count() == 1
         assert WeChatWorkBindTicket.objects.get().result_status == "already_bound"
 
@@ -643,7 +646,9 @@ class TestBindStartAndCallback:
         self._ready_client(api_client, ww_app, normal_user)
         _resp, state = _start_bind(api_client)
         first = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
-        assert first.status_code == 302
+        assert first.status_code == 200
+        assert "绑定成功" in first.content.decode("utf-8")
+        assert "即将跳转回应用" in first.content.decode("utf-8")
         second = api_client.get(f"{BIND_CALLBACK_PATH}?code=code&state={state}")
         assert second.status_code == 400
         assert "该绑定请求已完成" in second.content.decode("utf-8")

@@ -1507,6 +1507,10 @@ class TestBindPhoneImport:
         assert 'id="import-phone"' in html
         assert "138****8000" in html
         assert 'id="import-phone" checked' in html
+        assert 'id="success-view"' in html
+        assert "绑定成功" in html
+        assert "即将跳转回应用" in html
+        assert "setTimeout" in html
 
     def test_bind_confirm_imports_wecom_phone_by_default(
         self, api_client, ww_app, normal_user, monkeypatch

@@ -591,6 +591,59 @@ class TestWechatWorkBindPublic:
         assert ticket.scope == ""
         assert ticket.redirect_uri == "http://testserver/wecom-bind/result"
 
+    def test_single_code_page_rejects_account_already_bound(
+        self, api_client, single_code, normal_user
+    ):
+        SocialAccount.objects.create(
+            tenant=normal_user.tenant, user=normal_user,
+            provider="wechat_work", open_id=f"{CORPID}:zhangsan",
+            identity_type="internal",
+        )
+        resp = api_client.get(f"/wecom-bind/{single_code.code}")
+        assert resp.status_code == 400
+        html = resp.content.decode("utf-8")
+        assert "该账号已绑定该应用的企业微信" in html
+        assert "无需重复绑定" in html
+        assert WeChatWorkBindTicket.objects.count() == 0
+
+    def test_single_code_page_allows_account_bound_other_corp(
+        self, api_client, single_code, normal_user
+    ):
+        SocialAccount.objects.create(
+            tenant=normal_user.tenant, user=normal_user,
+            provider="wechat_work", open_id="ww_other_corp:zhangsan",
+            identity_type="internal",
+        )
+        resp = api_client.get(f"/wecom-bind/{single_code.code}")
+        assert resp.status_code == 302
+        parsed = urlparse(resp["Location"])
+        assert parsed.path == "/wework/bind"
+
+    def test_shared_start_rejects_account_already_bound(
+        self, api_client, shared_code, normal_user
+    ):
+        SocialAccount.objects.create(
+            tenant=normal_user.tenant, user=normal_user,
+            provider="wechat_work", open_id=f"{CORPID}:zhangsan",
+            identity_type="internal",
+        )
+        login = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/login",
+            {"account": normal_user.username, "password": "test1234"},
+            content_type="application/json",
+        )
+        assert login.status_code == 200
+        resp = api_client.post(
+            f"/api/v1/public/wecom-bind/{shared_code.code}/start",
+            {},
+            content_type="application/json",
+        )
+        assert resp.status_code == 409
+        body = _json(resp)
+        assert body["code"] == ErrorCode.WECHAT_WORK_BINDING_REQUIRED
+        assert "该账号已绑定该应用的企业微信" in body["message"]
+        assert WeChatWorkBindTicket.objects.count() == 0
+
     def test_single_code_page_uses_oauth_inside_wxwork(
         self, api_client, single_code, normal_user
     ):
@@ -1030,11 +1083,12 @@ class TestWechatWorkBindCallbackCounting:
             tenant_default, ww_app, user=normal_user, mode="single",
             code="m" * 32, short_code="wcomm001", max_uses=1,
         )
-        resp = self._complete_bind(api_client, code_obj)
-        assert resp.status_code == 302
-        query = parse_qs(urlparse(resp["Location"]).query)
-        assert query["wework_bind"] == ["success"]
-        assert query["already_bound"] == ["true"]
+        resp = api_client.get(f"/wecom-bind/{code_obj.code}")
+        assert resp.status_code == 400
+        html = resp.content.decode("utf-8")
+        assert "该账号已绑定该应用的企业微信" in html
+        assert "无需重复绑定" in html
+        assert WeChatWorkBindTicket.objects.count() == 0
 
         code_obj.refresh_from_db()
         assert code_obj.used_count == 0

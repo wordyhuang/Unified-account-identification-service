@@ -722,6 +722,20 @@ def _resolve_wecom_bind_app(code_obj):
     return app, None
 
 
+def _wecom_bind_account_already_bound_message(code_obj, user):
+    """账号在该绑定码应用 CorpID 下已绑定时返回错误提示文案"""
+    from apps.accounts.wechat_work_service import get_wechat_work_binding
+
+    if user is None or code_obj.app is None:
+        return ""
+    corpid = (code_obj.app.wechat_work_corpid or "").strip()
+    if corpid and get_wechat_work_binding(code_obj.tenant_id, user.id, corpid):
+        return (
+            "该账号已绑定该应用的企业微信，无需重复绑定；如需更换绑定，请联系管理员解绑。"
+        )
+    return ""
+
+
 def _issue_wecom_bind_ticket(
     request, code_obj, user, pre_verified=False, verification_method="sms",
 ):
@@ -826,6 +840,11 @@ def wecom_bind_page(request, code):
         return _render_wecom_bind_result(request, "error", "无法完成绑定", err_msg, status=400)
 
     if code_obj.mode == "single":
+        bound_message = _wecom_bind_account_already_bound_message(code_obj, code_obj.user)
+        if bound_message:
+            return _render_wecom_bind_result(
+                request, "error", "无法完成绑定", bound_message, status=400
+            )
         _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(
             request, code_obj, code_obj.user,
             pre_verified=True, verification_method="single_code",
@@ -841,6 +860,11 @@ def wecom_bind_page(request, code):
 
     user = _get_wecom_bind_login_user(request, code_obj)
     if user is not None:
+        bound_message = _wecom_bind_account_already_bound_message(code_obj, user)
+        if bound_message:
+            return _render_wecom_bind_result(
+                request, "error", "无法完成绑定", bound_message, status=400
+            )
         _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(
             request, code_obj, user,
             pre_verified=True, verification_method="login",
@@ -974,6 +998,12 @@ def wecom_bind_code_start(request, code):
         return Response(
             error(ErrorCode.TOKEN_INVALID, message="请先登录账号后再扫码绑定"),
             status=401,
+        )
+    bound_message = _wecom_bind_account_already_bound_message(code_obj, user)
+    if bound_message:
+        return Response(
+            error(ErrorCode.WECHAT_WORK_BINDING_REQUIRED, message=bound_message),
+            status=409,
         )
     from apps.wework.bind_channel import BIND_TICKET_TTL_SECONDS
     _ticket, bind_url, err_msg = _issue_wecom_bind_ticket(

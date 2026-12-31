@@ -518,10 +518,12 @@ class TestHostedBindConfiguredRedirect:
         resp = api_client.get(
             BIND_CALLBACK_PATH, {"code": "auth-code-1", "state": state}
         )
-        assert resp.status_code == 302, resp.content
-        parsed = urlparse(resp["Location"])
-        assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == result_url
-        assert parse_qs(parsed.query)["wework_bind"] == ["success"]
+        assert resp.status_code == 200, resp.content
+        html = resp.content.decode("utf-8")
+        assert "绑定成功" in html
+        assert "即将跳转回应用" in html
+        assert result_url in html
+        assert "wework_bind=success" in html
         ticket.refresh_from_db()
         assert ticket.completed_at is not None
 
@@ -550,11 +552,12 @@ class TestHostedBindConfiguredRedirect:
         resp = api_client.get(
             BIND_CALLBACK_PATH, {"code": "auth-code-1", "state": state}
         )
-        assert resp.status_code == 302, resp.content
-        parsed = urlparse(resp["Location"])
-        assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == BIND_REDIRECT_URI
-        params = parse_qs(parsed.query)
-        assert params["wework_bind"] == ["success"]
+        assert resp.status_code == 200, resp.content
+        html = resp.content.decode("utf-8")
+        assert "绑定成功" in html
+        assert "即将跳转回应用" in html
+        assert BIND_REDIRECT_URI in html
+        assert "wework_bind=success" in html
         social = SocialAccount.objects.get(
             provider="wechat_work", open_id=f"{CORPID}:zhangsan"
         )

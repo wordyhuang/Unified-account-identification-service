@@ -2,7 +2,7 @@
 import hmac
 import logging
 import secrets
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from django.core.cache import cache
 from django.http import HttpResponseRedirect, JsonResponse
@@ -19,6 +19,7 @@ from apps.accounts.wechat_work_service import (
     complete_wechat_work_bind,
     configured_wechat_work_redirect_uri,
     get_identity_with_retry,
+    get_wechat_work_binding,
 )
 from apps.accounts.wechat_work_utils import (
     SELF_HOSTED_BIND_MODES,
@@ -248,11 +249,27 @@ def _error_page(request, message, status=400):
     return response
 
 
+def _bind_code_account_already_bound(ticket):
+    """绑定码场景下，账号在该应用 CorpID 下已有绑定则不允许重复绑定"""
+    if not ticket.bind_code_id:
+        return False
+    corpid = (ticket.app.wechat_work_corpid or "").strip()
+    if not corpid:
+        return False
+    return get_wechat_work_binding(ticket.tenant_id, ticket.user_id, corpid) is not None
+
+
 def _render_bind_state(request, ticket, error_message="", status=200):
     if not _subject_active(ticket):
         return _error_page(request, _subject_error_message(ticket), status=403)
     if _login_disabled(ticket):
         return _error_page(request, "企业微信登录已关闭，无法继续绑定", status=403)
+    if _bind_code_account_already_bound(ticket):
+        return _error_page(
+            request,
+            "该账号已绑定该应用的企业微信，无需重复绑定；如需更换绑定，请联系管理员解绑。",
+            status=400,
+        )
     context = _base_context(ticket)
     context["error_message"] = error_message
     if ticket.verified_at is None:
@@ -563,7 +580,29 @@ def bind_start(request):
     return response
 
 
-def _finish_bind_redirect(ticket, params, result_status):
+def _render_bind_success_page(
+    request, ticket, target_url, already_bound=False, phone_imported=False
+):
+    """绑定成功提示页：先提示绑定结果，再由页面自动跳转回应用"""
+    context = _base_context(ticket)
+    context["page_state"] = "success"
+    message = (
+        "该企业微信已绑定到当前账号，无需重复绑定。"
+        if already_bound
+        else "企业微信已成功绑定到您的账号。"
+    )
+    if phone_imported:
+        message += " 已同步导入企业微信手机号。"
+    context["success_message"] = message
+    context["redirect_url"] = target_url
+    response = _render_page(request, context, status=200)
+    _clear_bind_cookie(response)
+    return response
+
+
+def _finish_bind_redirect(
+    request, ticket, params, result_status, phone_imported=False
+):
     now = timezone.now()
     WeChatWorkBindTicket.objects.filter(id=ticket.id, completed_at__isnull=True).update(
         completed_at=now, result_status=result_status
@@ -577,11 +616,24 @@ def _finish_bind_redirect(ticket, params, result_status):
     )
     if ticket.client_state:
         params["state"] = ticket.client_state
-    response = HttpResponseRedirect(_append_query(ticket.redirect_uri, params))
-    response["Cache-Control"] = "no-store"
-    response["Referrer-Policy"] = "no-referrer"
-    _clear_bind_cookie(response)
-    return response
+    target_url = _append_query(ticket.redirect_uri, params)
+    is_result_page = (
+        ticket.bind_code_id is not None
+        and urlparse(ticket.redirect_uri).path.rstrip("/") == "/wecom-bind/result"
+    )
+    if is_result_page:
+        response = HttpResponseRedirect(target_url)
+        response["Cache-Control"] = "no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        _clear_bind_cookie(response)
+        return response
+    return _render_bind_success_page(
+        request,
+        ticket,
+        target_url,
+        already_bound=(result_status == "already_bound"),
+        phone_imported=phone_imported,
+    )
 
 
 def _finish_bind_error(
@@ -765,6 +817,13 @@ def bind_callback(request):
         )
 
     already_bound = bool(result.get("already_bound"))
+    phone_imported = bool(result.get("phone_imported"))
+    if already_bound and ticket.bind_code_id:
+        return _finish_bind_error(
+            request, ticket, ErrorCode.WECHAT_WORK_BINDING_REQUIRED,
+            "该账号已绑定该应用的企业微信，无需重复绑定；如需更换绑定，请联系管理员解绑。",
+            "already_bound",
+        )
     debug_log(
         logger,
         "[企微调试] 托管绑定完成 app_key=%s user_id=%s ticket_id=%s already_bound=%s",
@@ -777,10 +836,12 @@ def bind_callback(request):
             "企业微信绑定码次数累计异常: ticket_id=%s, exception=%s", ticket.id, type(exc).__name__
         )
     return _finish_bind_redirect(
+        request,
         ticket,
         {
             "wework_bind": "success",
             "already_bound": "true" if already_bound else "false",
         },
         "already_bound" if already_bound else "success",
+        phone_imported=phone_imported,
     )

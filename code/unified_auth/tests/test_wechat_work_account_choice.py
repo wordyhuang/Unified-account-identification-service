@@ -611,14 +611,11 @@ class TestPasswordLoginBindGuide:
             lambda *args, **kwargs: {},
         )
         done = api_client.get(f"/wework/bind/callback?code=CODE&state={state}")
-        assert done.status_code == 302
-        location = urlparse(done["Location"])
-        assert f"{location.scheme}://{location.netloc}{location.path}" == \
-            "https://portal.example.com/home"
-        params = parse_qs(location.query)
-        assert params["from"] == ["login"]
-        assert params["wework_bind"] == ["success"]
-        assert params["already_bound"] == ["false"]
+        assert done.status_code == 200
+        html = done.content.decode("utf-8")
+        assert "绑定成功" in html
+        assert "即将跳转回应用" in html
+        assert "https://portal.example.com/home?from=login&amp;wework_bind=success&amp;already_bound=false" in html
         assert SocialAccount.objects.filter(
             tenant_id=tenant_default.id,
             provider="wechat_work",
@@ -805,7 +802,9 @@ class TestBindPhoneImport:
     ):
         self._login_and_enter_bind(api_client, ww_app_token, normal_user)
         done = self._start_and_callback(api_client, monkeypatch, start_data={})
-        assert done.status_code == 302
+        assert done.status_code == 200
+        assert "绑定成功" in done.content.decode("utf-8")
+        assert "即将跳转回应用" in done.content.decode("utf-8")
         normal_user.refresh_from_db()
         assert normal_user.phone == "13800138000"
         ticket = WeChatWorkBindTicket.objects.get(user=normal_user)
@@ -822,7 +821,8 @@ class TestBindPhoneImport:
         done = self._start_and_callback(
             api_client, monkeypatch, start_data={"import_phone": "0"}
         )
-        assert done.status_code == 302
+        assert done.status_code == 200
+        assert "绑定成功" in done.content.decode("utf-8")
         normal_user.refresh_from_db()
         assert not (normal_user.phone or "").strip()
         ticket = WeChatWorkBindTicket.objects.get(user=normal_user)
@@ -839,7 +839,8 @@ class TestBindPhoneImport:
         normal_user.save(update_fields=["phone"])
         self._login_and_enter_bind(api_client, ww_app_token, normal_user)
         done = self._start_and_callback(api_client, monkeypatch)
-        assert done.status_code == 302
+        assert done.status_code == 200
+        assert "绑定成功" in done.content.decode("utf-8")
         normal_user.refresh_from_db()
         assert normal_user.phone == "13900001111"
         audit = AuditLog.objects.filter(
@@ -856,7 +857,8 @@ class TestBindPhoneImport:
         )
         self._login_and_enter_bind(api_client, ww_app_token, normal_user)
         done = self._start_and_callback(api_client, monkeypatch)
-        assert done.status_code == 302
+        assert done.status_code == 200
+        assert "绑定成功" in done.content.decode("utf-8")
         normal_user.refresh_from_db()
         assert not (normal_user.phone or "").strip()
         assert SocialAccount.objects.filter(
