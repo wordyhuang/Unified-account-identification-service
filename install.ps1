@@ -1,6 +1,9 @@
 ﻿# 统一账户认证服务 - Windows 安装维护入口
 # 用法：.\install.ps1 [选项]（所有依赖安装和运行均使用项目根目录 .venv）
+# LinITOM 维护中心调用时自动读取 APP_RELEASE_DIR / APP_SHARED_DIR，成功输出 INSTALL_COMPLETE
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$env:PYTHONIOENCODING = 'utf-8'
 Set-Location -LiteralPath $PSScriptRoot
 $venvPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $venvPython)) {

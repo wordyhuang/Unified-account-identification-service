@@ -3,8 +3,16 @@
 """统一账户认证服务 - 安装维护核心脚本（由平台入口脚本调用）。
 
 统一使用项目根目录的本地虚拟环境 .venv：
-  Windows 入口：install.bat / install.ps1
+  Windows 入口：install.ps1 / install.bat
   Linux 入口  ：install.sh
+
+本地独立部署与 LinITOM 维护中心两种运行方式：
+  独立部署：直接执行 install.ps1 / install.sh，脚本完成准备并启动/重启宝塔服务。
+  LinITOM ：由维护中心注入 APP_RELEASE_DIR / APP_SHARED_DIR 等环境变量调用，
+            脚本读取共享目录 .env 与 SQLite 数据库、日志、media，只负责准备新版本，
+            成功后单独一行输出 INSTALL_COMPLETE；默认不在脚本内重启服务，
+            由维护中心切换 current 后按项目重启方式处理（service 由中心重启服务；
+            script 模式需设置环境变量 UAIS_RESTART_IN_SCRIPT=1，脚本启动后输出 SERVICE_RESTARTED）。
 
 完整闭环（幂等，可重复执行）：
   1. 检查 Python 环境
@@ -41,11 +49,16 @@ from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
 APP_DIR = Path(__file__).resolve().parent
+LINITOM_RELEASE_DIR = os.getenv("APP_RELEASE_DIR", "").strip()
+LINITOM_SHARED_DIR = os.getenv("APP_SHARED_DIR", "").strip()
+LINITOM_MODE = bool(LINITOM_RELEASE_DIR and LINITOM_SHARED_DIR)
+SHARED_DIR = Path(LINITOM_SHARED_DIR).resolve() if LINITOM_MODE else APP_DIR
+LINITOM_RESTART_IN_SCRIPT = os.getenv("UAIS_RESTART_IN_SCRIPT", "").strip().lower() in ("1", "true", "yes", "on")
 ENV_FILE = APP_DIR / ".env"
 ENV_EXAMPLE = APP_DIR / ".env.example"
 REQUIREMENTS_FILE = APP_DIR / "requirements.txt"
-STATE_FILE = APP_DIR / ".install_state.json"
-LOG_DIR = APP_DIR / "logs"
+STATE_FILE = SHARED_DIR / ".install_state.json"
+LOG_DIR = SHARED_DIR / "logs" if LINITOM_MODE else APP_DIR / "logs"
 
 USE_COLOR = sys.stdout.isatty() and not os.getenv("NO_COLOR")
 if IS_WINDOWS:
@@ -302,6 +315,180 @@ def set_env(path, key, value):
     if not replaced:
         lines.append("{}={}".format(key, value))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _copy_file(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(str(src), str(dst))
+
+
+def _link_or_copy(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        try:
+            if os.path.samefile(str(src), str(dst)):
+                return "linked"
+        except OSError:
+            pass
+        try:
+            dst.unlink()
+        except OSError:
+            pass
+    if src.exists():
+        try:
+            os.link(str(src), str(dst))
+            return "linked"
+        except OSError:
+            pass
+        shutil.copy2(str(src), str(dst))
+        return "copied"
+    return "missing"
+
+
+def sync_env_with_shared():
+    """LinITOM 多版本模式下将 .env 持久化到共享目录，并同步到当前版本目录。"""
+    if not LINITOM_MODE:
+        return
+    SHARED_DIR.mkdir(parents=True, exist_ok=True)
+    shared_env = SHARED_DIR / ".env"
+    release_env = ENV_FILE
+    if not shared_env.exists():
+        if release_env.exists():
+            _copy_file(release_env, shared_env)
+            log.info("已把版本目录 .env 保存到共享目录：{}".format(shared_env))
+            return
+        candidates = []
+        if os.getenv("APP_CURRENT"):
+            candidates.append(Path(os.getenv("APP_CURRENT")).resolve() / ".env")
+        if os.getenv("APP_SOURCE_DIR"):
+            candidates.append(Path(os.getenv("APP_SOURCE_DIR")).resolve() / ".env")
+        for candidate in candidates:
+            if candidate.is_file() and candidate.resolve() != shared_env.resolve():
+                _copy_file(candidate, shared_env)
+                log.info("已从旧部署目录迁移 .env 到共享目录：{}".format(candidate))
+                break
+    if shared_env.exists():
+        if not release_env.exists():
+            _copy_file(shared_env, release_env)
+            log.info("已从共享目录复制 .env 到版本目录")
+        else:
+            try:
+                if shared_env.read_bytes() != release_env.read_bytes():
+                    if release_env.stat().st_mtime > shared_env.stat().st_mtime:
+                        _copy_file(release_env, shared_env)
+                        log.info("版本目录 .env 有更新，已同步回共享目录")
+                    else:
+                        _copy_file(shared_env, release_env)
+                        log.info("共享目录 .env 有更新，已同步到版本目录")
+            except OSError:
+                _copy_file(shared_env, release_env)
+
+
+def sync_sqlite_with_shared():
+    """LinITOM 模式下把相对路径的 SQLite 数据库文件持久化到共享目录。"""
+    if not LINITOM_MODE:
+        return
+    values = read_env(ENV_FILE)
+    if values.get("DB_ENGINE", "") != "sqlite":
+        return
+    db_name = values.get("DB_NAME", "db.sqlite3").strip()
+    if not db_name or db_name == ":memory:" or Path(db_name).is_absolute():
+        return
+    shared_db = SHARED_DIR / db_name
+    release_db = APP_DIR / db_name
+    shared_db.parent.mkdir(parents=True, exist_ok=True)
+    if not shared_db.exists() and release_db.exists():
+        _copy_file(release_db, shared_db)
+        log.info("已将 SQLite 数据库迁移到共享目录：{}".format(shared_db))
+    if not shared_db.exists() and not release_db.exists():
+        try:
+            shared_db.touch()
+        except OSError as exc:
+            log.warn("创建共享 SQLite 数据库文件失败：{}".format(exc))
+            return
+    if shared_db.exists():
+        if not release_db.exists():
+            status = _link_or_copy(shared_db, release_db)
+            log.info("已把共享 SQLite 数据库{}到版本目录：{}".format("硬链接" if status == "linked" else "复制", release_db))
+        else:
+            try:
+                same_file = os.path.samefile(str(shared_db), str(release_db))
+            except OSError:
+                same_file = False
+            if not same_file:
+                if release_db.stat().st_mtime > shared_db.stat().st_mtime:
+                    _copy_file(release_db, shared_db)
+                    log.info("版本目录 SQLite 数据库有更新，已同步回共享目录")
+                _link_or_copy(shared_db, release_db)
+
+
+def sync_sqlite_back_to_shared():
+    """兜底同步：硬链接不可用时，把版本目录 SQLite 数据库写回共享目录。"""
+    if not LINITOM_MODE:
+        return
+    values = read_env(ENV_FILE)
+    if values.get("DB_ENGINE", "") != "sqlite":
+        return
+    db_name = values.get("DB_NAME", "db.sqlite3").strip()
+    if not db_name or db_name == ":memory:" or Path(db_name).is_absolute():
+        return
+    shared_db = SHARED_DIR / db_name
+    release_db = APP_DIR / db_name
+    if not release_db.exists():
+        return
+    try:
+        if shared_db.exists() and os.path.samefile(str(shared_db), str(release_db)):
+            return
+    except OSError:
+        pass
+    try:
+        _copy_file(release_db, shared_db)
+        log.info("已将版本目录 SQLite 数据库同步回共享目录：{}".format(shared_db))
+    except OSError as exc:
+        log.warn("同步 SQLite 数据库到共享目录失败：{}".format(exc))
+
+
+def ensure_shared_subdir_link(name):
+    """LinITOM 模式下将 media/logs 目录链接到共享目录，避免版本切换丢失数据。"""
+    if not LINITOM_MODE:
+        return
+    shared_sub = SHARED_DIR / name
+    release_sub = APP_DIR / name
+    try:
+        shared_sub.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        log.warn("创建共享目录 {} 失败：{}".format(shared_sub, exc))
+        return
+    if release_sub.exists() or release_sub.is_symlink():
+        return
+    try:
+        if IS_WINDOWS:
+            proc = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(release_sub), str(shared_sub)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc.returncode != 0:
+                raise OSError((proc.stderr or proc.stdout or "").strip() or "mklink 失败")
+        else:
+            os.symlink(str(shared_sub), str(release_sub), target_is_directory=True)
+        log.info("已将版本目录 {} 链接到共享目录：{}".format(name, shared_sub))
+    except OSError as exc:
+        log.warn("未能将 {} 链接到共享目录（{}）；可在 LinITOM 项目的共享目录配置中填写 {}".format(name, exc, name))
+
+
+def prepare_shared_layout():
+    """LinITOM 版本目录模式下的共享资源准备。"""
+    if not LINITOM_MODE:
+        return
+    SHARED_DIR.mkdir(parents=True, exist_ok=True)
+    log.info("LinITOM 模式：版本目录 {}，共享目录 {}".format(APP_DIR, SHARED_DIR))
+    sync_env_with_shared()
+    ensure_shared_subdir_link("logs")
+    ensure_shared_subdir_link("media")
+    sync_sqlite_with_shared()
 
 
 def step_check_python(ctx):
@@ -600,6 +787,13 @@ def step_prepare_env(ctx):
             os.chmod(str(ENV_FILE), 0o600)
         except OSError:
             pass
+    if LINITOM_MODE:
+        try:
+            _copy_file(ENV_FILE, SHARED_DIR / ".env")
+            log.info("已把生成的 .env 保存到共享目录：{}".format(SHARED_DIR / ".env"))
+        except OSError as exc:
+            raise InstallError("保存 .env 到共享目录失败：{}".format(exc))
+        sync_sqlite_with_shared()
     ctx["admin_password"] = admin_password
     ctx["db_type"] = db_type
     ctx["env_created"] = True
@@ -1171,6 +1365,11 @@ def restart_via_command(ctx, port):
 
 def step_service(ctx):
     prepare_permissions(ctx)
+    if LINITOM_MODE and not LINITOM_RESTART_IN_SCRIPT:
+        log.info("检测到 LinITOM 托管运行：安装脚本只负责准备版本，不在此处启停服务")
+        ctx["service_status"] = "已跳过（由 LinITOM 切换活路径后重启服务）"
+        log.ok(ctx["service_status"])
+        return ctx["service_status"]
     if ctx["args"].no_service:
         log.warn("已指定 --no-service，跳过服务启动/重启（请在宝塔面板中重启服务）")
         ctx["service_status"] = "已跳过（--no-service）"
@@ -1196,6 +1395,9 @@ def print_summary(ctx):
     print(_color("0;32", "  部署{}".format("完成" if ctx.get("success", True) else "失败")))
     print(_color("0;32", "=" * 60))
     print("部署模式 : {}".format("首次初始化" if ctx.get("is_initial") else "增量更新"))
+    if LINITOM_MODE:
+        print("运行方式 : LinITOM 版本目录模式")
+        print("共享目录 : {}".format(SHARED_DIR))
     print("项目目录 : {}".format(APP_DIR))
     if ctx.get("venv_dir"):
         print("虚拟环境 : {}".format(ctx["venv_dir"]))
@@ -1270,6 +1472,12 @@ def main(argv=None):
     log._write("安装日志: {}".format(LOG_FILE))
     log._write("执行时间: {}".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
 
+    try:
+        prepare_shared_layout()
+    except (InstallError, OSError) as exc:
+        log.fail("准备共享目录失败：{}".format(exc))
+        return 1
+
     ctx = {
         "args": args,
         "manual_actions": [],
@@ -1336,7 +1544,14 @@ def main(argv=None):
             "首次登录管理后台后立即修改管理员密码",
             "升级前请先备份数据库与 .env（脚本不会自动备份数据库）",
         ])
-        if args.no_service:
+        if LINITOM_MODE:
+            if LINITOM_RESTART_IN_SCRIPT:
+                ctx["manual_actions"].append("已按 UAIS_RESTART_IN_SCRIPT 在脚本内重启服务，请在 LinITOM 项目配置中把重启方式设为 script 并配置健康检查")
+            else:
+                ctx["manual_actions"].append(
+                    "LinITOM 模式下安装脚本只准备版本、不重启服务：请在维护中心项目配置中设置重启方式（service 需填写真实服务名并确保服务指向 current；或 none 由外部管理器负责）"
+                )
+        elif args.no_service:
             ctx["manual_actions"].append("当前使用 --no-service 跳过了服务重启，请立即在宝塔面板中重启项目服务使本次变更生效")
         else:
             ctx["manual_actions"].append(
@@ -1348,6 +1563,12 @@ def main(argv=None):
         )
 
     print_summary(ctx)
+    if ctx["success"] and LINITOM_MODE:
+        sync_sqlite_back_to_shared()
+        # LinITOM 以独立成行的 INSTALL_COMPLETE 判定安装脚本成功
+        print("INSTALL_COMPLETE", flush=True)
+        if LINITOM_RESTART_IN_SCRIPT and not args.no_service:
+            print("SERVICE_RESTARTED", flush=True)
     if LOG_FILE and not IS_WINDOWS:
         try:
             os.chmod(str(LOG_FILE), 0o600)

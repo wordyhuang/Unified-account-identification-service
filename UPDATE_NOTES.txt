@@ -1,5 +1,5 @@
 ============================================================
-更新说明 - 2026-12-29
+更新说明 - 2026-12-31
 ============================================================
 
 【数据库更新】
@@ -92,6 +92,17 @@
   --skip-deps --no-service --restart-wait 3 --restart-command "宝塔项目重启命令" --force-env（详见 .venv Python install.py --help）
   端口 8010 被现有服务占用时按宝塔自动启动占用兼容处理：识别旧服务后停止并按宝塔配置命令重启，或通过 --restart-command 调用宝塔项目重启
   --force-env 未显式指定 --db-mysql/--db-sqlite 时会保留原 .env 的数据库、Redis 与 FIELD_ENCRYPTION_KEY 配置
+
+【LinITOM 维护中心接入】
+根目录 install.ps1 / install.sh 遵循 LinITOM install 脚本约定：
+  - 读取 APP_RELEASE_DIR 与 APP_SHARED_DIR，在新版本目录内执行，持久化 .env、SQLite 数据库、logs、media 到共享目录
+  - 首次接入时若共享目录没有 .env，会自动尝试从旧 current / 项目登记目录迁移 .env；也可提前放置到 APP_SHARED_DIR/.env
+  - 全部步骤成功后最后单独一行输出 INSTALL_COMPLETE，失败以非 0 退出码结束
+  - LinITOM 模式下默认不在脚本内启停服务，由维护中心切换 current 后按项目重启方式处理；
+    项目重启方式建议选 service 并填写真实服务名（服务启动路径指向 current）；
+    若选 script 重启方式，请设置系统环境变量 UAIS_RESTART_IN_SCRIPT=1，脚本会在新版本目录内启动服务并输出 SERVICE_RESTARTED
+  - LinITOM 共享目录建议在项目配置的 shared_items 中填写 logs,media（脚本也会尝试自动创建链接）
+  - 健康检查建议：http://127.0.0.1:8010/admin-panel/login/
 
 【安装升级步骤】
 1. 备份现有数据库和配置文件（.env）
